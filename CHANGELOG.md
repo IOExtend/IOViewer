@@ -6,6 +6,14 @@ API between minor releases.
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-02
+
+### Added
+
+- Standalone HTML renders native CAD line geometry alongside meshes and points and adds a top-down 2D view.
+- CAD labels support rotation, wrapping and element visibility. Drawings with paper layouts can switch between sheets and model space.
+- Viewer JSON preserves annotations, sheets and the initial sheet selection.
+
 ## [0.4.2] - 2026-11-27
 
 ### Changed
