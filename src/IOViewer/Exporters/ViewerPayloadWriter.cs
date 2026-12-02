@@ -27,6 +27,10 @@ internal sealed class ViewerPayloadWriter
     private const int MaxSectionPlanes = 6; // Matches the viewer's MAX_PLANES.
     private const long MaxSafeElementId = (1L << 53) - 1;
     private static readonly RgbaColor DefaultColor = new(200, 200, 200);
+    // Revit shades a part with no material grey 127, and the viewer's 200 for a part with no colour is a tone close to Revit's,
+    // so the colours of a family are scaled by 200 / 127 to keep their proportion to it (in Revit's shots of a sample valve a
+    // flange of colour 120 is 0.945 of a part with no material; 120 becomes 189, 0.945 of 200).
+    private const double FamilyColorGain = 200.0 / 127;
 
     private readonly SceneDocument _scene;
     private readonly HashSet<string> _hiddenModels;
@@ -755,7 +759,8 @@ internal sealed class ViewerPayloadWriter
     private int MaterialIndex(SceneInstance instance)
     {
         var material = instance.MaterialId is int id ? _materialsById.GetValueOrDefault(id) : null;
-        var c = instance.Color ?? material?.Color ?? DefaultColor;
+        var own = instance.Color ?? material?.Color;
+        var c = own is not { } given ? DefaultColor : _familyTypes is null ? given : FamilyColor(given);
         int? texture = material?.TextureId is int t && _textureIndex.TryGetValue(t, out int i) ? i : null;
         var key = new MaterialKey(c.R, c.G, c.B, c.Af, texture);
 
@@ -766,6 +771,12 @@ internal sealed class ViewerPayloadWriter
             _materialIndex.Add(key, index);
         }
         return index;
+    }
+
+    private static RgbaColor FamilyColor(RgbaColor c)
+    {
+        static byte Scale(byte value) => (byte)Math.Min(255, Math.Round(value * FamilyColorGain));
+        return new RgbaColor(Scale(c.R), Scale(c.G), Scale(c.B), c.A);
     }
 
     // Matrix4.elements[0,1,2,4,5,6,8,9,10,12,13,14]: the three axes of t, then the translation, already in RTC.
