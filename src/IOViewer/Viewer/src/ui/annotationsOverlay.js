@@ -1,14 +1,73 @@
 import * as THREE from 'three';
 
+const FONT = 'system-ui, -apple-system, "Segoe UI", Arial, sans-serif';
+const MEASURE_SIZE = 100;
+const LINE_STEP = 1.25;
+const HORIZONTAL_ALIGN = ['left', 'center', 'right'];
+const VERTICAL_ALIGN = ['top', 'middle', 'bottom'];
+
+function wrapText(text, width, ctx) {
+  const paragraphs = text.split('\n');
+  if (!(width > 0)) return paragraphs;
+  const lines = [];
+  for (const paragraph of paragraphs) {
+    let line = '';
+    for (let word of paragraph.match(/\s*\S+|\s+$/gu) ?? []) {
+      const next = line + word;
+      if (ctx.measureText(next).width <= width) {
+        line = next;
+        continue;
+      }
+      if (line) {
+        lines.push(line);
+        word = word.trimStart();
+      }
+      line = word;
+      if (ctx.measureText(word).width <= width) continue;
+      line = '';
+      for (const character of word) {
+        if (line && ctx.measureText(line + character).width > width) {
+          lines.push(line);
+          line = '';
+        }
+        line += character;
+      }
+    }
+    lines.push(line);
+  }
+  return lines;
+}
+
+function layoutAnnotation(a, ctx) {
+  const width = a.width / a.height * MEASURE_SIZE;
+  const lines = wrapText(a.text, width, ctx);
+  const attachment = THREE.MathUtils.clamp(Math.trunc(a.attachment || 1), 1, 9) - 1;
+  const hAlign = attachment % 3;
+  const vAlign = Math.floor(attachment / 3);
+  let span = 0;
+  for (const line of lines) span = Math.max(span, ctx.measureText(line).width / MEASURE_SIZE * a.height);
+  const height = lines.length * LINE_STEP * a.height;
+  const left = -span * hAlign / 2;
+  const top = height * vAlign / 2;
+  const box = new THREE.Box3();
+  const corner = new THREE.Vector3();
+  const cos = Math.cos(a.rotation), sin = Math.sin(a.rotation);
+  for (const x of [left, left + span]) {
+    for (const y of [top - height, top]) {
+      corner.set(a.position[0] + x * cos - y * sin, a.position[1] + x * sin + y * cos, a.position[2]);
+      box.expandByPoint(corner);
+    }
+  }
+  return { lines, box, hAlign, vAlign };
+}
+
 /**
  * HiDPI Canvas2D overlay drawing crisp CAD text annotations (`META.annotations`) synchronized with the camera.
  * Respects element visibility, active sheet filtering, rotation, attachment and adaptive light/dark contrast.
  */
 export class AnnotationsOverlay {
-  constructor(container, data, scene) {
+  constructor(container, data) {
     this.annotations = data.meta.annotations ?? [];
-    this.scene = scene;
-    this.activeSheet = null;
     this.lightBackground = false;
     this.canvas = document.createElement('canvas');
     this.canvas.className = 'ioviewer-annotations';
@@ -16,19 +75,17 @@ export class AnnotationsOverlay {
     if (this.annotations.length === 0) this.canvas.hidden = true;
     container.append(this.canvas);
     this._ctx = this.canvas.getContext('2d');
+    if (this._ctx) this._ctx.font = `${MEASURE_SIZE}px ${FONT}`;
+    this.layouts = this._ctx ? this.annotations.map((a) => layoutAnnotation(a, this._ctx)) : [];
     this._p = new THREE.Vector3();
     this._x = new THREE.Vector3();
-  }
-
-  setSheet(sheetKey) {
-    this.activeSheet = sheetKey ?? null;
   }
 
   setLightBackground(light) {
     this.lightBackground = !!light;
   }
 
-  update(camera, rect) {
+  update(camera, rect, scene) {
     if (!this.annotations.length || !this._ctx || rect.width < 1 || rect.height < 1) return;
     const dpr = window.devicePixelRatio || 1;
     const targetW = Math.round(rect.width * dpr);
@@ -48,9 +105,10 @@ export class AnnotationsOverlay {
       : 0;
     const tanHalfFov = camera.isPerspectiveCamera ? Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) : 0;
 
-    for (const a of this.annotations) {
-      if (this.activeSheet != null && a.sheet != null && a.sheet !== this.activeSheet) continue;
-      if (a.element >= 0 && this.scene.instancesOf(a.element).length > 0 && !this.scene.isVisible(a.element)) continue;
+    for (let index = 0; index < this.layouts.length; index++) {
+      if (!scene.isAnnotationVisible(index)) continue;
+      const a = this.annotations[index];
+      const { lines, hAlign, vAlign } = this.layouts[index];
 
       this._p.set(a.position[0], a.position[1], a.position[2]);
       const viewPos = this._p.clone().applyMatrix4(viewInv);
@@ -58,7 +116,7 @@ export class AnnotationsOverlay {
 
       const pxPerUnit = orthoPxPerUnit || (rect.height / (2 * Math.max(-viewPos.z, 1e-6) * tanHalfFov));
       const fontPx = a.height * pxPerUnit;
-      if (!Number.isFinite(fontPx) || fontPx < 1.5 || fontPx > 800) continue;
+      if (!Number.isFinite(fontPx) || fontPx < 1.5) continue;
 
       const ndc = this._p.clone().applyMatrix4(viewProj);
       if (ndc.z < -1 || ndc.z > 1) continue;
@@ -85,19 +143,14 @@ export class AnnotationsOverlay {
       ctx.save();
       ctx.translate(sx, sy);
       if (Math.abs(angle) > 1e-4) ctx.rotate(angle);
-      ctx.font = `${fontPx.toFixed(2)}px system-ui, -apple-system, "Segoe UI", Arial, sans-serif`;
+      ctx.font = `${fontPx.toFixed(2)}px ${FONT}`;
       ctx.fillStyle = `rgb(${r},${g},${b})`;
 
-      const att = a.attachment || 1;
-      const hMod = (att - 1) % 3; // 0=left, 1=center, 2=right
-      const vRow = Math.floor((att - 1) / 3); // 0=top, 1=middle, 2=bottom
-      ctx.textAlign = hMod === 1 ? 'center' : hMod === 2 ? 'right' : 'left';
-      ctx.textBaseline = vRow === 1 ? 'middle' : vRow >= 2 ? 'bottom' : 'top';
+      ctx.textAlign = HORIZONTAL_ALIGN[hAlign];
+      ctx.textBaseline = VERTICAL_ALIGN[vAlign];
 
-      const lines = a.text.split('\n');
-      const lineStep = fontPx * 1.25;
-      const yOffset = vRow === 1 ? -((lines.length - 1) * lineStep) / 2
-        : vRow >= 2 ? -(lines.length - 1) * lineStep : 0;
+      const lineStep = fontPx * LINE_STEP;
+      const yOffset = -(lines.length - 1) * lineStep * vAlign / 2;
       for (let i = 0; i < lines.length; i++) {
         ctx.fillText(lines[i], 0, yOffset + i * lineStep);
       }

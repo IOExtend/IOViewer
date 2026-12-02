@@ -81,13 +81,18 @@ function start(data, context) {
   // mergedCap, minRepeats, cellExtent, startup (optional phase samples).
   // A model over what the viewer can draw opens without geometry and says why; the tree and properties still work.
   let tooLarge = false;
+  const uiRoot = document.getElementById('ioviewer-ui');
+  const annotationsOverlay = new AnnotationsOverlay(uiRoot, data);
+  const annotationLayouts = annotationsOverlay.layouts;
   startup?.('sceneStart');
   const scene = createScene();
   const points = new PointScene(data);
   const lines = new LineScene(data);
   startup?.('sceneEnd');
   data.releaseBinary(); // the scene has copied what it needs
-  if (!tooLarge && scene.totalCost === 0 && points.count === 0 && lines.count === 0) showMessage(t('noGeometry'));
+  if (!tooLarge && scene.totalCost === 0 && points.count === 0 && lines.count === 0 && !annotationLayouts.length) {
+    showMessage(t('noGeometry'));
+  }
   // Starting at the whole model's cost, a GPU that draws it in time orbits at full detail; a slower one shrinks it.
   // Larger models start at about what an integrated GPU draws at 30 fps (a 200k-element model, 19.2e6): from a 1M one's
   // 134e6 the first gesture would take some 20 frames of 200 ms to shrink. A faster GPU grows the budget.
@@ -115,8 +120,6 @@ function start(data, context) {
   let sectionCaps;
   const sectionGizmo = new SectionGizmo(sections, canvas);
   world.add(sectionGizmo.group); // outside scene.root: the picking id pass renders only the model
-  const uiRoot = document.getElementById('ioviewer-ui');
-  const annotationsOverlay = new AnnotationsOverlay(uiRoot, data, scene);
   const measure = new Measure(uiRoot);
   const grids = new GridAxes(uiRoot, data.meta.grids ?? []);
   world.add(measure.group, grids.group); // overlays too
@@ -124,7 +127,7 @@ function start(data, context) {
   // A model over what the viewer can draw opens without geometry and says why; the tree and properties still work.
   function createScene() {
     try {
-      const model = new ModelScene(data, { ...testOptions, maxTextureSize: renderer.capabilities.maxTextureSize });
+      const model = new ModelScene(data, { ...testOptions, maxTextureSize: renderer.capabilities.maxTextureSize, annotationLayouts });
       return model;
     } catch (error) {
       if (!(error instanceof ModelTooLargeError)) throw error;
@@ -132,7 +135,7 @@ function start(data, context) {
       showMessage(t('tooLarge').replace('{count}', error.count).replace('{limit}', error.limit));
       const none = (type) => ({ o: 0, n: 0, t: type });
       const instances = { count: 0, geometry: none('u32'), material: none('u32'), element: none('i32'), matrix: none('f32') };
-      return new ModelScene({ ...data, meta: { ...data.meta, instances } });
+      return new ModelScene({ ...data, meta: { ...data.meta, instances } }, { annotationLayouts });
     }
   }
   // The model's GPU buffers keep no CPU copy, so a lost context cannot be rebuilt, not even when the browser restores
@@ -160,7 +163,7 @@ function start(data, context) {
       sectionGizmo.update(controls.camera);
       measure.update(controls.camera, rect);
       grids.update(controls.camera, rect);
-      annotationsOverlay.update(controls.camera, rect);
+      annotationsOverlay.update(controls.camera, rect, scene);
       motionDetail.begin(controls.camera, rect.height, performance.now());
       firstRender?.('renderStart');
       if (sections.fill && canFillSections) {
@@ -233,7 +236,7 @@ function start(data, context) {
       lines.syncAppearance(scene);
     }
     if (e.detail.kind === 'appearance' || e.detail.kind === 'visibility') {
-      annotationsOverlay.update(controls.camera, canvas.getBoundingClientRect());
+      annotationsOverlay.update(controls.camera, canvas.getBoundingClientRect(), scene);
     }
     if (e.detail.kind !== 'visibility') return; // a highlight must not walk every instance for the bounds
     points.syncVisibility(scene);
@@ -350,9 +353,9 @@ function start(data, context) {
     world,
     meta,
     scene,
-    annotationsOverlay,
     apply2DMode: (enabled, box, animate) => {
       controls.set2DMode(enabled, box, animate);
+      if (!enabled) controls.fitBox(box, animate);
       ui.sync2DState();
       viewCube.set2D(controls.is2D);
     },

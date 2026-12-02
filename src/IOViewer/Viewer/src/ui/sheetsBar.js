@@ -11,7 +11,6 @@ export function mountSheetsBar({
   world,
   meta,
   scene,
-  annotationsOverlay,
   apply2DMode,
   setBackground,
   requestRender,
@@ -49,8 +48,8 @@ export function mountSheetsBar({
     for (const i of allIndices) {
       if (!keep.has(i)) hide.push(i);
     }
+    scene.setAnnotationSheet(sheet.key);
     scene.replaceLayerHidden('sheet', hide);
-    annotationsOverlay?.setSheet(sheet.key);
 
     if (!sheet.isModel && sheet.paperBounds) {
       const { min, max } = sheet.paperBounds;
@@ -67,9 +66,11 @@ export function mountSheetsBar({
     }
 
     if (sheet.background) setBackground(sheet.background, !initial);
-    const box = sheet.paperBounds
-      ? new THREE.Box3(new THREE.Vector3(...sheet.paperBounds.min), new THREE.Vector3(...sheet.paperBounds.max))
-      : scene.visibleBox();
+    const box = scene.visibleBox();
+    if (!sheet.isModel && sheet.paperBounds) {
+      box.expandByPoint(new THREE.Vector3(...sheet.paperBounds.min));
+      box.expandByPoint(new THREE.Vector3(...sheet.paperBounds.max));
+    }
     apply2DMode(!!sheet.is2D, box, false);
     requestRender();
   }

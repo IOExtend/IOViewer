@@ -236,7 +236,7 @@ test('opacity slider 10-100 % changes the picture; the popover closes on Esc and
 
   await tool(page, 'opacity').click();
   await slider.fill('100');
-  expect((await shot(page)).equals(opaque)).toBe(true);
+  await expect.poll(async () => (await shot(page)).equals(opaque)).toBe(true);
   await page.mouse.click(640, 40); // outside, over empty space: closes, selection kept
   await expect(page.locator('.ioviewer-opacity')).toBeHidden();
   expect(await selected(page)).toEqual([column]);
