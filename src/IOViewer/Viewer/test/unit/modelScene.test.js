@@ -579,7 +579,7 @@ test('drawn instances leave out the ones of other family types', () => {
 
 // Parts of a family overlap with faces that coincide (a flange bore on the ring it sits on). Two materials alternate pixel by
 // pixel over such a face unless one of them is drawn nearer, so on a family page each material is pushed nearer than the
-// one before it; other pages keep the depth the geometry has.
+// one before it, by units of the depth buffer only; other pages keep the depth the geometry has.
 test('the materials of a family page are pushed nearer one after another, those of other pages not', () => {
   const materials = [0, 1, 2].map(() => ({ color: [0.2, 0.4, 0.6], opacity: 1, texture: null }));
   const items = [{ x: 0, material: 0 }, { x: 2, material: 1 }, { x: 4, material: 2 }];
@@ -592,7 +592,7 @@ test('the materials of a family page are pushed nearer one after another, those 
   assert.ok(family._buckets.every((bucket) => bucket.material.polygonOffset));
   assert.ok(units[0] > units[1] && units[1] > units[2], `${units}`);
   assert.ok(units[0] - units[1] >= 64 && units[1] - units[2] >= 64, `${units}`);
-  assert.ok(slopes[0] > slopes[1] && slopes[1] > slopes[2], `${slopes}`);
+  assert.deepEqual(slopes, [0, 0, 0]); // a bias by slope shows hidden faces that are seen at a grazing angle
   assert.ok(plain._buckets.every((bucket) => !bucket.material.polygonOffset));
 });
 

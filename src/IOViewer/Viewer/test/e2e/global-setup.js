@@ -182,6 +182,22 @@ export default function globalSetup() {
   const flatHtml = readFileSync(path.join(results, 'flat.html'), 'utf8');
   writeFileSync(path.join(results, 'family-flat.html'),
     flatHtml.replace(metaBlock, (_, open, meta) => open + withTypes(JSON.parse(meta), familyVariants.family)));
+  // Five parts of a family: a square facing -Y, three narrow ones of their own colours beside it, and a red strip that starts
+  // 0.5 mm behind the first square and recedes four times faster than it runs along x, so that -Y sees it at a grazing angle.
+  const hidden = largeModel(5);
+  const upright = (x0, x1, y0, y1) => [v(x0, y0, 0), v(x1, y1, 0), v(x1, y1, 0.3), v(x0, y0, 0.3)];
+  hidden.Geometries = [upright(0, 0.3, 0, 0), upright(0.35, 0.36, 0, 0), upright(0.37, 0.38, 0, 0), upright(0.39, 0.4, 0, 0),
+    upright(0.1, 0.2, 0.0005, 0.4005)].map((Vertices, i) => ({ Id: i + 1, Vertices, Indices: [0, 1, 2, 0, 2, 3] }));
+  hidden.Meshes.forEach((mesh, i) => {
+    mesh.GeometryId = i + 1;
+    mesh.Transform.Translation = v(0, 0, 0);
+    mesh.Color = i === 4 ? { R: 200, G: 40, B: 40, A: 255 } : { R: 120, G: 140 + i, B: 160, A: 255 };
+  });
+  const hiddenPath = path.join(results, 'hidden.json');
+  writeFileSync(hiddenPath, JSON.stringify(hidden));
+  exportHtml(hiddenPath, 'hidden');
+  writeFileSync(path.join(results, 'family-hidden.html'), readFileSync(path.join(results, 'hidden.html'), 'utf8')
+    .replace(metaBlock, (_, open, meta) => open + withTypes(JSON.parse(meta), [familyType('Only', [], [0, 1, 2, 3, 4])])));
 
   const building = JSON.parse(readFileSync(path.join(fixturesDir, 'building.json'), 'utf8'));
   const bcfModel = structuredClone(building);

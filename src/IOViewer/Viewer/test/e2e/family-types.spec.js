@@ -108,18 +108,22 @@ test('switching changes what is shown and keeps the camera', async ({ page }) =>
   expect(errors).toEqual([]);
 });
 
-// RGB of the screen pixel at (x, y); the PNG is decoded by the page itself.
-async function pixel(page, [x, y]) {
-  const png = await page.screenshot({ clip: { x: Math.round(x), y: Math.round(y), width: 1, height: 1 } });
+// RGB of the screen pixels from (x, y) rightwards; the PNG is decoded by the page itself.
+async function pixelRow(page, [x, y], width) {
+  const png = await page.screenshot({ clip: { x: Math.round(x), y: Math.round(y), width: Math.round(width), height: 1 } });
   return page.evaluate(async (base64) => {
     const image = new Image();
     image.src = `data:image/png;base64,${base64}`;
     await image.decode();
-    const context = document.createElement('canvas').getContext('2d');
+    const canvas = Object.assign(document.createElement('canvas'), { width: image.width, height: 1 });
+    const context = canvas.getContext('2d');
     context.drawImage(image, 0, 0);
-    return [...context.getImageData(0, 0, 1, 1).data].slice(0, 3);
+    const { data } = context.getImageData(0, 0, image.width, 1);
+    return Array.from({ length: image.width }, (_, i) => [...data.slice(4 * i, 4 * i + 3)]);
   }, png.toString('base64'));
 }
+
+const pixel = async (page, at) => (await pixelRow(page, at, 1))[0];
 
 // Revit shades a family with one light fixed to the view, in the colour values of the screen: colour x (0.5 + 0.988 n·L +
 // 0.433 (n·H)^55), n the normal and L = (-0.338, 0.175, 0.925) in view space (x right, y up, z to the viewer), H halfway
@@ -181,6 +185,39 @@ test('highlight and white mode look on a family page as on other pages', async (
   }
   near(looks['family-flat'].after[0], [176, 206, 235], 'face -Y with the highlight gone');
   expect(errors.flat()).toEqual([]);
+});
+
+// Parts of a family are told apart where their faces coincide by a bias of some depth-buffer units. A bias that also grew
+// with the slope of a face would pull a face seen at a grazing angle in front of the one that hides it, as a line one pixel
+// wide for every part before its own: in the bore of a flange, lines that Revit does not draw.
+test('a face seen at a grazing angle just behind another does not show through it', async ({ page }) => {
+  const errors = await open(page, 'family-hidden');
+  const [from, to] = await page.evaluate(() => {
+    const { controls, scene } = window.__ioviewer;
+    const { min } = scene.visibleBox(); // the viewer centres a model: this is (0, 0, 0) of the document
+    const front = (x) => min.clone().set(min.x + x, min.y, min.z + 0.15); // on the square, halfway up
+    const centre = front(0.15);
+    controls.setProjection('orthographic');
+    controls.restoreViewCamera({
+      position: [centre.x, centre.y - 3, centre.z], target: centre.toArray(), up: [0, 0, 1], orthographicHeight: 0.4,
+    });
+    controls.camera.updateMatrixWorld();
+    const rect = document.getElementById('ioviewer-canvas').getBoundingClientRect();
+    return [0.05, 0.25].map((x) => {
+      const p = front(x).project(controls.camera);
+      return [rect.left + ((p.x + 1) / 2) * rect.width, rect.top + ((1 - p.y) / 2) * rect.height];
+    });
+  });
+  // The columns of the row across the front square that show the red strip.
+  const red = async () => {
+    await frame(page);
+    const row = await pixelRow(page, from, to[0] - from[0]);
+    return row.flatMap(([r, , b], column) => (r > b ? [column] : []));
+  };
+  expect(await red()).toEqual([]);
+  await page.evaluate(() => window.__ioviewer.scene.setHiddenElements([0]));
+  expect((await red()).length).toBeGreaterThan(50); // the strip is there behind the square
+  expect(errors).toEqual([]);
 });
 
 test('an unavailable type hides the family forms and says why', async ({ page }) => {

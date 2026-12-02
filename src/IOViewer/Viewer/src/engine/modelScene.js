@@ -14,7 +14,7 @@ const WHITE = [235, 235, 237]; // sRGB (0.92, 0.92, 0.93)
 const NO_SLOT = 0xffffffff; // an instance without vertices has no slot
 const ROW = 2048; // slots per slot-texture row (the shaders use slot & 2047, slot >> 11)
 const RANGE_LIMIT = 256; // up to this many changed slots are uploaded one by one, more as the whole texture
-const FAMILY_DEPTH_STEP = 64; // depth-buffer units, with one unit of slope (polygonOffsetFactor), between the materials of a family
+const FAMILY_DEPTH_STEP = 64; // depth-buffer units between the materials of a family
 const MIN_REPEATS = 16; // fewer instances of a shape stay merged even above the cap
 const PER_CELL = 1024; // instances per remainder cell
 // A cell's centres lie within this share of the outlier-capped model diagonal. Wide cells weaken frustum
@@ -1143,12 +1143,13 @@ export class ModelScene {
         };
         if (meta.familyTypes) {
           // The parts of a family overlap with faces that coincide (a flange bore on the ring it sits on); with equal depth
-          // two materials alternate per pixel over such a face, worst where it is seen at a grazing angle. Each material is
-          // pushed one step nearer than the one before it, so the later material is drawn there: FAMILY_DEPTH_STEP units
-          // (one unit is the finest depth the buffer holds) and the same number of slopes' worth of depth, which a bias in
-          // units alone leaves out (64 units cleared a hardware GPU, not a software one, at a grazing angle).
+          // two materials alternate per pixel over such a face. Each material is pushed FAMILY_DEPTH_STEP units (one unit is
+          // the finest depth the buffer holds) nearer than the one before it, so the later material is drawn there. Nothing
+          // is added by slope (polygonOffsetFactor): that moves a face seen at a grazing angle by far more and draws it
+          // through the face that hides it, as lines in the bore of a flange that Revit does not draw.
+          // shortcut: software GL still dashes some faces that coincide at a grazing angle, most with the parts over them
+          // hidden by hand; another way to order the parts is needed if software GL matters.
           bucket.material.polygonOffset = true;
-          bucket.material.polygonOffsetFactor = -bucket.index;
           bucket.material.polygonOffsetUnits = -FAMILY_DEPTH_STEP * bucket.index;
         }
         this._applyOpacity(bucket);
