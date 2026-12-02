@@ -271,7 +271,7 @@ internal sealed class ViewerPayloadWriter
         }
     }
 
-    /// <summary>Counts the instances the viewer does not draw because their geometry is neither triangles nor points.</summary>
+    /// <summary>Counts instances that use a topology the standalone viewer does not draw.</summary>
     public static int UndrawnInstances(SceneDocument scene)
     {
         var topology = new Dictionary<int, SceneTopology>();
@@ -283,18 +283,31 @@ internal sealed class ViewerPayloadWriter
     private Dictionary<long, int> Build()
     {
         var geometries = new Dictionary<int, SceneGeometry>();
+        bool hasVertexSelection = false;
         foreach (var geometry in _scene.Geometries)
         {
             if (!geometries.TryAdd(geometry.Id, geometry))
             {
                 throw new InvalidDataException($"Geometry id {geometry.Id} is used by more than one geometry.");
             }
-            if (geometry.Topology == SceneTopology.Triangles) CheckIndices(geometry.Indices, geometry.Vertices.Count, $"Geometry {geometry.Id}");
-            else if (geometry.Topology == SceneTopology.Lines)
+            if (geometry.Topology is SceneTopology.Triangles or SceneTopology.Lines or SceneTopology.Points)
             {
                 CheckIndices(geometry.Indices, geometry.Vertices.Count, $"Geometry {geometry.Id}");
+            }
+            if (geometry.Topology == SceneTopology.Lines)
+            {
                 int segVerts = geometry.Indices.Count > 0 ? geometry.Indices.Count : geometry.Vertices.Count;
                 if (segVerts % 2 != 0) throw new InvalidDataException($"Line geometry {geometry.Id} has an odd vertex count.");
+                if (geometry.Indices.Count > 0)
+                {
+                    var compact = CompactLineVertices(geometry);
+                    geometries[geometry.Id] = compact;
+                    hasVertexSelection |= !ReferenceEquals(compact, geometry);
+                }
+            }
+            else if (geometry.Topology == SceneTopology.Points && geometry.Indices.Count > 0)
+            {
+                hasVertexSelection = true;
             }
             if (!geometry.Vertices.All(IsFinite) || geometry.Normals?.All(IsFinite) == false
                 || geometry.UVs?.All(uv => double.IsFinite(uv.X) && double.IsFinite(uv.Y)) == false)
@@ -351,7 +364,7 @@ internal sealed class ViewerPayloadWriter
             if (!elementIndex.TryAdd(id, i)) throw new InvalidDataException($"Element id {id} is used by more than one element.");
         }
 
-        _bounds = _scene.ComputeBounds();
+        _bounds = hasVertexSelection ? ComputeSelectedBounds(geometries) : _scene.ComputeBounds();
         _rtcOffset = _bounds.IsEmpty ? Vector3d.Zero : _bounds.Center;
         if (!IsFinite(_rtcOffset) || !_bounds.IsEmpty && (!IsFinite(_bounds.Min - _rtcOffset) || !IsFinite(_bounds.Max - _rtcOffset)))
             throw new InvalidDataException("The scene bounds are not finite in viewer coordinates.");
@@ -430,6 +443,50 @@ internal sealed class ViewerPayloadWriter
         return elementIndex;
     }
 
+    private BoundingBox3d ComputeSelectedBounds(Dictionary<int, SceneGeometry> geometries)
+    {
+        var bounds = BoundingBox3d.Empty;
+        foreach (var instance in _scene.Instances)
+        {
+            var geometry = geometries[instance.GeometryId];
+            var transform = instance.Transform ?? Transform3d.Identity;
+            if (geometry.Topology == SceneTopology.Points && geometry.Indices.Count > 0)
+            {
+                foreach (int index in geometry.Indices) bounds = bounds.Encapsulate(transform.Apply(geometry.Vertices[index]));
+            }
+            else
+            {
+                foreach (var vertex in geometry.Vertices) bounds = bounds.Encapsulate(transform.Apply(vertex));
+            }
+        }
+        return bounds;
+    }
+
+    // Line vertices outside the index list must not move the geometry's Float32 origin.
+    private static SceneGeometry CompactLineVertices(SceneGeometry geometry)
+    {
+        var remap = new int[geometry.Vertices.Count];
+        int count = 0;
+        foreach (int index in geometry.Indices)
+        {
+            if (remap[index] == 0) remap[index] = ++count;
+        }
+        if (count == geometry.Vertices.Count) return geometry;
+
+        var vertices = new Vector3d[count];
+        for (int i = 0; i < remap.Length; i++)
+        {
+            if (remap[i] != 0) vertices[remap[i] - 1] = geometry.Vertices[i];
+        }
+        return new SceneGeometry
+        {
+            Id = geometry.Id,
+            Topology = geometry.Topology,
+            Vertices = vertices,
+            Indices = geometry.Indices.Select(index => remap[index] - 1).ToArray(),
+        };
+    }
+
     // CAD vector lines (especially 1:100 paper sheets) contain sub-millimetre details that would be
     // distorted by the 1/1024 m triangle grid, so store local Float32 coordinates relative to min.
     private void AddLineInstance(
@@ -492,18 +549,20 @@ internal sealed class ViewerPayloadWriter
     private void AddPointInstance(SceneGeometry geometry, SceneInstance instance, Dictionary<long, int> elementIndex)
     {
         var transform = instance.Transform ?? Transform3d.Identity;
-        var rtc = new Vector3d[geometry.Vertices.Count];
+        var indices = geometry.Indices;
+        bool indexed = indices.Count > 0;
+        var rtc = new Vector3d[indexed ? indices.Count : geometry.Vertices.Count];
         var box = BoundingBox3d.Empty;
         for (int i = 0; i < rtc.Length; i++)
         {
-            rtc[i] = transform.Apply(geometry.Vertices[i]) - _rtcOffset;
+            rtc[i] = transform.Apply(geometry.Vertices[indexed ? indices[i] : i]) - _rtcOffset;
             box = box.Encapsulate(rtc[i]);
         }
 
         int geometryIndex;
         Vector3d translation;
-        byte[]? colors = _pointColors.GetValueOrDefault(geometry.Id);
-        byte[]? intensities = _pointIntensities.GetValueOrDefault(geometry.Id);
+        byte[]? colors = SelectPointSamples(_pointColors.GetValueOrDefault(geometry.Id), indices, 3);
+        byte[]? intensities = SelectPointSamples(_pointIntensities.GetValueOrDefault(geometry.Id), indices, 1);
         if (GeometryQuantizer.TryQuantize(rtc, out var origin, out var q))
         {
             var local = box.IsEmpty ? box : new BoundingBox3d(box.Min - origin, box.Max - origin);
@@ -524,6 +583,18 @@ internal sealed class ViewerPayloadWriter
         _pointMaterial.Add((uint)MaterialIndex(instance));
         _pointElement.Add(elementIndex.TryGetValue(instance.ElementId, out int index) ? index : -1);
         AddMatrix(Transform3d.Identity, translation, _pointMatrix);
+    }
+
+    private static byte[]? SelectPointSamples(byte[]? samples, IReadOnlyList<int> indices, int stride)
+    {
+        if (samples is null || indices.Count == 0) return samples;
+
+        var selected = new byte[checked(indices.Count * stride)];
+        for (int i = 0; i < indices.Count; i++)
+        {
+            samples.AsSpan(indices[i] * stride, stride).CopyTo(selected.AsSpan(i * stride, stride));
+        }
+        return selected;
     }
 
     private static void CheckIndices(IReadOnlyList<int> indices, int vertexCount, string owner)

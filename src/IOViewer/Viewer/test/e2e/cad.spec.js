@@ -45,3 +45,40 @@ test('text-only spaces fit and draw their annotations, including wrapped and hid
   expect(await mode()).toBe(false);
   expect(errors).toEqual([]);
 });
+
+test('indexed points keep their colors and unused vertices do not frame points or lines', async ({ page }) => {
+  await page.goto(pathToFileURL(path.join(viewerDir, 'test-results/cad-indexed.html')).href);
+  await page.evaluate(() => window.__ioviewer.ready);
+
+  const result = await page.evaluate(() => {
+    const { scene, controls, points, lines } = window.__ioviewer;
+    const offsetX = JSON.parse(document.getElementById('ioviewer-meta').textContent).rtcOffset[0];
+    const worldTargetX = () => controls.target.x + offsetX;
+    const initialTarget = worldTargetX();
+    const pointGeometry = points.root.children[0].geometry;
+    const lineGeometry = lines.root.children[0].geometry;
+    const fitElement = (element) => {
+      scene.isolate([element]);
+      const bounds = scene.visibleBox();
+      controls.fitBox(bounds, false);
+      return { width: bounds.max.x - bounds.min.x, target: worldTargetX() };
+    };
+    return {
+      pointCount: pointGeometry.getAttribute('position').count,
+      colors: Array.from(pointGeometry.getAttribute('color').array),
+      lineVertexCount: lineGeometry.getAttribute('position').count,
+      initialTarget,
+      pointFrame: fitElement(0),
+      lineFrame: fitElement(1),
+    };
+  });
+
+  expect(result).toEqual({
+    pointCount: 2,
+    colors: [0, 0, 1, 1, 0, 0],
+    lineVertexCount: 2,
+    initialTarget: 1,
+    pointFrame: { width: 2, target: 1 },
+    lineFrame: { width: 2, target: 1 },
+  });
+});
