@@ -108,6 +108,81 @@ test('switching changes what is shown and keeps the camera', async ({ page }) =>
   expect(errors).toEqual([]);
 });
 
+// RGB of the screen pixel at (x, y); the PNG is decoded by the page itself.
+async function pixel(page, [x, y]) {
+  const png = await page.screenshot({ clip: { x: Math.round(x), y: Math.round(y), width: 1, height: 1 } });
+  return page.evaluate(async (base64) => {
+    const image = new Image();
+    image.src = `data:image/png;base64,${base64}`;
+    await image.decode();
+    const context = document.createElement('canvas').getContext('2d');
+    context.drawImage(image, 0, 0);
+    return [...context.getImageData(0, 0, 1, 1).data].slice(0, 3);
+  }, png.toString('base64'));
+}
+
+// Revit shades a family with one light fixed to the view, in the colour values of the screen: colour x (0.5 + 0.988 n·L +
+// 0.433 (n·H)^55), n the normal and L = (-0.338, 0.175, 0.925) in view space (x right, y up, z to the viewer), H halfway
+// between L and the viewer; fitted to its shots of a sample valve. The boxes here are (120, 140, 160). With the camera
+// turned 30 degrees round them, the face -Y looks 30 degrees to the left of the viewer and the face +X 60 to the right.
+// Turns the camera 30 degrees round the boxes and returns the screen points of the middle of their faces -Y and +X.
+const turnedFaces = (page) => page.evaluate(() => {
+  const { controls, scene } = window.__ioviewer;
+  const { min, max } = scene.visibleBox();
+  const centre = min.clone().add(max).multiplyScalar(0.5);
+  const eye = centre.clone().set(Math.sin(Math.PI / 6), -Math.cos(Math.PI / 6), 0).multiplyScalar(3).add(centre);
+  controls.setProjection('orthographic');
+  controls.restoreViewCamera({ position: eye.toArray(), target: centre.toArray(), up: [0, 0, 1], orthographicHeight: 1 });
+  controls.camera.updateMatrixWorld();
+  const rect = document.getElementById('ioviewer-canvas').getBoundingClientRect();
+  return [[centre.x, min.y, centre.z], [max.x, centre.y, centre.z]].map((at) => {
+    const p = centre.clone().set(...at).project(controls.camera);
+    return [rect.left + ((p.x + 1) / 2) * rect.width, rect.top + ((1 - p.y) / 2) * rect.height];
+  });
+});
+
+const facePixels = async (page, faces) => {
+  await frame(page);
+  return [await pixel(page, faces[0]), await pixel(page, faces[1])];
+};
+
+const near = (actual, expected, label) => expected.forEach((value, i) =>
+  expect(Math.abs(actual[i] - value), `${label}: ${actual} instead of ${expected}`).toBeLessThanOrEqual(2));
+
+test('a family is shaded as Revit shades it', async ({ page }) => {
+  const errors = await open(page, 'family-flat');
+  const [left, right] = await facePixels(page, await turnedFaces(page));
+  near(left, [176, 206, 235], 'face -Y');
+  near(right, [80, 94, 107], 'face +X');
+  expect(errors).toEqual([]);
+});
+
+// Revit's shading is brighter than the viewer's lights; on the colours the viewer itself puts on a part it would clip
+// white mode into one flat patch and turn the orange of a selection yellow.
+test('highlight and white mode look on a family page as on other pages', async ({ page }) => {
+  const looks = {};
+  const errors = [];
+  for (const name of ['flat', 'family-flat']) {
+    errors.push(await open(page, name));
+    await page.evaluate(() => window.__ioviewer.scene.isolate([0])); // the box the saved type of the family shows
+    const faces = await turnedFaces(page);
+    await page.evaluate(() => window.__ioviewer.scene.setDisplayMode('white'));
+    const white = await facePixels(page, faces);
+    await page.evaluate(() => {
+      window.__ioviewer.scene.setDisplayMode('materials');
+      window.__ioviewer.scene.setHighlighted([0]);
+    });
+    const highlighted = await facePixels(page, faces);
+    await page.evaluate(() => window.__ioviewer.scene.setHighlighted([]));
+    looks[name] = { white, highlighted, after: await facePixels(page, faces) };
+  }
+  for (const look of ['white', 'highlighted']) {
+    looks['family-flat'][look].forEach((actual, face) => near(actual, looks.flat[look][face], `${look}, face ${face}`));
+  }
+  near(looks['family-flat'].after[0], [176, 206, 235], 'face -Y with the highlight gone');
+  expect(errors.flat()).toEqual([]);
+});
+
 test('an unavailable type hides the family forms and says why', async ({ page }) => {
   const errors = await open(page, 'family');
   await typeSelect(page).selectOption('2');

@@ -6,7 +6,7 @@ import {
   CHUNK_VERTICES, F32, MERGED_CAP, bakeChunk, bakeSource, cellLayoutDiagonal, drawSpan, indexArray, placeSlot,
   planShapes, prefixByRadius, sortByRadius, splitByCount, splitCells, unitNormals,
 } from './chunks.js';
-import { patchLambert } from './slotShader.js';
+import { OVERRIDE_ALPHA, patchLambert } from './slotShader.js';
 
 export const DISPLAY_MODES = ['materials', 'textures', 'white', 'wireframe'];
 const HIGHLIGHT = [245, 158, 11]; // #f59e0b
@@ -726,10 +726,13 @@ export class ModelScene {
     const mirrored = new Uint8Array(count);
     const byShape = new Map(); // (geometry * 2 + mirrored) * buckets + bucket -> instances
     const b = this._boxes;
+    // A family page is written with float32 positions and its merged slots keep them: the 1/1024 m grid is wider than the
+    // facets of a small circle, and snapping them to it folds the triangles into dark lines.
+    const keepFloats = !!meta.familyTypes;
     for (let i = 0; i < count; i++) {
       const s = source(geometryOf[i]);
       if (!s.drawable || !finiteBox(b, i)) continue;
-      kind[i] = placeSlot(matrices, i, s, origins.subarray(i * 3, i * 3 + 3));
+      kind[i] = keepFloats ? F32 : placeSlot(matrices, i, s, origins.subarray(i * 3, i * 3 + 3)); // F32: origin 0
       mirrored[i] = isMirrored(matrices, i) ? 1 : 0;
       weight[i] = s.vertices;
       for (let a = 0; a < 3; a++) centres[i * 3 + a] = (b[i * 6 + a] + b[i * 6 + 3 + a]) / 2;
@@ -745,7 +748,7 @@ export class ModelScene {
       const members = byShape.get(key);
       const s = source(geometryOf[members[0]]);
       const textured = this._buckets[this._bucketOf[members[0]]].texture !== null;
-      const quantizable = [0, 1, 2].every((a) => (s.max[a] - s.min[a]) / GRID <= 65535);
+      const quantizable = !keepFloats && [0, 1, 2].every((a) => (s.max[a] - s.min[a]) / GRID <= 65535);
       const bytes = s.vertices * ((quantizable ? 12 : 20) + (textured ? 8 : 0)) + s.indices.length * (s.vertices > 65535 ? 4 : 2);
       return { k: members.length, bytes, members, textured };
     });
@@ -1126,15 +1129,17 @@ export class ModelScene {
       if (!bucket) {
         const source = meta.materials[m];
         if (!source) throw new ModelDataError(`Instance ${i} references missing material ${m}.`);
+        const patch = (options) => patchLambert(new THREE.MeshLambertMaterial({ side: THREE.DoubleSide, ...options }),
+          this.slotUniforms, noHideBranch, !!meta.familyTypes);
         bucket = {
           index: buckets.length,
           bytes: source.color.map((c) => Math.round(c * 255)), // META colours are bytes / 255: exact
           opacity: source.opacity,
           texture: source.texture ?? null,
           // The material colour stays white: the slot colour multiplies it in the shader.
-          material: patchLambert(new THREE.MeshLambertMaterial({ side: THREE.DoubleSide }), this.slotUniforms, noHideBranch),
+          material: patch(),
           // The same for the instanced cells in wireframe mode (three's own wireframe of their triangles).
-          wire: patchLambert(new THREE.MeshLambertMaterial({ side: THREE.DoubleSide, wireframe: true }), this.slotUniforms, noHideBranch),
+          wire: patch({ wireframe: true }),
         };
         if (meta.familyTypes) {
           // The parts of a family overlap with faces that coincide (a flange bore on the ring it sits on); with equal depth
@@ -1217,8 +1222,15 @@ export class ModelScene {
   _applyColor(i) {
     const slot = this._slotOf[i];
     if (slot === NO_SLOT) return;
-    this._state.image.data.set(this._colorOf(i), slot * 4);
+    const data = this._state.image.data;
+    data.set(this._colorOf(i), slot * 4);
+    if (data[slot * 4 + 3]) data[slot * 4 + 3] = this._shownAlpha(i);
     this._markDirty(slot);
+  }
+
+  // Alpha of a shown slot: 255, except that on a family page OVERRIDE_ALPHA tells the shader the colour is the viewer's.
+  _shownAlpha(i) {
+    return this._meta.familyTypes && this._colorOverride(i) ? OVERRIDE_ALPHA : 255;
   }
 
   _setInstanceVisible(i, visible) {
@@ -1237,11 +1249,11 @@ export class ModelScene {
     return this._visible[i] === 1 && this._layerHides[i] === 0 && this._inactive[i] === 0;
   }
 
-  // Writes the slot's shown flag (alpha 255/0); its chunk recounts its span before the next draw.
+  // Writes the slot's shown flag (alpha, 0 = hidden); its chunk recounts its span before the next draw.
   _draw(i) {
     const slot = this._slotOf[i];
     if (slot === NO_SLOT) return;
-    const alpha = this._shown(i) ? 255 : 0;
+    const alpha = this._shown(i) ? this._shownAlpha(i) : 0;
     const data = this._state.image.data;
     if (data[slot * 4 + 3] === alpha) return;
     data[slot * 4 + 3] = alpha;

@@ -595,3 +595,26 @@ test('the materials of a family page are pushed nearer one after another, those 
   assert.ok(slopes[0] > slopes[1] && slopes[1] > slopes[2], `${slopes}`);
   assert.ok(plain._buckets.every((bucket) => !bucket.material.polygonOffset));
 });
+
+// A family page is written with float32 positions. The viewer's 1/1024 m grid is about 1 mm, wider than a facet of a small
+// circle cut 720 times: snapping merged vertices to it folds such triangles, which then show as dark lines and speckle.
+test('merged chunks of a family page keep its float positions, those of other pages snap them to the grid', () => {
+  const positions = Float32Array.of(0, 0, 0, 0.0301, 0, 0, 0.0301, 0.00026, 0);
+  const geometry = {
+    positions: view(positions, 'f32'), indices: view(Uint16Array.of(0, 1, 2), 'u16'), normals: null, uvs: null,
+    bbox: { min: [0, 0, 0], max: [0.0301, 0.00026, 0] },
+  };
+  const baked = (extraMeta) => model([{ x: 0 }], { geometries: [geometry], extraMeta }).instance(0).mesh.geometry.getAttribute('q').array;
+  const family = baked({ familyTypes: { saved: 0, types: [] } });
+  assert.deepEqual([family[4], family[8], family[9]], [positions[3], positions[6], positions[7]]);
+  assert.ok(baked({}) instanceof Uint16Array);
+});
+
+test('the materials of a family page are shaded as Revit shades them, those of other pages by the lights', () => {
+  const materials = [{ color: [0.2, 0.4, 0.6], opacity: 1, texture: null }];
+  const family = model([{ x: 0, material: 0 }], { materials, extraMeta: { familyTypes: { saved: 0, types: [] } } });
+  const plain = model([{ x: 0, material: 0 }], { materials });
+  const shaded = (scene) => scene._buckets.flatMap((b) => [b.material, b.wire]).map((m) => m.defines?.IO_REVIT_SHADING === '');
+  assert.deepEqual(shaded(family), [true, true]);
+  assert.deepEqual(shaded(plain), [false, false]);
+});

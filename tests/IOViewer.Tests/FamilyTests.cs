@@ -362,13 +362,11 @@ public class FamilyTests
         }
     }
 
-    // Revit shades a part with no material grey 127, and in its shots of a sample valve (all 14 types) the plain flange, whose
-    // material colour is 120, comes out at 0.945 of the flange with no material. The viewer draws a part with no colour 200,
-    // a tone close to Revit's, so a colour of a family is scaled by 200 / 127 to keep the proportion: 120 becomes 189, which
-    // is 0.945 of 200 (left as it was, the flange is 0.6 of it, much darker than Revit draws it). A part with no material
-    // keeps the 200 it has on every page.
+    // The viewer shades a family page as Revit shades the family (slotShader.js), so its colours go out as they are: Revit
+    // draws a part with no material grey 127 (in its shots of a sample valve the plain flange, material colour 120, comes
+    // out at 0.945 = 120 / 127 of the flange with no material). Other pages keep 200 for a part with no colour.
     [Fact]
-    public void ThePartsOfAFamilyKeepTheProportionOfTheirColoursThatRevitShows()
+    public void AFamilyGoesOutInTheColoursRevitShadesIt()
     {
         var doc = Family([TypeGeometry(2)], saved => Computed("B", Instance(saved.ElementId, 2)));
         doc.Scene.Materials.Add(new SceneMaterial { Id = 5, Color = new RgbaColor(120, 120, 120) });
@@ -378,7 +376,7 @@ public class FamilyTests
         var materials = ViewerHtml.Export(doc).Meta.GetProperty("materials");
 
         Assert.Equal(2, materials.GetArrayLength());
-        Assert.Equal([189 / 255.0, 200 / 255.0], materials.EnumerateArray().Select(m => m.GetProperty("color")[0].GetDouble()).Order());
+        Assert.Equal([120 / 255.0, 127 / 255.0], materials.EnumerateArray().Select(m => m.GetProperty("color")[0].GetDouble()).Order());
     }
 
     // A family whose saved type "A" is one triangle (element 1, geometry 1), followed by the given types.

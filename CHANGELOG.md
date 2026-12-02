@@ -16,10 +16,14 @@ API between minor releases.
   prints `Warning: Family types are not carried to this output.`
 - With two or more types, the viewer opens a **Family type** panel. Choosing a type shows its geometry and parameters,
   or says why it has no geometry; selection, measurement, sections and fitting see the chosen type only.
-- On a page with family types, the vertex positions are written as float32 instead of on the 1/1024 m grid (which moved a
-  vertex by up to half a millimetre), and each material is drawn slightly nearer than the one before it, so that
-  faces of two parts that coincide (a flange bore on the ring it sits on) no longer alternate between the two per
-  pixel. The later material shows on a shared face. Other pages are written and drawn as before.
+- On a page with family types, the vertex positions are written as float32 and the viewer keeps them: on the 1/1024 m
+  grid a vertex moved by up to half a millimetre and the narrow facets of circles folded into dark lines. Each material
+  is drawn slightly nearer than the one before it, so that faces of two parts that coincide (a flange bore on the ring
+  it sits on) no longer alternate between the two per pixel. The later material shows on a shared face, and also where
+  it runs just behind another one at a grazing angle.
+- A page with family types is shaded like Revit's shaded view, with a light fixed to the view that was fitted to
+  Revit's pictures of a family, and a part with no material is grey 127. Highlight, tint and white mode look as on
+  other pages. Other pages are written and drawn as before.
 
 ## [0.4.2] - 2026-11-27
 

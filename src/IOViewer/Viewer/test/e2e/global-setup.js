@@ -165,11 +165,23 @@ export default function globalSetup() {
   const boxesHtml = readFileSync(path.join(results, 'family-boxes.html'), 'utf8');
   const metaBlock = /(<script id="ioviewer-meta" type="application\/json">)([^<]*)/;
   const boxesMeta = JSON.parse(boxesHtml.match(metaBlock)[2]);
+  // "<" is escaped as the writer escapes it, so that a name cannot end the META element.
+  const withTypes = (meta, types) => JSON.stringify({ ...meta, familyTypes: { saved: 0, types } }).replaceAll('<', '\\u003c');
   for (const [name, types] of Object.entries(familyVariants)) {
-    // "<" is escaped as the writer escapes it, so that a name cannot end the META element.
-    const text = JSON.stringify({ ...boxesMeta, familyTypes: { saved: 0, types } }).replaceAll('<', '\\u003c');
+    const text = withTypes(boxesMeta, types);
     writeFileSync(path.join(results, `${name}.html`), boxesHtml.replace(metaBlock, (_, open) => open + text));
   }
+  // The family boxes with a vertex of its own for every triangle corner, so that each face is flat, for the shading checks:
+  // 'flat' as a page of a document that is not a family, 'family-flat' as a family.
+  const flat = structuredClone(boxes);
+  const [{ Vertices, Indices }] = flat.Geometries;
+  flat.Geometries = [{ Id: 1, Vertices: Indices.map((i) => Vertices[i]), Indices: Indices.map((_, i) => i) }];
+  const flatPath = path.join(results, 'flat.json');
+  writeFileSync(flatPath, JSON.stringify(flat));
+  exportHtml(flatPath, 'flat');
+  const flatHtml = readFileSync(path.join(results, 'flat.html'), 'utf8');
+  writeFileSync(path.join(results, 'family-flat.html'),
+    flatHtml.replace(metaBlock, (_, open, meta) => open + withTypes(JSON.parse(meta), familyVariants.family)));
 
   const building = JSON.parse(readFileSync(path.join(fixturesDir, 'building.json'), 'utf8'));
   const bcfModel = structuredClone(building);
