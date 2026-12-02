@@ -42,6 +42,39 @@ public class PointPayloadTests
     }
 
     [Fact]
+    public void Indexed_Points_Keep_Selected_Color_And_Intensity_Order_And_Fit_Their_Bounds()
+    {
+        var scene = Cloud();
+        var geometry = scene.Geometries[0];
+        geometry.Vertices = [new(0, 0, 0), new(10_000, 0, 0), new(2, 1, 0)];
+        geometry.Indices = [2, 0];
+        var doc = new ViewerDocument(scene)
+        {
+            PointColors = new() { [1] = [255, 0, 0, 0, 255, 0, 0, 0, 255] },
+            PointIntensities = new() { [1] = [11, 22, 33] },
+        };
+
+        var view = ViewerHtml.Export(doc);
+        var points = view.Geometries[0];
+
+        Assert.Equal([2, 1, 0, 0, 0, 0], view.Positions(points));
+        Assert.Equal([0, 0, 255, 255, 0, 0], view.Read(points.GetProperty("colors")));
+        Assert.Equal([33, 11], view.Read(points.GetProperty("intensities")));
+        Assert.Equal([1, 0.5, 0], view.Meta.GetProperty("rtcOffset").EnumerateArray().Select(v => v.GetDouble()));
+        Assert.Equal([-1, -0.5, 0], view.Meta.GetProperty("bbox").GetProperty("min").EnumerateArray().Select(v => v.GetDouble()));
+        Assert.Equal([1, 0.5, 0], view.Meta.GetProperty("bbox").GetProperty("max").EnumerateArray().Select(v => v.GetDouble()));
+    }
+
+    [Fact]
+    public void Point_Indices_Must_Reference_Existing_Vertices()
+    {
+        var scene = Cloud();
+        scene.Geometries[0].Indices = [2, 3];
+
+        Assert.Throws<InvalidDataException>(() => ViewerHtml.Export(new ViewerDocument(scene)));
+    }
+
+    [Fact]
     public void Point_Rgb_And_Panorama_Roundtrip_And_Use_The_Viewer_Binary_Block()
     {
         byte[] colors = [255, 0, 0, 0, 128, 0, 0, 0, 255];

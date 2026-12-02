@@ -1,0 +1,23 @@
+{
+  "Kind": "ioviewer",
+  "Format": 2,
+  "Scene": {
+    "Kind": "ioscene",
+    "Format": 1,
+    "Title": "Indexed CAD primitives",
+    "Models": [{"Id": 1, "Key": "fixture", "Name": "Fixture"}],
+    "Elements": [
+      {"Id": 1, "Name": "Points", "ModelId": 1},
+      {"Id": 2, "Name": "Line", "ModelId": 1}
+    ],
+    "Geometries": [
+      {"Id": 1, "Topology": 2, "Vertices": [0, 0, 0, 10000, 0, 0, 2, 1, 0], "Indices": [2, 0]},
+      {"Id": 2, "Topology": 1, "Vertices": [0, 0, 0, -10000, 0, 0, 2, 1, 0], "Indices": [2, 0]}
+    ],
+    "Instances": [
+      {"ElementId": 1, "GeometryId": 1},
+      {"ElementId": 2, "GeometryId": 2}
+    ]
+  },
+  "PointColors": {"1": "/wAAAP8AAAD/"}
+}

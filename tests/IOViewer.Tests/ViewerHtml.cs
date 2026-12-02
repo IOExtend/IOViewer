@@ -48,6 +48,7 @@ internal sealed class ViewerHtml
             result[i] = type switch
             {
                 "f32" => BinaryPrimitives.ReadSingleLittleEndian(span[(i * 4)..]),
+                "u8" => span[i],
                 "u16" => BinaryPrimitives.ReadUInt16LittleEndian(span[(i * 2)..]),
                 "i16" => BinaryPrimitives.ReadInt16LittleEndian(span[(i * 2)..]),
                 "u32" => BinaryPrimitives.ReadUInt32LittleEndian(span[(i * 4)..]),

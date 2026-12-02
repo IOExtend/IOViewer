@@ -128,6 +128,39 @@ public class LinePayloadTests
         Assert.Equal("#14171c", sheets[1].GetProperty("background").GetString());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Indexed_Lines_Use_Referenced_Vertices_For_Local_And_Scene_Bounds(bool shared)
+    {
+        var scene = CadDrawing();
+        var geometry = scene.Geometries[0];
+        geometry.Vertices = [new(0, 0, 0), new(-10_000, 0, 0), new(2, 1, 0)];
+        geometry.Indices = [2, 0];
+        scene.Instances.RemoveAt(1);
+
+        if (shared)
+        {
+            scene.Instances.Add(new SceneInstance
+            {
+                ElementId = 2,
+                GeometryId = 1,
+                Transform = Transform3d.Translate(new(1, 0, 0)),
+            });
+        }
+
+        var view = ViewerHtml.Export(new ViewerDocument(scene));
+        var line = view.Geometries[0];
+        var positions = view.Positions(line);
+        var indices = view.Read(line.GetProperty("indices"));
+        Assert.Equal(2, indices.Length);
+        Assert.Equal(2, positions[(int)indices[0] * 3]);
+        Assert.Equal(0, positions[(int)indices[1] * 3]);
+        Assert.Equal([2, 1, 0], line.GetProperty("bbox").GetProperty("max").EnumerateArray().Select(v => v.GetDouble()));
+        Assert.Equal([shared ? 1.5 : 1, 0.5, 0],
+            view.Meta.GetProperty("rtcOffset").EnumerateArray().Select(v => v.GetDouble()));
+    }
+
     [Fact]
     public void Lines_Preserve_SubMillimetre_PaperSheet_Precision()
     {

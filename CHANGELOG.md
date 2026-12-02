@@ -6,6 +6,11 @@ API between minor releases.
 
 ## [Unreleased]
 
+### Fixed
+
+- Standalone HTML follows point indices and keeps each selected point's color and intensity.
+- Unused vertices in indexed points and lines no longer affect framing.
+
 ## [0.4.3] - 2026-12-02
 
 ### Added
