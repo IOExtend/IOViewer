@@ -67,7 +67,17 @@ export function mountDisplay({ root, toolbar, scene, meta, grids, initialBackgro
     color.focus();
     applyBackground();
   });
-  background.append(label, reset);
+  const presets = el('div', 'ioviewer-bg-presets');
+  for (const [hex, key] of [['#14171c', 'display.bgCadDark'], ['#ffffff', 'display.bgPaper']]) {
+    const preset = el('button', 'ioviewer-text-button', t(key));
+    preset.type = 'button';
+    preset.addEventListener('click', () => {
+      color.value = hex;
+      applyBackground();
+    });
+    presets.append(preset);
+  }
+  background.append(label, presets, reset);
   modes.element.append(background);
 
   toolbar.setActive('grids', grids.visible);

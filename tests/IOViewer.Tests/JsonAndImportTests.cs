@@ -60,6 +60,44 @@ public class JsonAndImportTests
     }
 
     [Fact]
+    public void ViewerJson_RoundTripsCadTextAndSheets()
+    {
+        var doc = SampleDocument();
+        doc.InitialSheetKey = "paper";
+        doc.Sheets.Add(new ViewerSheet
+        {
+            Key = "paper",
+            ElementIds = [1],
+            PaperBounds = new BoundingBox3d(new(1, 2, 0), new(5, 6, 0)),
+        });
+        doc.Annotations.Add(new ViewerAnnotation
+        {
+            Text = "North South",
+            Position = new Vector3d(2, 3, 0),
+            Width = 4,
+            ElementId = 1,
+            SheetKey = "paper",
+        });
+
+        using var output = new MemoryStream();
+        JsonViewerExporter.Export(doc, output);
+        output.Position = 0;
+        var restored = JsonViewerImporter.Load(output);
+        var sheet = Assert.Single(restored.Sheets);
+        var text = Assert.Single(restored.Annotations);
+
+        Assert.Equal("paper", restored.InitialSheetKey);
+        Assert.Equal("paper", sheet.Key);
+        Assert.Equal([1L], sheet.ElementIds);
+        Assert.Equal(doc.Sheets[0].PaperBounds, sheet.PaperBounds);
+        Assert.Equal("North South", text.Text);
+        Assert.Equal(doc.Annotations[0].Position, text.Position);
+        Assert.Equal(4, text.Width);
+        Assert.Equal(1, text.ElementId);
+        Assert.Equal(sheet.Key, text.SheetKey);
+    }
+
+    [Fact]
     public void ViewerJson_RoundTripsOptionalViewpointState()
     {
         var doc = SampleDocument();

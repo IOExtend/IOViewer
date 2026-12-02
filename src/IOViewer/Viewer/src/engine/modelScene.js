@@ -124,10 +124,20 @@ export class ModelScene {
     const matrices = data.view(instances.matrix);
     const points = meta.points;
     const pointCount = points?.count ?? 0;
-    const instanceCount = count + pointCount;
+    const lines = meta.lines;
+    const lineCount = lines?.count ?? 0;
+    const annotations = meta.annotations ?? [];
+    const annotationLayouts = options.annotationLayouts ?? [];
+    const instanceCount = count + pointCount + lineCount + annotationLayouts.length;
 
     this.root = new THREE.Group();
     this.elementCount = meta.elements.length;
+    this.pointOffset = count;
+    this.lineOffset = count + pointCount;
+    this.annotationOffset = count + pointCount + lineCount;
+    this._annotations = annotations;
+    this._annotationLayouts = annotationLayouts;
+    this._annotationSheet = null;
     this._elements = meta.elements;
     this._meta = meta;
     this._mode = 'materials';
@@ -137,7 +147,7 @@ export class ModelScene {
     this._instanceDetail = true;
     this._pickFrustum = null;
     this._textures = new Map();
-    // Points share the element visibility and bounds, with no triangle draw slots.
+    // Points, lines and annotations share element visibility and bounds without triangle draw slots.
     this._elementOf = new Int32Array(instanceCount);
     this._elementOf.set(data.view(instances.element));
     this._bucketOf = new Uint32Array(count);
@@ -147,7 +157,7 @@ export class ModelScene {
     this._highlight = new Uint8Array(instanceCount);
     this._highlighted = [];
     this._tint = new Map(); // instance -> sRGB bytes [r, g, b]
-    this._boxes = new Float32Array(instanceCount * 6);
+    this._boxes = new Float32Array(this.annotationOffset * 6);
     this._minPixels = 0;
     this._viewHeight = 1;
     this.visibleCost = 0;
@@ -163,6 +173,19 @@ export class ModelScene {
       for (let i = 0; i < pointCount; i++) {
         writeInstanceBox(pointMatrices, i, meta.geometries[pointGeometry[i]].bbox, boxes);
       }
+    }
+    if (lineCount) {
+      this._elementOf.set(data.view(lines.element), count + pointCount);
+      this._lineMaterials = data.view(lines.material).slice();
+      const lineGeometry = data.view(lines.geometry);
+      const lineMatrices = data.view(lines.matrix);
+      const boxes = this._boxes.subarray((count + pointCount) * 6);
+      for (let i = 0; i < lineCount; i++) {
+        writeInstanceBox(lineMatrices, i, meta.geometries[lineGeometry[i]].bbox, boxes);
+      }
+    }
+    for (let i = 0; i < annotationLayouts.length; i++) {
+      this._elementOf[this.annotationOffset + i] = annotations[i].element;
     }
     this._indexElements();
 
@@ -280,7 +303,7 @@ export class ModelScene {
 
   // Which instances are drawn now (1 = drawn), all layers combined.
   visibilityState() {
-    return this._visible.map((_, i) => (this._shown(i) ? 1 : 0));
+    return this._visible.map((_, i) => (this.isInstanceVisible(i) ? 1 : 0));
   }
 
   // Instance numbers (0..instanceCount-1) of an element.
@@ -293,9 +316,19 @@ export class ModelScene {
   isVisible(index) {
     this._checkElement(index);
     for (let k = this._elementStart[index]; k < this._elementStart[index + 1]; k++) {
-      if (this._shown(this._elementInstances[k])) return true;
+      if (this.isInstanceVisible(this._elementInstances[k])) return true;
     }
     return false;
+  }
+
+  setAnnotationSheet(key) {
+    this._annotationSheet = key;
+  }
+
+  isAnnotationVisible(index) {
+    if (!this._shown(this.annotationOffset + index)) return false;
+    const sheet = this._annotations[index].sheet;
+    return this._annotationSheet == null || sheet == null || sheet === this._annotationSheet;
   }
 
   get instanceCount() {
@@ -303,7 +336,7 @@ export class ModelScene {
   }
 
   isInstanceVisible(index) {
-    return this._shown(index);
+    return index < this.annotationOffset ? this._shown(index) : this.isAnnotationVisible(index - this.annotationOffset);
   }
 
   get slotCount() {
@@ -383,8 +416,11 @@ export class ModelScene {
 
   visibleBox() {
     const box = new THREE.Box3();
-    for (let i = 0; i < this._visible.length; i++) {
+    for (let i = 0; i < this.annotationOffset; i++) {
       if (this._shown(i)) this._expandBox(box, i);
+    }
+    for (let i = this.annotationOffset; i < this._visible.length; i++) {
+      if (this.isAnnotationVisible(i - this.annotationOffset)) this._expandBox(box, i);
     }
     return box;
   }
@@ -1256,6 +1292,10 @@ export class ModelScene {
   }
 
   _expandBox(box, i) {
+    if (i >= this.annotationOffset) {
+      box.union(this._annotationLayouts[i - this.annotationOffset].box);
+      return;
+    }
     if (!finiteBox(this._boxes, i)) return;
     const b = this._boxes;
     const o = i * 6;

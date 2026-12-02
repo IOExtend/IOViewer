@@ -109,22 +109,26 @@ function validateMeta(meta) {
       || (q && (!vector(q.o) || typeof q.s !== 'number'))
       || (g.normals != null && !['f32', 'i16'].includes(g.normals.t))
       || (g.uvs != null && g.uvs.t !== 'f32')
-      || (g.kind != null && g.kind !== 'points')
+      || (g.kind != null && g.kind !== 'points' && g.kind !== 'lines')
       || (g.colors != null && (g.kind !== 'points' || g.colors.t !== 'u8' || g.colors.n !== g.positions.n))
       || (g.intensities != null && (g.kind !== 'points' || g.intensities.t !== 'u8' || 3 * g.intensities.n !== g.positions.n))) {
       throw new ModelDataError('Invalid META geometry.');
     }
   }
-  if (meta.points != null) {
-    const p = meta.points;
-    if (!object(p) || !Number.isSafeInteger(p.count) || p.count < 0) throw new ModelDataError('Invalid META point count.');
-    for (const [name, type, length] of [
-      ['geometry', 'u32', p.count], ['material', 'u32', p.count],
-      ['element', 'i32', p.count], ['matrix', 'f32', p.count * 12],
-    ]) {
-      if (p[name]?.t !== type || p[name].n !== length) throw new ModelDataError(`Invalid META point ${name} view.`);
+  for (const kind of ['points', 'lines']) {
+    if (meta[kind] != null) {
+      const p = meta[kind];
+      if (!object(p) || !Number.isSafeInteger(p.count) || p.count < 0) throw new ModelDataError(`Invalid META ${kind} count.`);
+      for (const [name, type, length] of [
+        ['geometry', 'u32', p.count], ['material', 'u32', p.count],
+        ['element', 'i32', p.count], ['matrix', 'f32', p.count * 12],
+      ]) {
+        if (p[name]?.t !== type || p[name].n !== length) throw new ModelDataError(`Invalid META ${kind} ${name} view.`);
+      }
     }
   }
+  if (meta.annotations != null && !records(meta.annotations)) throw new ModelDataError('Invalid META annotations.');
+  if (meta.sheets != null && !records(meta.sheets)) throw new ModelDataError('Invalid META sheets.');
   if (meta.panoramas != null && (!records(meta.panoramas) || meta.panoramas.some((p) =>
     !Number.isInteger(p.element) || p.element < 0 || p.element >= meta.elements.length ||
     (p.name != null && typeof p.name !== 'string') || !vector(p.position) || !p.position.every(Number.isFinite) || !Number.isFinite(p.yaw) ||

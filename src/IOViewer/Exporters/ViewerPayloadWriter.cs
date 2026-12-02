@@ -48,6 +48,10 @@ internal sealed class ViewerPayloadWriter
     private readonly List<uint> _pointMaterial = [];
     private readonly List<int> _pointElement = [];
     private readonly List<float> _pointMatrix = [];
+    private readonly List<uint> _lineGeometry = [];
+    private readonly List<uint> _lineMaterial = [];
+    private readonly List<int> _lineElement = [];
+    private readonly List<float> _lineMatrix = [];
     private readonly Dictionary<string, PreparedViewpoint> _viewpointStates = new(StringComparer.Ordinal);
     private readonly List<ViewerBcfTopic> _bcfTopics;
     private readonly Dictionary<ViewerBcfViewpoint, PreparedViewpoint> _bcfStates = [];
@@ -59,9 +63,13 @@ internal sealed class ViewerPayloadWriter
     private int _writtenMeshes;
     private InstanceViews _instances;
     private InstanceViews _pointViews;
+    private InstanceViews _lineViews;
     private readonly Dictionary<int, byte[]> _pointColors;
     private readonly Dictionary<int, byte[]> _pointIntensities;
     private readonly List<(int Element, Vector3d Position, double Yaw, BlobView Image, BlobView? Intensity, string? Name)> _panoramas = [];
+    private readonly List<PreparedAnnotation> _annotations = [];
+    private readonly List<PreparedSheet> _sheets = [];
+    private readonly string? _initialSheetKey;
 
     private ViewerPayloadWriter(ViewerDocument doc, HtmlViewerOptions options)
     {
@@ -71,6 +79,7 @@ internal sealed class ViewerPayloadWriter
         _bcfTopics = doc.BcfTopics;
         _pointColors = doc.PointColors;
         _pointIntensities = doc.PointIntensities;
+        _initialSheetKey = doc.InitialSheetKey;
         _options = options;
     }
 
@@ -82,6 +91,8 @@ internal sealed class ViewerPayloadWriter
         var elementIndex = writer.Build();
         writer._sections = writer.BuildSections(doc.SectionPlanes, doc.SectionBox);
         writer.BuildViewpointStates(doc.ViewpointStates, elementIndex);
+        writer.BuildAnnotations(doc.Annotations, elementIndex);
+        writer.BuildSheets(doc.Sheets, elementIndex);
         foreach (var panorama in doc.Panoramas)
         {
             if (panorama is null || !elementIndex.TryGetValue(panorama.ElementId, out int element)
@@ -266,7 +277,7 @@ internal sealed class ViewerPayloadWriter
         var topology = new Dictionary<int, SceneTopology>();
         foreach (var geometry in scene.Geometries) topology.TryAdd(geometry.Id, geometry.Topology);
         return scene.Instances.Count(i => topology.TryGetValue(i.GeometryId, out var t)
-            && t != SceneTopology.Triangles && t != SceneTopology.Points);
+            && t != SceneTopology.Triangles && t != SceneTopology.Points && t != SceneTopology.Lines);
     }
 
     private Dictionary<long, int> Build()
@@ -279,6 +290,12 @@ internal sealed class ViewerPayloadWriter
                 throw new InvalidDataException($"Geometry id {geometry.Id} is used by more than one geometry.");
             }
             if (geometry.Topology == SceneTopology.Triangles) CheckIndices(geometry.Indices, geometry.Vertices.Count, $"Geometry {geometry.Id}");
+            else if (geometry.Topology == SceneTopology.Lines)
+            {
+                CheckIndices(geometry.Indices, geometry.Vertices.Count, $"Geometry {geometry.Id}");
+                int segVerts = geometry.Indices.Count > 0 ? geometry.Indices.Count : geometry.Vertices.Count;
+                if (segVerts % 2 != 0) throw new InvalidDataException($"Line geometry {geometry.Id} has an odd vertex count.");
+            }
             if (!geometry.Vertices.All(IsFinite) || geometry.Normals?.All(IsFinite) == false
                 || geometry.UVs?.All(uv => double.IsFinite(uv.X) && double.IsFinite(uv.Y)) == false)
                 throw new InvalidDataException($"Geometry {geometry.Id} has a non-finite vertex, normal or UV coordinate.");
@@ -350,6 +367,11 @@ internal sealed class ViewerPayloadWriter
                 AddPointInstance(geometry, instance, elementIndex);
                 continue;
             }
+            if (geometry.Topology == SceneTopology.Lines)
+            {
+                AddLineInstance(geometry, instance, uses[geometry.Id] > 1, sharedOutput, elementIndex);
+                continue;
+            }
             if (geometry.Topology != SceneTopology.Triangles)
             {
                 _skipped++;
@@ -400,8 +422,70 @@ internal sealed class ViewerPayloadWriter
             _blob.Add(CollectionsMarshal.AsSpan(_pointMaterial)),
             _blob.Add(CollectionsMarshal.AsSpan(_pointElement)),
             _blob.Add(CollectionsMarshal.AsSpan(_pointMatrix)));
+        _lineViews = new InstanceViews(
+            _blob.Add(CollectionsMarshal.AsSpan(_lineGeometry)),
+            _blob.Add(CollectionsMarshal.AsSpan(_lineMaterial)),
+            _blob.Add(CollectionsMarshal.AsSpan(_lineElement)),
+            _blob.Add(CollectionsMarshal.AsSpan(_lineMatrix)));
         return elementIndex;
     }
+
+    // CAD vector lines (especially 1:100 paper sheets) contain sub-millimetre details that would be
+    // distorted by the 1/1024 m triangle grid, so store local Float32 coordinates relative to min.
+    private void AddLineInstance(
+        SceneGeometry geometry,
+        SceneInstance instance,
+        bool shared,
+        Dictionary<int, (int Index, Vector3d Origin)> sharedOutput,
+        Dictionary<long, int> elementIndex)
+    {
+        var transform = instance.Transform ?? Transform3d.Identity;
+        int geometryIndex;
+        Vector3d translation;
+
+        if (shared)
+        {
+            if (!sharedOutput.TryGetValue(geometry.Id, out var written))
+            {
+                var vertices = geometry.Vertices.ToArray();
+                var indices = LineIndices(geometry);
+                var bounds = BoundingBox3d.Empty;
+                foreach (var v in vertices) bounds = bounds.Encapsulate(v);
+                var min = bounds.IsEmpty ? Vector3d.Zero : bounds.Min;
+                var local = bounds.IsEmpty ? bounds : new BoundingBox3d(Vector3d.Zero, bounds.Max - min);
+                written = (AddGeometry(null, Floats(vertices, min), null, indices, null, null, local, lines: true), min);
+                sharedOutput.Add(geometry.Id, written);
+            }
+
+            geometryIndex = written.Index;
+            translation = transform.Apply(written.Origin) - _rtcOffset;
+        }
+        else
+        {
+            var vertices = geometry.Vertices;
+            var rtc = new Vector3d[vertices.Count];
+            var box = BoundingBox3d.Empty;
+            for (int i = 0; i < rtc.Length; i++)
+            {
+                rtc[i] = transform.Apply(vertices[i]) - _rtcOffset;
+                box = box.Encapsulate(rtc[i]);
+            }
+            var indices = LineIndices(geometry);
+            var min = box.IsEmpty ? Vector3d.Zero : box.Min;
+            var bounds = box.IsEmpty ? box : new BoundingBox3d(Vector3d.Zero, box.Max - min);
+            geometryIndex = AddGeometry(null, Floats(rtc, min), null, indices, null, null, bounds, lines: true);
+            translation = min;
+            transform = Transform3d.Identity;
+        }
+
+        _lineGeometry.Add((uint)geometryIndex);
+        _lineMaterial.Add((uint)MaterialIndex(instance));
+        _lineElement.Add(elementIndex.TryGetValue(instance.ElementId, out int index) ? index : -1);
+        AddMatrix(transform, translation, _lineMatrix);
+    }
+
+    private static IReadOnlyList<int> LineIndices(SceneGeometry geometry) =>
+        geometry.Indices.Count > 0 ? geometry.Indices : [.. Enumerable.Range(0, geometry.Vertices.Count - geometry.Vertices.Count % 2)];
 
     // A point instance is baked into RTC and written as a points geometry with optional RGB;
     // the viewer draws it as a point sprite cloud, separate from the merged triangle chunks.
@@ -594,7 +678,7 @@ internal sealed class ViewerPayloadWriter
     // Returns the index of an identical geometry written before (same bytes and origin), or writes this one. Positions
     // are either grid steps q from origin, or f32 positions (origin null).
     private int AddGeometry(ushort[]? q, float[]? positions, Vector3d? origin, IReadOnlyList<int> indices, short[]? normals, float[]? uvs,
-        BoundingBox3d bounds, bool points = false, byte[]? colors = null, byte[]? intensities = null)
+        BoundingBox3d bounds, bool points = false, bool lines = false, byte[]? colors = null, byte[]? intensities = null)
     {
         int vertexCount = (q?.Length ?? positions!.Length) / 3;
         ushort[]? indices16 = null;
@@ -613,6 +697,7 @@ internal sealed class ViewerPayloadWriter
         var hasher = new HashCode();
         hasher.Add(origin);
         hasher.Add(points);
+        hasher.Add(lines);
         hasher.AddBytes(Bytes(q));
         hasher.AddBytes(Bytes(positions));
         hasher.AddBytes(Bytes(indices16));
@@ -636,6 +721,7 @@ internal sealed class ViewerPayloadWriter
         {
             var entry = _geometries[candidate];
             if (entry.Points == points
+                && entry.Lines == lines
                 && entry.Origin == origin
                 && (q is not null ? Same(q, entry.Positions) : Same(positions, entry.Positions))
                 && (indices16 is not null ? Same(indices16, entry.Indices) : Same(indices32, entry.Indices))
@@ -656,6 +742,7 @@ internal sealed class ViewerPayloadWriter
             uvs is null ? null : _blob.Add(uvs),
             bounds,
             points,
+            lines,
             colors is null ? null : _blob.Add(colors.AsSpan()),
             intensities is null ? null : _blob.Add(intensities.AsSpan()));
         _geometries.Add(written);
@@ -794,6 +881,7 @@ internal sealed class ViewerPayloadWriter
             w.WritePropertyName("indices");
             g.Indices.WriteTo(w);
             if (g.Points) w.WriteString("kind", "points");
+            else if (g.Lines) w.WriteString("kind", "lines");
             WriteView(w, "normals", g.Normals);
             WriteView(w, "uvs", g.Uvs);
             WriteView(w, "colors", g.Colors);
@@ -831,6 +919,67 @@ internal sealed class ViewerPayloadWriter
             w.WriteEndObject();
         }
 
+        if (_lineGeometry.Count > 0)
+        {
+            w.WriteStartObject("lines");
+            w.WriteNumber("count", _lineGeometry.Count);
+            w.WritePropertyName("geometry");
+            _lineViews.Geometry.WriteTo(w);
+            w.WritePropertyName("material");
+            _lineViews.Material.WriteTo(w);
+            w.WritePropertyName("element");
+            _lineViews.Element.WriteTo(w);
+            w.WritePropertyName("matrix");
+            _lineViews.Matrix.WriteTo(w);
+            w.WriteEndObject();
+        }
+
+        if (_annotations.Count > 0)
+        {
+            w.WriteStartArray("annotations");
+            foreach (var a in _annotations)
+            {
+                w.WriteStartObject();
+                w.WriteString("text", a.Text);
+                WriteVector(w, "position", a.Position);
+                w.WriteNumber("height", a.Height);
+                w.WriteNumber("rotation", a.Rotation);
+                w.WriteNumber("width", a.Width);
+                w.WriteNumber("attachment", a.Attachment);
+                w.WriteNumber("element", a.Element);
+                if (!string.IsNullOrEmpty(a.SheetKey)) w.WriteString("sheet", a.SheetKey);
+                if (a.Color is { } c)
+                {
+                    w.WriteStartArray("color");
+                    w.WriteNumberValue(c.R / 255.0);
+                    w.WriteNumberValue(c.G / 255.0);
+                    w.WriteNumberValue(c.B / 255.0);
+                    w.WriteEndArray();
+                }
+                w.WriteEndObject();
+                FlushIfLarge(w);
+            }
+            w.WriteEndArray();
+        }
+
+        if (_sheets.Count > 0)
+        {
+            w.WriteStartArray("sheets");
+            foreach (var s in _sheets)
+            {
+                w.WriteStartObject();
+                w.WriteString("key", s.Key);
+                w.WriteString("name", s.Name);
+                w.WriteBoolean("isModel", s.IsModelSpace);
+                w.WriteBoolean("is2D", s.Is2D);
+                if (!string.IsNullOrEmpty(s.Background)) w.WriteString("background", s.Background);
+                if (s.PaperBounds is { } b) WriteBox(w, "paperBounds", b, _rtcOffset);
+                WriteIndices(w, "elements", s.ElementIndices);
+                w.WriteEndObject();
+            }
+            w.WriteEndArray();
+        }
+
         if (_panoramas.Count > 0)
         {
             w.WriteStartArray("panoramas");
@@ -856,6 +1005,9 @@ internal sealed class ViewerPayloadWriter
         w.WriteStartObject("options");
         w.WriteBoolean("initialWireframe", _options.InitialWireframe);
         w.WriteBoolean("initialWhiteMode", _options.InitialWhiteMode);
+        if (_options.Initial2DMode) w.WriteBoolean("initial2DMode", true);
+        if (!string.IsNullOrWhiteSpace(_options.InitialBackground)) w.WriteString("initialBackground", _options.InitialBackground);
+        if (!string.IsNullOrWhiteSpace(_initialSheetKey)) w.WriteString("initialSheet", _initialSheetKey);
         w.WriteEndObject();
     }
 
@@ -1233,9 +1385,43 @@ internal sealed class ViewerPayloadWriter
 
     private readonly record struct MaterialKey(byte R, byte G, byte B, double Opacity, int? Texture);
 
+    private void BuildAnnotations(List<ViewerAnnotation> annotations, Dictionary<long, int> elementIndex)
+    {
+        foreach (var a in annotations)
+        {
+            if (a is null || string.IsNullOrWhiteSpace(a.Text)) continue;
+            var pos = a.Position - _rtcOffset;
+            if (!IsFinite(pos) || !double.IsFinite(a.Height) || a.Height <= 0 || !double.IsFinite(a.RotationRadians) || !double.IsFinite(a.Width))
+                throw new InvalidDataException("A viewer annotation needs finite coordinates, rotation, width and positive height.");
+            int el = a.ElementId is long id && elementIndex.TryGetValue(id, out int idx) ? idx : -1;
+            _annotations.Add(new PreparedAnnotation(a.Text, pos, a.Height, a.RotationRadians, Math.Max(0, a.Width), a.Attachment, el, a.SheetKey, a.Color));
+        }
+    }
+
+    private void BuildSheets(List<ViewerSheet> sheets, Dictionary<long, int> elementIndex)
+    {
+        foreach (var s in sheets)
+        {
+            if (s is null || string.IsNullOrWhiteSpace(s.Key)) continue;
+            var indices = new List<int>(s.ElementIds.Count);
+            foreach (long id in s.ElementIds)
+            {
+                if (elementIndex.TryGetValue(id, out int idx)) indices.Add(idx);
+            }
+            _sheets.Add(new PreparedSheet(s.Key, string.IsNullOrEmpty(s.Name) ? s.Key : s.Name, s.IsModelSpace, s.Is2D,
+                s.BackgroundColor, s.PaperBounds is { IsEmpty: false } pb ? pb : null, indices));
+        }
+    }
+
+    private sealed record PreparedAnnotation(string Text, Vector3d Position, double Height, double Rotation, double Width,
+        int Attachment, int Element, string? SheetKey, RgbaColor? Color);
+
+    private sealed record PreparedSheet(string Key, string Name, bool IsModelSpace, bool Is2D,
+        string? Background, BoundingBox3d? PaperBounds, List<int> ElementIndices);
+
     // Origin is META q.o: set for u16 grid-step positions, null for f32. Points marks a point-sprite geometry (no indices).
     private sealed record GeometryEntry(BlobView Positions, Vector3d? Origin, BlobView Indices, BlobView? Normals, BlobView? Uvs,
-        BoundingBox3d Bounds, bool Points, BlobView? Colors, BlobView? Intensities);
+        BoundingBox3d Bounds, bool Points, bool Lines, BlobView? Colors, BlobView? Intensities);
 
     // An own-vertex mesh baked into RTC: Relative = float32 positions relative to Min, the exact minimum corner; Indices
     // with the winding reversed under a mirroring transform.

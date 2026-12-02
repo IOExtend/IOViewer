@@ -333,7 +333,7 @@ internal static class Program
                 int undrawn = ViewerPayloadWriter.UndrawnInstances(doc.Scene);
                 if (undrawn > 0)
                 {
-                    Console.Error.WriteLine($"Warning: {undrawn} meshes of lines or an unknown kind are not shown; the viewer draws triangles and point clouds.");
+                    Console.Error.WriteLine($"Warning: {undrawn} meshes of an unknown kind are not shown; the viewer draws triangles, lines and point clouds.");
                 }
             }
 

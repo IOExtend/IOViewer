@@ -71,14 +71,14 @@ export class PointScene {
 
   // ModelScene appends point instances after meshes in its visibility state.
   syncVisibility(scene) {
-    const first = scene.instanceCount - this.count;
+    const first = scene.pointOffset ?? (scene.instanceCount - this.count);
     for (const [i, object] of this.root.children.entries()) {
       object.visible = scene.isInstanceVisible(first + i);
     }
   }
 
   syncAppearance(scene) {
-    const first = scene.instanceCount - this.count;
+    const first = scene.pointOffset ?? (scene.instanceCount - this.count);
     for (const [i, source] of this._materials.entries()) {
       const { material } = source;
       const override = scene.instanceColorOverride(first + i, material.color);
