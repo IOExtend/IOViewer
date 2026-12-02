@@ -6,6 +6,8 @@ API between minor releases.
 
 ## [Unreleased]
 
+## [0.4.4] - 2026-12-03
+
 ### Fixed
 
 - Standalone HTML follows point indices and keeps each selected point's color and intensity.
