@@ -21,6 +21,7 @@ export const icons = {
   pan: svg('<path d="M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3"/>'),
   fit: svg('<path d="M15 4h5v5M9 20H4v-5M20 4l-6 6M4 20l6-6"/>'),
   projection: svg(cube),
+  mode2d: svg('<rect x="3" y="5" width="18" height="14" rx="1.5"/><path d="M7 9h4v3H7v3h4M14 9v6h2a3 3 0 0 0 0-6z"/>'),
   plane: svg('<path d="M3 17l5-6h13l-5 6z"/><path d="M12 14V4M9 7l3-3 3 3"/>'),
   box: svg(`<g stroke-dasharray="3 2.5">${cube}</g>`),
   resetSections: svg('<circle cx="12" cy="12" r="8"/><path d="M6.5 17.5l11-11"/>'),

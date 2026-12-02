@@ -58,6 +58,15 @@ public sealed class ViewerDocument
     /// <summary>Equirectangular photographs attached to scan elements.</summary>
     public List<ViewerPanorama> Panoramas { get; set; } = [];
 
+    /// <summary>2D/3D text annotations overlaid on the drawing.</summary>
+    public List<ViewerAnnotation> Annotations { get; set; } = [];
+
+    /// <summary>Switchable spaces and paper layouts (e.g. Model Space and Paper Space sheets).</summary>
+    public List<ViewerSheet> Sheets { get; set; } = [];
+
+    /// <summary>Optional key of the initial sheet to show on load.</summary>
+    public string? InitialSheetKey { get; set; }
+
     /// <summary>Title of the scene: reads and writes <see cref="SceneDocument.Title"/>.</summary>
     [JsonIgnore]
     public string Title

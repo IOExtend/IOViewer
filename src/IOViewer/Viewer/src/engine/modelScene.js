@@ -124,10 +124,14 @@ export class ModelScene {
     const matrices = data.view(instances.matrix);
     const points = meta.points;
     const pointCount = points?.count ?? 0;
-    const instanceCount = count + pointCount;
+    const lines = meta.lines;
+    const lineCount = lines?.count ?? 0;
+    const instanceCount = count + pointCount + lineCount;
 
     this.root = new THREE.Group();
     this.elementCount = meta.elements.length;
+    this.pointOffset = count;
+    this.lineOffset = count + pointCount;
     this._elements = meta.elements;
     this._meta = meta;
     this._mode = 'materials';
@@ -137,7 +141,7 @@ export class ModelScene {
     this._instanceDetail = true;
     this._pickFrustum = null;
     this._textures = new Map();
-    // Points share the element visibility and bounds, with no triangle draw slots.
+    // Points and lines share the element visibility and bounds, with no triangle draw slots.
     this._elementOf = new Int32Array(instanceCount);
     this._elementOf.set(data.view(instances.element));
     this._bucketOf = new Uint32Array(count);
@@ -162,6 +166,16 @@ export class ModelScene {
       const boxes = this._boxes.subarray(count * 6);
       for (let i = 0; i < pointCount; i++) {
         writeInstanceBox(pointMatrices, i, meta.geometries[pointGeometry[i]].bbox, boxes);
+      }
+    }
+    if (lineCount) {
+      this._elementOf.set(data.view(lines.element), count + pointCount);
+      this._lineMaterials = data.view(lines.material).slice();
+      const lineGeometry = data.view(lines.geometry);
+      const lineMatrices = data.view(lines.matrix);
+      const boxes = this._boxes.subarray((count + pointCount) * 6);
+      for (let i = 0; i < lineCount; i++) {
+        writeInstanceBox(lineMatrices, i, meta.geometries[lineGeometry[i]].bbox, boxes);
       }
     }
     this._indexElements();

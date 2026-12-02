@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { loadModelData, ModelDataError, readModelMeta } from './data.js';
 import { ModelScene, ModelTooLargeError } from './engine/modelScene.js';
 import { PointScene } from './engine/pointScene.js';
+import { LineScene } from './engine/lineScene.js';
 import { lang, t } from './i18n.js';
 import { NavigationControls, needsLogarithmicDepth } from './nav/controls.js';
 import { ViewCube } from './nav/viewCube.js';
@@ -24,6 +25,8 @@ import { mountTimeliner } from './ui/timeliner.js';
 import { mountLinks } from './ui/linksPanel.js';
 import { mountScanMap } from './ui/scanMap.js';
 import { createPanoramaSpheres } from './ui/panoramaSpheres.js';
+import { AnnotationsOverlay } from './ui/annotationsOverlay.js';
+import { mountSheetsBar } from './ui/sheetsBar.js';
 
 document.documentElement.lang = lang;
 const canvas = document.getElementById('ioviewer-canvas');
@@ -58,7 +61,7 @@ function start(data, context) {
   renderer.localClippingEnabled = true;
 
   const world = new THREE.Scene();
-  const initialBackground = '#1f2228';
+  const initialBackground = data.meta.options?.initialBackground || '#1f2228';
   const background = new THREE.Color(initialBackground);
   renderer.setClearColor(background, 1);
   const sky = new THREE.HemisphereLight('#ffffff', '#8a8f99', 1.6);
@@ -81,15 +84,17 @@ function start(data, context) {
   startup?.('sceneStart');
   const scene = createScene();
   const points = new PointScene(data);
+  const lines = new LineScene(data);
   startup?.('sceneEnd');
   data.releaseBinary(); // the scene has copied what it needs
-  if (!tooLarge && scene.totalCost === 0 && points.count === 0) showMessage(t('noGeometry'));
+  if (!tooLarge && scene.totalCost === 0 && points.count === 0 && lines.count === 0) showMessage(t('noGeometry'));
   // Starting at the whole model's cost, a GPU that draws it in time orbits at full detail; a slower one shrinks it.
   // Larger models start at about what an integrated GPU draws at 30 fps (a 200k-element model, 19.2e6): from a 1M one's
   // 134e6 the first gesture would take some 20 frames of 200 ms to shrink. A faster GPU grows the budget.
   const motionDetail = new MotionDetail(scene, requestRender, Math.min(scene.totalCost, 20e6));
   world.add(scene.root);
   world.add(points.root);
+  world.add(lines.root);
   const panoramaSpheres = points.count ? createPanoramaSpheres(data.meta.panoramas) : null;
   if (panoramaSpheres) world.add(panoramaSpheres.mesh);
   const visibleBox = () => scene.visibleBox();
@@ -97,9 +102,12 @@ function start(data, context) {
   const sections = new Sections(scene, visibleBox(), data.meta.sections);
   points.syncVisibility(scene);
   points.syncAppearance(scene);
+  lines.syncVisibility(scene);
+  lines.syncAppearance(scene);
   const syncPointClipping = () => {
     const { planes, intersection } = sections.clipping();
     points.setClipping(planes, intersection);
+    lines.setClipping(planes, intersection);
   };
   syncPointClipping();
   const hasMeshes = scene.slotCount > 0;
@@ -108,6 +116,7 @@ function start(data, context) {
   const sectionGizmo = new SectionGizmo(sections, canvas);
   world.add(sectionGizmo.group); // outside scene.root: the picking id pass renders only the model
   const uiRoot = document.getElementById('ioviewer-ui');
+  const annotationsOverlay = new AnnotationsOverlay(uiRoot, data, scene);
   const measure = new Measure(uiRoot);
   const grids = new GridAxes(uiRoot, data.meta.grids ?? []);
   world.add(measure.group, grids.group); // overlays too
@@ -151,6 +160,7 @@ function start(data, context) {
       sectionGizmo.update(controls.camera);
       measure.update(controls.camera, rect);
       grids.update(controls.camera, rect);
+      annotationsOverlay.update(controls.camera, rect);
       motionDetail.begin(controls.camera, rect.height, performance.now());
       firstRender?.('renderStart');
       if (sections.fill && canFillSections) {
@@ -176,7 +186,7 @@ function start(data, context) {
   measure.addEventListener('previewchange', requestRender);
   grids.addEventListener('change', requestRender);
 
-  const picker = new Picker(renderer, scene, camera, { points, pickFloat: testOptions.pickFloat });
+  const picker = new Picker(renderer, scene, camera, { points, lines, pickFloat: testOptions.pickFloat });
   const measureSnap = new MeasureSnap(picker, sections, data);
   let measureFrame = 0, measureHover = null;
   function clearMeasurePreview() {
@@ -218,16 +228,28 @@ function start(data, context) {
     requestRender();
   });
   scene.root.addEventListener('change', (e) => {
-    if (e.detail.kind === 'appearance') points.syncAppearance(scene);
+    if (e.detail.kind === 'appearance') {
+      points.syncAppearance(scene);
+      lines.syncAppearance(scene);
+    }
+    if (e.detail.kind === 'appearance' || e.detail.kind === 'visibility') {
+      annotationsOverlay.update(controls.camera, canvas.getBoundingClientRect());
+    }
     if (e.detail.kind !== 'visibility') return; // a highlight must not walk every instance for the bounds
     points.syncVisibility(scene);
+    lines.syncVisibility(scene);
     controls.invalidateBounds();
     controls.resize();
   });
 
+  let viewCube;
   const selection = new Selection();
   selection.addEventListener('change', () => scene.setHighlighted([...selection.values()]));
   const ui = mountUI({ root: uiRoot, data, scene, controls, picker, selection, measure });
+  controls.addEventListener('mode2d', () => {
+    ui.sync2DState();
+    viewCube?.set2D(controls.is2D);
+  });
   mountSections({ root: uiRoot, ...ui, sections, selection, canFill: canFillSections, hasMeshes });
   const { meta } = data;
   const restoreLinkedModels = mountLinks({ ...ui, files: meta.linkedFiles ?? [], elements: meta.elements, scene });
@@ -241,10 +263,20 @@ function start(data, context) {
     const { r, g, b } = background;
     // The equality point of the white and black contrast ratios against a linear sRGB background.
     const luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    const text = luminance > Math.sqrt(0.0525) - 0.05 ? '#000' : '#fff';
+    const isLight = luminance > Math.sqrt(0.0525) - 0.05;
+    const text = isLight ? '#000' : '#fff';
     uiRoot.style.setProperty('--viewport-text', color === initialBackground ? '' : text);
+    lines.setLightBackground(isLight);
+    annotationsOverlay.setLightBackground(isLight);
     requestRender();
   };
+  {
+    const { r, g, b } = background;
+    const isLight = (0.2126 * r + 0.7152 * g + 0.0722 * b) > Math.sqrt(0.0525) - 0.05;
+    lines.setLightBackground(isLight);
+    annotationsOverlay.setLightBackground(isLight);
+    if (isLight) uiRoot.style.setProperty('--viewport-text', '#000');
+  }
   for (const popover of mountDisplay({ root: uiRoot, toolbar: ui.toolbar, scene, meta, grids, initialBackground, setBackground, hasMeshes }))
     ui.onEscape(popover.close);
   ui.toolbar.setHandler('distance', () => {
@@ -312,7 +344,26 @@ function start(data, context) {
   controls.resize(); // also schedules the first frame for an empty model
   controls.fitBox(visibleBox(), false);
   const scanMap = mountScanMap(uiRoot, data, points, scene, controls, requestRender);
-  const viewCube = new ViewCube(document.getElementById('ioviewer-ui'), camera, controls); // home = this load view
+  viewCube = new ViewCube(document.getElementById('ioviewer-ui'), camera, controls); // home = this load view
+  const sheetsBar = mountSheetsBar({
+    root: uiRoot,
+    world,
+    meta,
+    scene,
+    annotationsOverlay,
+    apply2DMode: (enabled, box, animate) => {
+      controls.set2DMode(enabled, box, animate);
+      ui.sync2DState();
+      viewCube.set2D(controls.is2D);
+    },
+    setBackground,
+    requestRender,
+  });
+  if (!meta.sheets?.length && meta.options?.initial2DMode) {
+    controls.set2DMode(true, visibleBox(), false);
+    ui.sync2DState();
+    viewCube.set2D(true);
+  }
 
   // The canvas and the view cube take no focus, so a press on them takes it from a panel field or a toolbar button:
   // the hotkeys work again and Space or Enter does not repeat the last tool.
@@ -320,6 +371,6 @@ function start(data, context) {
     if (e.target === canvas || viewCube.element.contains(e.target)) document.activeElement?.blur();
   }, true);
 
-  window.__ioviewer = { scene, points, motionDetail, controls, picker, selection, ui, viewCube, sections, sectionGizmo,
+  window.__ioviewer = { scene, points, lines, annotationsOverlay, sheetsBar, motionDetail, controls, picker, selection, ui, viewCube, sections, sectionGizmo,
     measure, measureSnap, grids, clashes, timeliner, ready, get camera() { return controls.camera; } };
 }
