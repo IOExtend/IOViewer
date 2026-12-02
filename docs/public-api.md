@@ -28,6 +28,12 @@ The model data is the IOScene scene model, referenced by the `IOViewer` package.
 
 - `ViewerDocument` holds the scene, startup clipping, and the model keys hidden at start in `HiddenModelKeys`.
   `ShowHostInModelList` adds the first model to the Linked files controls so it can be hidden independently.
+  `GeometryIncomplete` marks a model whose importer could not read some geometry; the page shows a banner.
+  `FamilyTypes` lists the types of a Revit family for the HTML page; viewer JSON does not keep it.
+- `ViewerFamilyTypes` holds the types next to the scene, which shows the type at `SavedIndex`. Each
+  `ViewerFamilyType` has its parameters (`ViewerFamilyValue`, with a null text when there is no exact one) and either
+  `Instances`, placing meshes of the scene or of `ViewerFamilyTypes.Geometries`, or a `RefusalCode`. A type whose
+  meshes exceed `HtmlViewerOptions.MaxMeshVertices` is listed with the code `too-large`.
   `ViewpointStates` adds optional state to saved cameras. `BcfTopics` holds imported summaries and viewpoints
   with cameras already in scene coordinates. `Title` reads and writes `Scene.Title`.
 - `ViewerSectionPlane`: Cutting plane defined by axis or custom normal. `Offset` is the signed distance in metres

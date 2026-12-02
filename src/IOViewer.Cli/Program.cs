@@ -19,7 +19,7 @@ namespace IOViewer.Cli;
 internal static class Program
 {
     private const string UsageText = """
-        Usage: ioviewer <input.glb|input.obj|input.json|input.ifc|input.ifczip|input.rvt|input.nwc|point-cloud> [output.html] [options]
+        Usage: ioviewer <input.glb|input.obj|input.json|input.ifc|input.ifczip|input.rvt|input.rfa|input.nwc|point-cloud> [output.html] [options]
                ioviewer --help | --version
 
         Generates standalone interactive 3D WebGL / HTML BIM & CAD model viewers
@@ -27,11 +27,11 @@ internal static class Program
         (E57, LAS/LAZ, PTG, ReCap, PLY, PCD, PTS, PTX, XYZ and more, read with PclIO). The HTML file
         has no external dependencies and works offline. JSON input is viewer JSON,
         an IOScene scene file or an IOViewer 0.1/0.2 snapshot. IFC (.ifc, .ifczip)
-        is read with IfcIO, Revit (.rvt) with RvtIO and Navisworks caches (.nwc)
+        is read with IfcIO, Revit (.rvt, .rfa) with RvtIO and Navisworks caches (.nwc)
         with NwcIO. Conversion diagnostics are reported as warnings or errors.
 
         Arguments:
-          <input>            Path to input 3D model (.glb, .obj, .json, .ifc, .ifczip, .rvt, .nwc) or point cloud
+          <input>            Path to input 3D model (.glb, .obj, .json, .ifc, .ifczip, .rvt, .rfa, .nwc) or point cloud
                              (.e57, .las, .laz, .ptg, .rcs, .rcp, .ply, .pcd, .pts, .ptx, .xyz, .csv, .sbf, .fls,
                              .lgsx, .lgs, .srf, .smf, .c3db, .bin, .pnts).
           [output]           Destination path for exported file (.html, .json or .ivmesh for clustered LOD).
@@ -257,11 +257,13 @@ internal static class Program
         var sw = Stopwatch.StartNew();
         ViewerDocument doc;
         int adapterCode;
+        bool hasTypes;
         string sourcePath = inputPath;
         try
         {
             doc = Load(inputPath, out var diagnostics);
             adapterCode = ExitCode(diagnostics);
+            hasTypes = doc.FamilyTypes is not null;
             if (additional.Count > 0)
             {
                 SceneFederation.SetInputPath(doc.Scene, inputPath);
@@ -269,6 +271,7 @@ internal static class Program
                 {
                     sourcePath = source.Path;
                     var input = Load(sourcePath, out diagnostics);
+                    hasTypes |= input.FamilyTypes is not null;
                     SceneFederation.Append(doc, input, sourcePath, source.Placement);
                     adapterCode = Math.Max(adapterCode, ExitCode(diagnostics));
                 }
@@ -285,6 +288,10 @@ internal static class Program
             Console.Error.WriteLine($"Error: Failed to load '{Printable(sourcePath)}': {Printable(ex.Message)}");
             return 3;
         }
+
+        if (doc.GeometryIncomplete) Console.Error.WriteLine("Warning: Family geometry is incomplete.");
+        if (FamilyMap.LeavesTypesOut(hasTypes, outputPath, explicitJsonPath, additional.Count > 0))
+            Console.Error.WriteLine("Warning: Family types are not carried to this output.");
 
         if (clashCategories is { } categories)
         {
@@ -369,12 +376,12 @@ internal static class Program
             ".obj" => ObjViewerImporter.Load(path),
             ".json" => JsonViewerImporter.Load(path),
             ".ifc" or ".ifczip" => FromIfc(path, out diagnostics),
-            ".rvt" => FromRvt(path, out diagnostics),
+            ".rvt" or ".rfa" => FromRvt(path, out diagnostics),
             ".nwc" => FromNwc(path, out diagnostics),
             ".e57" or ".las" or ".laz" or ".ptg" or ".rcs" or ".rcp" or ".ply" or ".pcd" or ".pts" or ".ptx"
                 or ".xyz" or ".csv" or ".sbf" or ".fls" or ".lgsx" or ".lgs" or ".srf" or ".smf" or ".c3db" or ".bin" or ".pnts"
                 => FromPcl(path, out diagnostics),
-            _ => throw new NotSupportedException($"Unsupported input file extension: '{ext}'. Supported: .glb, .obj, .json, .ifc, .ifczip, .rvt, .nwc and point clouds (.e57, .las, .laz, .ptg, .rcs, .rcp, .ply, .pcd, .pts, .ptx, .xyz, .csv, .sbf, .fls, .lgsx, .lgs, .srf, .smf, .c3db, .bin, .pnts).")
+            _ => throw new NotSupportedException($"Unsupported input file extension: '{ext}'. Supported: .glb, .obj, .json, .ifc, .ifczip, .rvt, .rfa, .nwc and point clouds (.e57, .las, .laz, .ptg, .rcs, .rcp, .ply, .pcd, .pts, .ptx, .xyz, .csv, .sbf, .fls, .lgsx, .lgs, .srf, .smf, .c3db, .bin, .pnts).")
         };
     }
 
@@ -446,9 +453,13 @@ internal static class Program
 
     private static ViewerDocument FromRvt(string path, out IReadOnlyList<SceneDiagnostic> diagnostics)
     {
-        var result = RvtSceneReader.Read(path);
+        // One family is small, so its circles are drawn round; a project keeps the coarse sampling that keeps it light.
+        var family = string.Equals(Path.GetExtension(path), ".rfa", StringComparison.OrdinalIgnoreCase);
+        var result = RvtSceneReader.Read(path, new RvtSceneOptions { FineCircularEdges = family });
         diagnostics = result.Diagnostics;
-        return FromScene(path, result.Document, diagnostics);
+        var viewer = FromScene(path, result.Document, diagnostics);
+        FamilyMap.Apply(viewer, result);
+        return viewer;
     }
 
     private static ViewerDocument FromNwc(string path, out IReadOnlyList<SceneDiagnostic> diagnostics)

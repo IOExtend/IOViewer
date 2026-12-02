@@ -43,6 +43,13 @@ public sealed class ViewerDocument
     /// <summary>Include the first model in the viewer's model visibility list, as in a federated export.</summary>
     public bool ShowHostInModelList { get; set; }
 
+    /// <summary>Some of the model's geometry is missing from the scene, as the importer found; the page says so.</summary>
+    public bool GeometryIncomplete { get; set; }
+
+    /// <summary>The types of a family the HTML viewer switches between, or null.</summary>
+    [JsonIgnore]
+    public ViewerFamilyTypes? FamilyTypes { get; set; }
+
     /// <summary>Optional viewer state keyed by a unique, non-null <see cref="SceneViewpoint.Id"/> in this scene.</summary>
     public Dictionary<string, ViewerViewpointState> ViewpointStates { get; set; } = [];
 

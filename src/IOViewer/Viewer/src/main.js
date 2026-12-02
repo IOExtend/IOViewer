@@ -22,6 +22,7 @@ import { mountViews } from './ui/viewsPanel.js';
 import { mountClashes } from './ui/clashesPanel.js';
 import { mountTimeliner } from './ui/timeliner.js';
 import { mountLinks } from './ui/linksPanel.js';
+import { mountFamilyTypes, showFamilyType } from './ui/familyTypesPanel.js';
 import { mountScanMap } from './ui/scanMap.js';
 import { createPanoramaSpheres } from './ui/panoramaSpheres.js';
 
@@ -80,6 +81,10 @@ function start(data, context) {
   let tooLarge = false;
   startup?.('sceneStart');
   const scene = createScene();
+  // A family opens with its saved type, before anything takes the bounds of the model. A model too large to draw has
+  // no instances to switch.
+  const familyTypes = tooLarge ? null : data.meta.familyTypes;
+  if (familyTypes) showFamilyType(scene, familyTypes, familyTypes.saved);
   const points = new PointScene(data);
   startup?.('sceneEnd');
   data.releaseBinary(); // the scene has copied what it needs
@@ -228,6 +233,15 @@ function start(data, context) {
   const selection = new Selection();
   selection.addEventListener('change', () => scene.setHighlighted([...selection.values()]));
   const ui = mountUI({ root: uiRoot, data, scene, controls, picker, selection, measure });
+  if (familyTypes) {
+    mountFamilyTypes({
+      shell: ui.shell, familyTypes, scene, measure,
+      onChange: (index) => {
+        sections.setModelBox(visibleBox());
+        ui.propertiesPanel.setNote(index === familyTypes.saved ? '' : t('familyType.propertiesNote'));
+      },
+    });
+  }
   mountSections({ root: uiRoot, ...ui, sections, selection, canFill: canFillSections, hasMeshes });
   const { meta } = data;
   const restoreLinkedModels = mountLinks({ ...ui, files: meta.linkedFiles ?? [], elements: meta.elements, scene });

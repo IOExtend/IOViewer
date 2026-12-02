@@ -70,6 +70,8 @@ internal sealed class ViewerJsonFile
     public List<string> HiddenModelKeys { get; set; } = [];
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool ShowHostInModelList { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool GeometryIncomplete { get; set; }
     public Dictionary<string, ViewerViewpointState>? ViewpointStates { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<ViewerBcfTopic>? BcfTopics { get; set; }
@@ -86,6 +88,7 @@ internal sealed class ViewerJsonFile
         SectionBox = doc.SectionBox,
         HiddenModelKeys = doc.HiddenModelKeys,
         ShowHostInModelList = doc.ShowHostInModelList,
+        GeometryIncomplete = doc.GeometryIncomplete,
         ViewpointStates = doc.ViewpointStates is { Count: > 0 } ? doc.ViewpointStates : null,
         BcfTopics = doc.BcfTopics is { Count: > 0 } ? doc.BcfTopics : null,
         PointColors = doc.PointColors is { Count: > 0 } ? doc.PointColors : null,
@@ -99,6 +102,7 @@ internal sealed class ViewerJsonFile
         SectionBox = SectionBox,
         HiddenModelKeys = HiddenModelKeys,
         ShowHostInModelList = ShowHostInModelList,
+        GeometryIncomplete = GeometryIncomplete,
         ViewpointStates = ViewpointStates ?? [],
         BcfTopics = BcfTopics ?? [],
         PointColors = PointColors ?? [],

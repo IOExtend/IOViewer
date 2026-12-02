@@ -14,6 +14,7 @@ const WHITE = [235, 235, 237]; // sRGB (0.92, 0.92, 0.93)
 const NO_SLOT = 0xffffffff; // an instance without vertices has no slot
 const ROW = 2048; // slots per slot-texture row (the shaders use slot & 2047, slot >> 11)
 const RANGE_LIMIT = 256; // up to this many changed slots are uploaded one by one, more as the whole texture
+const FAMILY_DEPTH_STEP = 64; // depth-buffer units, with one unit of slope (polygonOffsetFactor), between the materials of a family
 const MIN_REPEATS = 16; // fewer instances of a shape stay merged even above the cap
 const PER_CELL = 1024; // instances per remainder cell
 // A cell's centres lie within this share of the outlier-capped model diagonal. Wide cells weaken frustum
@@ -144,6 +145,7 @@ export class ModelScene {
     this._visible = new Uint8Array(instanceCount).fill(1); // the user's layer
     this._layers = new Map(); // name -> Uint8Array, 1 = hidden by that layer
     this._layerHides = new Uint8Array(instanceCount); // how many named layers hide the instance
+    this._inactive = new Uint8Array(instanceCount); // 1 = a mesh of a family type other than the active one
     this._highlight = new Uint8Array(instanceCount);
     this._highlighted = [];
     this._tint = new Map(); // instance -> sRGB bytes [r, g, b]
@@ -267,6 +269,19 @@ export class ModelScene {
     let flags = this._layers.get(layer);
     if (!flags) this._layers.set(layer, (flags = new Uint8Array(this._visible.length)));
     for (let i = 0; i < hidden.length; i++) this._setLayerFlag(flags, i, hidden[i] === 1);
+    this._changed('visibility');
+  }
+
+  // The instances in `typed` that the active family type (`active`) does not place are not part of the model: they are
+  // not drawn, picked or bounded, whatever the visibility layers say.
+  setFamilyInstances(typed, active) {
+    const placed = new Set(active);
+    for (const i of typed) {
+      const inactive = placed.has(i) ? 0 : 1;
+      if (this._inactive[i] === inactive) continue;
+      this._inactive[i] = inactive;
+      this._draw(i);
+    }
     this._changed('visibility');
   }
 
@@ -1121,6 +1136,16 @@ export class ModelScene {
           // The same for the instanced cells in wireframe mode (three's own wireframe of their triangles).
           wire: patchLambert(new THREE.MeshLambertMaterial({ side: THREE.DoubleSide, wireframe: true }), this.slotUniforms, noHideBranch),
         };
+        if (meta.familyTypes) {
+          // The parts of a family overlap with faces that coincide (a flange bore on the ring it sits on); with equal depth
+          // two materials alternate per pixel over such a face, worst where it is seen at a grazing angle. Each material is
+          // pushed one step nearer than the one before it, so the later material is drawn there: FAMILY_DEPTH_STEP units
+          // (one unit is the finest depth the buffer holds) and the same number of slopes' worth of depth, which a bias in
+          // units alone leaves out (64 units cleared a hardware GPU, not a software one, at a grazing angle).
+          bucket.material.polygonOffset = true;
+          bucket.material.polygonOffsetFactor = -bucket.index;
+          bucket.material.polygonOffsetUnits = -FAMILY_DEPTH_STEP * bucket.index;
+        }
         this._applyOpacity(bucket);
         byMaterial.set(m, bucket);
         buckets.push(bucket);
@@ -1209,7 +1234,7 @@ export class ModelScene {
   }
 
   _shown(i) {
-    return this._visible[i] === 1 && this._layerHides[i] === 0;
+    return this._visible[i] === 1 && this._layerHides[i] === 0 && this._inactive[i] === 0;
   }
 
   // Writes the slot's shown flag (alpha 255/0); its chunk recounts its span before the next draw.
@@ -1256,7 +1281,7 @@ export class ModelScene {
   }
 
   _expandBox(box, i) {
-    if (!finiteBox(this._boxes, i)) return;
+    if (this._inactive[i] || !finiteBox(this._boxes, i)) return;
     const b = this._boxes;
     const o = i * 6;
     box.min.set(Math.min(box.min.x, b[o]), Math.min(box.min.y, b[o + 1]), Math.min(box.min.z, b[o + 2]));

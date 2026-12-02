@@ -5,7 +5,7 @@ import { createToolbar, toolbarGroups } from './toolbar.js';
 import { mountTree } from './tree.js';
 import { createContextMenu } from './contextMenu.js';
 import { hotkeyAction } from './hotkeys.js';
-import { mountStatusBar, mountTruncationBanner, showToast } from './statusBar.js';
+import { mountStatusBar, mountModelBanner, showToast } from './statusBar.js';
 import { mountProperties } from './properties.js';
 
 // Copies text; the async clipboard API is missing or refused on some file:// pages, so it falls back to execCommand.
@@ -26,7 +26,8 @@ async function copyText(text) {
 
 /**
  * Builds the viewer UI inside `root` (#ioviewer-ui) and wires it to the model.
- * Returns { shell, toolbar, contextMenu, onEscape } so features can register panels, enable tools and menu items;
+ * Returns { shell, toolbar, contextMenu, onEscape, propertiesPanel } so features can register panels, enable tools
+ * and menu items and note what the properties describe;
  * onEscape(handler) adds a handler that Esc tries, in order, after closing the context menu and before clearing the
  * selection: it returns true when it used the key.
  */
@@ -67,7 +68,7 @@ export function mountUI({ root, data, scene, controls, picker, selection, measur
   properties.id = 'ioviewer-properties';
   properties.className = 'ioviewer-floating';
   root.append(properties);
-  mountProperties(properties, selection, data);
+  const propertiesPanel = mountProperties(properties, selection, data);
 
   const toolbar = createToolbar(root, toolbarGroups);
   const setLeftMode = (mode) => {
@@ -147,7 +148,7 @@ export function mountUI({ root, data, scene, controls, picker, selection, measur
     if (action !== 'escape') actions[action]?.();
   });
   mountStatusBar(document.getElementById('ioviewer-status'), selection, scene.elementCount);
-  mountTruncationBanner(root, meta.truncated);
+  mountModelBanner(root, meta);
 
-  return { shell, toolbar, contextMenu, onEscape: (handler) => escapeHandlers.push(handler) };
+  return { shell, toolbar, contextMenu, onEscape: (handler) => escapeHandlers.push(handler), propertiesPanel };
 }

@@ -101,6 +101,7 @@ ioviewer model.obj -o viewer.html
 # Convert IFC, Revit or Navisworks models via the scene adapters
 ioviewer model.ifc
 ioviewer model.rvt -o viewer.html
+ioviewer family.rfa -o family.html
 ioviewer model.nwc -o viewer.html
 
 # Convert and immediately preview in default web browser via built-in HTTP server
@@ -226,6 +227,7 @@ The documentation site with API references and guides is at <https://ioextend.gi
 - The binary geometry block is assembled in memory before it is written, so it must stay below 2 GB.
 - The [local clustered LOD viewer](docs/viewer-performance-baseline.md#real-ifc-and-rvt) supports element visibility and isolation, properties, filled sections, measurement snapping and display modes. Cluster packages carry authored review data, including saved views, linked models, grids, clashes, BCF and 4D, and [share exact repeated meshes](docs/viewer-performance-baseline.md#repeated-meshes). The [14.85 GB benchmark](docs/viewer-performance-baseline.md#1485-gb-federation-of-real-geometry) exercises page streaming across a federation of prepared IFC/RVT geometry.
 - `HtmlViewerOptions.MaxMeshVertices` is unlimited by default. When a lower limit cuts the model, the viewer shows a banner with the number of meshes written.
+- When some geometry of a Revit family (`.rfa`) cannot be read, the CLI prints `Warning: Family geometry is incomplete.` and the HTML page shows an **Incomplete geometry** banner. Viewer JSON keeps this mark. A clustered LOD page built from an `.ivmesh` export does not show the banner.
 - The viewer needs WebGL 2; without it the page says so. If the browser drops the graphics context, the page shows a message asking to reload it.
 - Transparent objects are sorted per chunk of merged geometry (or per cell of instanced copies), not per object, so overlapping transparent objects in the same chunk can blend in the wrong order.
 - The viewer draws triangles only. Instances of line or point geometry are skipped, and the CLI prints a warning with their number.

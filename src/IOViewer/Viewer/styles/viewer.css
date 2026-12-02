@@ -849,13 +849,16 @@ input:focus-visible {
   color: var(--accent-text);
 }
 
-#ioviewer-properties table {
+#ioviewer-properties table,
+.ioviewer-family-parameters {
   width: 100%;
   border-collapse: collapse;
 }
 
 #ioviewer-properties th,
-#ioviewer-properties td {
+#ioviewer-properties td,
+.ioviewer-family-parameters th,
+.ioviewer-family-parameters td {
   padding: 2px 0;
   border-bottom: 1px solid #262b33;
   text-align: left;
@@ -863,11 +866,39 @@ input:focus-visible {
   overflow-wrap: anywhere;
 }
 
-#ioviewer-properties th {
+#ioviewer-properties th,
+.ioviewer-family-parameters th {
   width: 40%;
   padding-right: 8px;
   font-weight: normal;
   color: #7c8797;
+}
+
+.ioviewer-properties-note,
+.ioviewer-family-state p {
+  margin: 8px 0 0;
+  color: var(--accent-text);
+}
+
+/* The family type panel: the list of types, what is known about the chosen one, its parameters. */
+.ioviewer-family-type {
+  flex: none;
+  width: 100%;
+  min-height: 30px;
+  color: var(--text);
+  background: var(--button);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+.ioviewer-family-state {
+  margin-bottom: 8px;
+  overflow-wrap: anywhere;
+}
+
+.ioviewer-family-state strong {
+  display: block;
+  margin-top: 8px;
 }
 
 /* Bottom toolbar: groups of tools with a label under each */

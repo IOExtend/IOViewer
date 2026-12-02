@@ -41,7 +41,7 @@ function quantizedCube() {
 }
 
 // ModelScene over `items` = [{ x, scale = 1, element = index, geometry = 0, material = 0 }] placed along X.
-function model(items, { geometries = [quantizedCube()], materials = [{ color: [0.2, 0.4, 0.6], opacity: 1, texture: null }], options = {} } = {}) {
+function model(items, { geometries = [quantizedCube()], materials = [{ color: [0.2, 0.4, 0.6], opacity: 1, texture: null }], options = {}, extraMeta = {} } = {}) {
   const matrix = new Float32Array(items.length * 12);
   items.forEach(({ x, scale = 1, m }, i) => matrix.set(m ?? [scale, 0, 0, 0, scale, 0, 0, 0, scale, x, 0, 0], i * 12));
   const elements = Math.max(0, ...items.map((it, i) => (it.element ?? i) + 1));
@@ -56,6 +56,7 @@ function model(items, { geometries = [quantizedCube()], materials = [{ color: [0
       matrix: view(matrix),
     },
     elements: Array.from({ length: elements }, (_, i) => ({ id: i + 1, name: `E${i}` })),
+    ...extraMeta,
   };
   return new ModelScene({ meta, view: (v) => v.array }, options);
 }
@@ -526,4 +527,71 @@ test('a unit the detail cut leaves empty is hidden for that frame, counted in vi
   // Without a fresh detailThreshold (a still frame) nothing is hidden.
   scene.setDetail(threshold, 800);
   assert.equal(small.visible, true);
+});
+
+const twoElements = () => model([{ x: 0, element: 0 }, { x: 10, element: 0 }, { x: 20, element: 1 }]);
+
+test('instances of other family types stay hidden whatever the visibility layers do', () => {
+  const scene = twoElements();
+  const kinds = [];
+  scene.root.addEventListener('change', (e) => kinds.push(e.detail.kind));
+  scene.setFamilyInstances([0, 1], [0]);
+  assert.deepEqual(kinds, ['visibility']);
+  assert.deepEqual([...scene.visibilityState()], [1, 0, 1]);
+  for (const change of [
+    () => scene.showAll(),
+    () => scene.isolate([0, 1]),
+    () => scene.setHiddenElements([]),
+    () => scene.setVisible([0], true),
+    () => { scene.setLayerHidden('links', [0], true); scene.clearLayer('links'); },
+  ]) {
+    change();
+    assert.deepEqual([scene.isInstanceVisible(0), scene.isInstanceVisible(1)], [true, false]);
+  }
+  scene.setFamilyInstances([0, 1], [1]);
+  assert.deepEqual([scene.isInstanceVisible(0), scene.isInstanceVisible(1)], [false, true]);
+});
+
+test('element and visible boxes follow the active family type', () => {
+  const scene = twoElements();
+  scene.setHiddenElements([1]);
+  scene.setFamilyInstances([0, 1], [1]);
+  assert.equal(scene.elementBox(0).min.x, 9.5);
+  assert.equal(scene.visibleBox().min.x, 9.5);
+});
+
+test('an element without an active instance has an empty box and is not visible', () => {
+  const scene = twoElements();
+  scene.setFamilyInstances([0, 1, 2], [0, 1]);
+  assert.ok(scene.elementBox(1).isEmpty());
+  assert.deepEqual([scene.isVisible(0), scene.isVisible(1)], [true, false]);
+});
+
+test('drawn instances leave out the ones of other family types', () => {
+  const scene = twoElements();
+  scene.setFamilyInstances([0, 1, 2], [0, 2]);
+  const c = new THREE.OrthographicCamera(-30, 30, 30, -30, 0.1, 100);
+  c.position.set(10, -20, 0);
+  c.up.set(0, 0, 1);
+  c.lookAt(10, 0, 0);
+  assert.deepEqual(scene.drawnInstances(c), [0, 2]);
+});
+
+// Parts of a family overlap with faces that coincide (a flange bore on the ring it sits on). Two materials alternate pixel by
+// pixel over such a face unless one of them is drawn nearer, so on a family page each material is pushed nearer than the
+// one before it; other pages keep the depth the geometry has.
+test('the materials of a family page are pushed nearer one after another, those of other pages not', () => {
+  const materials = [0, 1, 2].map(() => ({ color: [0.2, 0.4, 0.6], opacity: 1, texture: null }));
+  const items = [{ x: 0, material: 0 }, { x: 2, material: 1 }, { x: 4, material: 2 }];
+
+  const family = model(items, { materials, extraMeta: { familyTypes: { saved: 0, types: [] } } });
+  const plain = model(items, { materials });
+
+  const units = family._buckets.map((bucket) => bucket.material.polygonOffsetUnits);
+  const slopes = family._buckets.map((bucket) => bucket.material.polygonOffsetFactor);
+  assert.ok(family._buckets.every((bucket) => bucket.material.polygonOffset));
+  assert.ok(units[0] > units[1] && units[1] > units[2], `${units}`);
+  assert.ok(units[0] - units[1] >= 64 && units[1] - units[2] >= 64, `${units}`);
+  assert.ok(slopes[0] > slopes[1] && slopes[1] > slopes[2], `${slopes}`);
+  assert.ok(plain._buckets.every((bucket) => !bucket.material.polygonOffset));
 });

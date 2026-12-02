@@ -49,6 +49,24 @@ function shearModel() {
   return model;
 }
 
+// Family type lists put into the META of an exported two-box page (instance 0 at x = 0, instance 1 at x = 1): only an
+// .rfa export carries them, so the test pages get them the way the writer would.
+const familyType = (name, parameters, instances, refusal) =>
+  ({ name, parameters, instances, ...(refusal && { refusal: { code: refusal[0], detail: refusal[1] } }) });
+const familyVariants = {
+  family: [
+    familyType('Small', [['Width', '300 mm'], ['Material', null]], [0]),
+    familyType('Wide', [['Width', '1300 mm'], ['Material', 'Steel']], [1]),
+    familyType('Missing', [['Width', '2000 mm']], [], ['unsupported-construct', 'sweep']),
+  ],
+  'family-text': [
+    familyType('', [['Width', '300 mm']], [0]),
+    familyType('<img src=x onerror="window.__injected=1">', [['</script><b>Note</b>', '<b>"quoted"</b>']], [], ['future-code', '<i>why</i>']),
+    familyType('Типоразмер «Ё» "в кавычках"', [['Ширина', '</script>']], [1]),
+  ],
+  'family-one': [familyType('Only', [['Width', '300 mm']], [0, 1])],
+};
+
 // Exports the committed fixtures and variants for initial display, clipping, large scenes and damaged data.
 export default function globalSetup() {
   for (const file of readdirSync(fixturesDir).filter((f) => f.endsWith('.json'))) {
@@ -138,6 +156,21 @@ export default function globalSetup() {
   writeFileSync(widePath, JSON.stringify(wide));
   exportHtml(widePath, 'wide-ids');
 
+  const boxes = largeModel(2);
+  boxes.Title = 'Family';
+  boxes.Meshes[1].Transform.Translation = { X: 1, Y: 0, Z: 0 };
+  const boxesPath = path.join(results, 'family-boxes.json');
+  writeFileSync(boxesPath, JSON.stringify(boxes));
+  exportHtml(boxesPath, 'family-boxes');
+  const boxesHtml = readFileSync(path.join(results, 'family-boxes.html'), 'utf8');
+  const metaBlock = /(<script id="ioviewer-meta" type="application\/json">)([^<]*)/;
+  const boxesMeta = JSON.parse(boxesHtml.match(metaBlock)[2]);
+  for (const [name, types] of Object.entries(familyVariants)) {
+    // "<" is escaped as the writer escapes it, so that a name cannot end the META element.
+    const text = JSON.stringify({ ...boxesMeta, familyTypes: { saved: 0, types } }).replaceAll('<', '\\u003c');
+    writeFileSync(path.join(results, `${name}.html`), boxesHtml.replace(metaBlock, (_, open) => open + text));
+  }
+
   const building = JSON.parse(readFileSync(path.join(fixturesDir, 'building.json'), 'utf8'));
   const bcfModel = structuredClone(building);
   const bcfElement = (name) => bcfModel.Scene.Elements.find((element) => element.Name === name);
@@ -201,7 +234,6 @@ export default function globalSetup() {
   if (!bin.test(html)) throw new Error('building.html has no BIN block.');
   writeFileSync(path.join(results, 'damaged.html'), html.replace(bin, (_, open, data) => open + data.slice(0, (data.length >> 1) & ~3)));
 
-  const metaBlock = /(<script id="ioviewer-meta" type="application\/json">)([^<]*)/;
   const meta = JSON.parse(html.match(metaBlock)[2]);
   const withMeta = (changes) => html.replace(metaBlock, (_, open) => open + JSON.stringify({ ...meta, ...changes }));
   writeFileSync(path.join(results, 'tree-filters-legacy.html'), withMeta({
