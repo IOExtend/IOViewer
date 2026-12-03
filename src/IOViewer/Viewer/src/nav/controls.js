@@ -40,6 +40,8 @@ export class NavigationControls extends EventTarget {
     this.visibleBox = visibleBox;
     this.target = new THREE.Vector3();
     this.leftButtonMode = 'orbit';
+    this.is2D = false;
+    this._saved3D = null;
     this._perspective = camera;
     this._defaultFov = camera.fov;
     this._orthographic = new THREE.OrthographicCamera(-1, 1, 1, -1);
@@ -143,6 +145,21 @@ export class NavigationControls extends EventTarget {
   fitBox(box, animate = true) {
     if (box.isEmpty()) return;
     const sphere = box.getBoundingSphere(new THREE.Sphere());
+    if (this.is2D) {
+      this.setProjection('orthographic');
+      this.camera.up.set(0, 1, 0);
+      const size = box.getSize(new THREE.Vector3());
+      const span = Math.max(size.x, size.y, sphere.radius * 2, 1e-2);
+      const center = box.getCenter(new THREE.Vector3());
+      const position = new THREE.Vector3(center.x, center.y, box.max.z + span * 2);
+      this._set(position, center);
+      const aspect = Math.max(this.dom.clientWidth / Math.max(this.dom.clientHeight, 1), 1e-3);
+      const camHalf = Math.max(this.camera.top, 1e-6);
+      const needHalf = Math.max(size.y / 2, size.x / (2 * aspect), 1e-4) * 1.06;
+      this.camera.zoom = camHalf / needHalf;
+      this.resize();
+      return;
+    }
     const radius = Math.max(sphere.radius, 1e-3);
     const halfFov = THREE.MathUtils.degToRad(this._perspective.fov / 2);
     const aspect = this.dom.clientWidth / Math.max(this.dom.clientHeight, 1);
@@ -155,6 +172,51 @@ export class NavigationControls extends EventTarget {
       this.camera.zoom = 1;
       this._set(position, sphere.center);
     }
+  }
+
+  set2DMode(enabled, box = null, animate = false) {
+    const next = !!enabled;
+    if (next === this.is2D) {
+      if (next && box && !box.isEmpty()) this.fitBox(box, animate);
+      return;
+    }
+    this._stopAnimation();
+    if (next) {
+      this._saved3D = {
+        projection: this.camera.isOrthographicCamera ? 'orthographic' : 'perspective',
+        position: this.camera.position.clone(),
+        target: this.target.clone(),
+        zoom: this.camera.zoom,
+        leftButtonMode: this.leftButtonMode,
+      };
+      this.is2D = true;
+      this.setProjection('orthographic');
+      this.leftButtonMode = 'pan';
+      const targetBox = box && !box.isEmpty() ? box : this.visibleBox();
+      this.fitBox(targetBox, false);
+    } else {
+      this.is2D = false;
+      this.camera.up.set(0, 0, 1);
+      const saved = this._saved3D;
+      this._saved3D = null;
+      if (saved) {
+        this.setProjection(saved.projection);
+        this.leftButtonMode = saved.leftButtonMode;
+        this.camera.zoom = saved.zoom;
+        this._set(saved.position, saved.target);
+      } else {
+        this.setProjection('perspective');
+        this.leftButtonMode = 'orbit';
+        const targetBox = box && !box.isEmpty() ? box : this.visibleBox();
+        if (!targetBox.isEmpty()) {
+          const center = targetBox.getCenter(new THREE.Vector3());
+          const radius = Math.max(targetBox.getBoundingSphere(new THREE.Sphere()).radius, 1);
+          this._set(center.clone().addScaledVector(DEFAULT_DIRECTION, radius * 2.5), center);
+          this.fitBox(targetBox, false);
+        }
+      }
+    }
+    this.dispatchEvent(detail('mode2d', { enabled: this.is2D }));
   }
 
   zoomToBox(box) {
@@ -231,7 +293,8 @@ export class NavigationControls extends EventTarget {
     this._stopAnimation();
     this.dom.setPointerCapture(e.pointerId);
     e.preventDefault(); // middle button autoscroll
-    const mode = e.button === 0 && e.shiftKey ? 'box' : e.button === 0 && this.leftButtonMode === 'orbit' ? 'orbit' : 'pan';
+    const mode = e.button === 0 && e.shiftKey ? 'box'
+      : e.button === 0 && !this.is2D && this.leftButtonMode === 'orbit' ? 'orbit' : 'pan';
     const point = { x: e.clientX, y: e.clientY };
     let pivot = null;
     if (mode === 'orbit') {

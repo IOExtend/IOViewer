@@ -264,6 +264,7 @@ public class FamilyTests
     [InlineData("program-data-not-json")]
     [InlineData("program-unknown-material")]
     [InlineData("program-with-points")]
+    [InlineData("program-with-lines")]
     public void InvalidTypeListsAreRejected(string fault)
     {
         var doc = Family([TypeGeometry(2)], saved => Computed("B", Instance(saved.ElementId, 2)));
@@ -291,6 +292,11 @@ public class FamilyTests
             case "program-with-points":
                 var points = new SceneGeometry { Id = 3, Topology = SceneTopology.Points, Vertices = [new(0, 0, 0)], Indices = [] };
                 doc.Scene.Geometries.Add(points);
+                doc.Scene.Instances.Add(Instance(doc.Scene.Elements[0].Id, 3));
+                break;
+            case "program-with-lines":
+                var lines = new SceneGeometry { Id = 3, Topology = SceneTopology.Lines, Vertices = [new(0, 0, 0), new(1, 0, 0)], Indices = [0, 1] };
+                doc.Scene.Geometries.Add(lines);
                 doc.Scene.Instances.Add(Instance(doc.Scene.Elements[0].Id, 3));
                 break;
         }

@@ -8,15 +8,47 @@ export const LARGE_ELEMENTS = 20000;
 export const LARGE_CLASHES = 130000;
 
 // Exports a JSON document to test-results/<name>.html with the CLI, as a user would; `options` are extra CLI flags.
-function exportHtml(jsonPath, name, options = []) {
+function exportHtml(modelPath, name, options = []) {
   // The CLI targets net8.0 and net10.0, so `dotnet run` needs an explicit framework.
   const args = ['run', '--project', '../../IOViewer.Cli', '-c', 'Release', '-f', 'net10.0', '--',
-    jsonPath, '-o', `test-results/${name}.html`, ...options];
+    modelPath, '-o', `test-results/${name}.html`, ...options];
   try {
     execFileSync('dotnet', args, { cwd: viewerDir, stdio: 'pipe' });
   } catch (error) {
-    throw new Error(`Exporting ${jsonPath} failed:\n${error.stdout}\n${error.stderr}`, { cause: error });
+    throw new Error(`Exporting ${modelPath} failed:\n${error.stdout}\n${error.stderr}`, { cause: error });
   }
+}
+
+// A shared cube with two source elements. One of them draws the cube twice.
+function elementTableGlb() {
+  const box = largeModel(1).Geometries[0];
+  const positions = box.Vertices.flatMap(({ X, Y, Z }) => [X * 3, Z * 3, -Y * 3]);
+  const bytes = Buffer.alloc((positions.length + box.Indices.length) * 4);
+  positions.forEach((value, index) => bytes.writeFloatLE(value, index * 4));
+  box.Indices.forEach((value, index) => bytes.writeUInt32LE(value, (positions.length + index) * 4));
+  const json = JSON.stringify({
+    asset: { version: '2.0' },
+    buffers: [{ byteLength: bytes.length }],
+    bufferViews: [{ buffer: 0, byteLength: positions.length * 4 },
+      { buffer: 0, byteOffset: positions.length * 4, byteLength: box.Indices.length * 4 }],
+    accessors: [{ bufferView: 0, componentType: 5126, count: positions.length / 3, type: 'VEC3' },
+      { bufferView: 1, componentType: 5125, count: box.Indices.length, type: 'SCALAR' }],
+    meshes: [{ primitives: [{ attributes: { POSITION: 0 }, indices: 1 }] }],
+    nodes: [[101, -2, 'wall-101'], [101, -0.8, 'wall-101'], [202, 2]].map(([elementId, x, uniqueId]) =>
+      ({ mesh: 0, translation: [x, 0, 0], extras: { elementId, uniqueId } })),
+    scenes: [{ nodes: [0, 1, 2] }],
+  });
+  const metadata = Buffer.from(json.padEnd(Math.ceil(json.length / 4) * 4));
+  const header = Buffer.alloc(20);
+  header.write('glTF');
+  header.writeUInt32LE(2, 4);
+  header.writeUInt32LE(28 + metadata.length + bytes.length, 8);
+  header.writeUInt32LE(metadata.length, 12);
+  header.write('JSON', 16);
+  const binaryHeader = Buffer.alloc(8);
+  binaryHeader.writeUInt32LE(bytes.length, 0);
+  binaryHeader.write('BIN\0', 4);
+  return Buffer.concat([header, metadata, binaryHeader, bytes]);
 }
 
 // ViewerDocument JSON with `count` small boxes on one shared geometry, in 4 categories, all of type "Segment 50".
@@ -114,6 +146,9 @@ export default function globalSetup() {
   }
   exportHtml(path.join(fixturesDir, 'building.json'), 'building-white', ['--white-mode']);
   mkdirSync(path.join(viewerDir, 'test-results'), { recursive: true });
+  const csvGlb = path.join(viewerDir, 'test-results', 'element-table.glb');
+  writeFileSync(csvGlb, elementTableGlb());
+  exportHtml(csvGlb, 'element-table');
   const large = path.join(viewerDir, 'test-results', 'large.json');
   writeFileSync(large, JSON.stringify(largeModel(LARGE_ELEMENTS)));
   exportHtml(large, 'large');

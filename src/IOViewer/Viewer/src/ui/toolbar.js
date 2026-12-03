@@ -4,7 +4,7 @@ import { el, iconButton } from './dom.js';
 
 // Groups and their order; labels come from t('group.<id>'), tooltips from t('tool.<id>'), icons from icons[<id>].
 export const toolbarGroups = [
-  { id: 'navigation', items: ['orbit', 'pan', 'fit', 'projection'] },
+  { id: 'navigation', items: ['orbit', 'pan', 'fit', 'projection', 'mode2d'] },
   { id: 'sections', items: ['plane', 'box', 'resetSections'] },
   { id: 'measure', items: ['distance'] },
   { id: 'display', items: ['displayMode', 'grids', 'opacity'] },

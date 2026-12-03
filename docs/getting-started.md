@@ -146,6 +146,9 @@ what breaks the scene contract, such as an instance that names a missing element
 
 The model's up axis is +Z. The interface is in Russian when the browser language is Russian and in English otherwise.
 
+Viewer JSON can store drawing labels in `Annotations` and layouts in `Sheets`. Set `InitialSheetKey` to choose the first layout shown.
+A label can reference an `ElementId` so it follows that element's visibility. Its optional `Width` sets the wrap width in scene metres.
+
 Point clouds have a collapsible minimap showing their XY footprint and the camera heading. Colored point cloud inputs keep their source RGB.
 A viewer snapshot can also contain `PointColors`, a dictionary using scene geometry IDs and base64 RGB triplets in vertex order,
 and `Panoramas`, a list with `ElementId`, XYZ `Position` in scene metres, and a base64 `Jpeg`. Use a 2:1 equirectangular JPEG with its

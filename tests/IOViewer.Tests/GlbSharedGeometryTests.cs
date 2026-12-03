@@ -1,6 +1,8 @@
 using System.Buffers.Binary;
 using System.Text;
+using System.Text.Json;
 using IOScene;
+using IOViewer.Exporters;
 using IOViewer.Importers;
 using IOViewer.Model;
 using Xunit;
@@ -84,6 +86,47 @@ public class GlbSharedGeometryTests
         Assert.Equal(doc.Scene.Instances[0].GeometryId, doc.Scene.Instances[1].GeometryId);
         AssertNear(new Vector3d(10, 0, 0), World(doc, 1));
         Assert.Empty(doc.Scene.Validate());
+    }
+
+    [Fact]
+    public void ExplicitSourceIdGroupsPlacementsWithoutUsingLocalSceneIds()
+    {
+        var doc = Import("""
+            { "children": [1, 2], "extras": { "elementId": 430012 } },
+            { "mesh": 0, "extras": { "elementId": 430012 } },
+            { "mesh": 0, "translation": [10,0,0], "extras": { "elementId": 430012 } },
+            { "mesh": 0, "extras": { "elementId": "430012" } },
+            { "mesh": 0, "extras": null }
+            """, "0, 3, 4");
+
+        var linked = Assert.Single(doc.Scene.Elements, element => element.SourceId == "430012");
+        Assert.Equal(3, doc.Scene.Elements.Count);
+        Assert.Equal(2, doc.Scene.Instances.Count(instance => instance.ElementId == linked.Id));
+        AssertNear(new Vector3d(10, 0, 0), World(doc, 1));
+        Assert.Empty(doc.Scene.Validate());
+    }
+
+    [Fact]
+    public void CsvUniqueIdsSurviveViewerJsonAndMarkConflictingPlacements()
+    {
+        var doc = Import("""
+            { "children": [1, 2], "extras": { "elementId": 101, "uniqueId": "wall" } },
+            { "mesh": 0, "extras": { "elementId": 101 } },
+            { "mesh": 0, "extras": { "elementId": 101, "uniqueId": "wall" } },
+            { "mesh": 0, "extras": { "elementId": 202, "uniqueId": "first" } },
+            { "mesh": 0, "extras": { "elementId": 202, "uniqueId": "other" } },
+            { "extras": { "elementId": 303, "uniqueId": "without-mesh" } },
+            { "mesh": 0, "extras": { "elementId": 404, "uniqueId": 42 } }
+            """, "0, 3, 4, 5, 6");
+
+        using var buffer = new MemoryStream(Encoding.UTF8.GetBytes(JsonViewerExporter.ExportToString(doc)));
+        var restored = JsonViewerImporter.Load(buffer);
+        var identities = ViewerHtml.Export(restored, new HtmlViewerOptions { IncludeProperties = false })
+            .Meta.GetProperty("glbUniqueIds");
+        Assert.Equal("wall", identities.GetProperty("101").GetString());
+        Assert.Equal(JsonValueKind.Null, identities.GetProperty("202").ValueKind);
+        Assert.Equal("without-mesh", identities.GetProperty("303").GetString());
+        Assert.False(identities.TryGetProperty("404", out _));
     }
 
     [Fact]

@@ -65,6 +65,8 @@ internal sealed class ViewerJsonFile
     public string Kind { get; set; } = FileKind;
     public int Format { get; set; } = CurrentFormat;
     public SceneDocument Scene { get; set; } = new();
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<int, string?>? GlbUniqueIds { get; set; }
     public List<ViewerSectionPlane> SectionPlanes { get; set; } = [];
     public ViewerSectionBox? SectionBox { get; set; }
     public List<string> HiddenModelKeys { get; set; } = [];
@@ -80,10 +82,17 @@ internal sealed class ViewerJsonFile
     public Dictionary<int, byte[]>? PointIntensities { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<ViewerPanorama>? Panoramas { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<ViewerAnnotation>? Annotations { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<ViewerSheet>? Sheets { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? InitialSheetKey { get; set; }
 
     public static ViewerJsonFile From(ViewerDocument doc) => new()
     {
         Scene = doc.Scene,
+        GlbUniqueIds = doc.GlbUniqueIds.Count > 0 ? doc.GlbUniqueIds : null,
         SectionPlanes = doc.SectionPlanes,
         SectionBox = doc.SectionBox,
         HiddenModelKeys = doc.HiddenModelKeys,
@@ -94,10 +103,14 @@ internal sealed class ViewerJsonFile
         PointColors = doc.PointColors is { Count: > 0 } ? doc.PointColors : null,
         PointIntensities = doc.PointIntensities is { Count: > 0 } ? doc.PointIntensities : null,
         Panoramas = doc.Panoramas is { Count: > 0 } ? doc.Panoramas : null,
+        Annotations = doc.Annotations is { Count: > 0 } ? doc.Annotations : null,
+        Sheets = doc.Sheets is { Count: > 0 } ? doc.Sheets : null,
+        InitialSheetKey = doc.InitialSheetKey,
     };
 
     public ViewerDocument ToDocument() => new(Scene)
     {
+        GlbUniqueIds = GlbUniqueIds ?? [],
         SectionPlanes = SectionPlanes,
         SectionBox = SectionBox,
         HiddenModelKeys = HiddenModelKeys,
@@ -108,5 +121,8 @@ internal sealed class ViewerJsonFile
         PointColors = PointColors ?? [],
         PointIntensities = PointIntensities ?? [],
         Panoramas = Panoramas ?? [],
+        Annotations = Annotations ?? [],
+        Sheets = Sheets ?? [],
+        InitialSheetKey = InitialSheetKey,
     };
 }

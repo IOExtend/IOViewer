@@ -347,5 +347,7 @@ test('a family with a program names its materials, and its other types have no i
   }
   assert.throws(() => read(valid, { rtcOffset: undefined }), ModelDataError);
   const none = (n, t) => ({ o: 0, n, t });
-  assert.throws(() => read(valid, { points: { count: 0, geometry: none(0, 'u32'), material: none(0, 'u32'), element: none(0, 'i32'), matrix: none(0, 'f32') } }), ModelDataError);
+  const empty = { count: 0, geometry: none(0, 'u32'), material: none(0, 'u32'), element: none(0, 'i32'), matrix: none(0, 'f32') };
+  assert.throws(() => read(valid, { points: empty }), ModelDataError);
+  assert.throws(() => read(valid, { lines: empty }), ModelDataError);
 });

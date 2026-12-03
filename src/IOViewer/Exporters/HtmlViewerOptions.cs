@@ -13,6 +13,8 @@ public sealed class HtmlViewerOptions
     public bool IncludeClashes { get; set; } = true;
     public bool InitialWireframe { get; set; }
     public bool InitialWhiteMode { get; set; }
+    public bool Initial2DMode { get; set; }
+    public string? InitialBackground { get; set; }
 
     /// <summary>
     /// Maximum total number of mesh vertices written to the viewer (each mesh counts the vertices it draws).

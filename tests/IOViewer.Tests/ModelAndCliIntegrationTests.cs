@@ -313,7 +313,7 @@ public class ModelAndCliIntegrationTests
     {
         var scene = TestScenes.Empty("Json kinds");
         scene.Mesh([new(0, 0, 0), new(1, 0, 0), new(0, 1, 0)], [0, 1, 2]);
-        scene.Place(scene.Geometry([new(0, 0, 0), new(0, 0, 1)], [], topology: SceneTopology.Lines));
+        scene.Place(scene.Geometry([new(0, 0, 0), new(0, 0, 1)], [], topology: (SceneTopology)7));
 
         var tempJson = Path.Combine(Path.GetTempPath(), $"test_model_{Guid.NewGuid():N}.json");
         var tempHtml = Path.Combine(Path.GetTempPath(), $"test_viewer_{Guid.NewGuid():N}.html");
@@ -334,7 +334,7 @@ public class ModelAndCliIntegrationTests
             Assert.Equal(0, code);
             var view = ViewerHtml.Parse(File.ReadAllText(tempHtml));
             Assert.Equal(kind == "legacy" ? 3 : 1, view.InstanceCount);
-            Assert.Equal(kind == "legacy" ? "" : "Warning: 1 meshes of lines or an unknown kind are not shown; the viewer draws triangles and point clouds.",
+            Assert.Equal(kind == "legacy" ? "" : "Warning: 1 meshes of an unknown kind are not shown; the viewer draws triangles, lines and point clouds.",
                 errors.ToString().Trim());
         }
         finally

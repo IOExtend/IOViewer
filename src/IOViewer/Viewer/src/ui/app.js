@@ -7,6 +7,7 @@ import { createContextMenu } from './contextMenu.js';
 import { hotkeyAction } from './hotkeys.js';
 import { mountStatusBar, mountModelBanner, showToast } from './statusBar.js';
 import { mountProperties } from './properties.js';
+import { mountElementTable } from './elementTable.js';
 
 // Copies text; the async clipboard API is missing or refused on some file:// pages, so it falls back to execCommand.
 async function copyText(text) {
@@ -64,6 +65,13 @@ export function mountUI({ root, data, scene, controls, picker, selection, measur
         zoomToElement: (i) => controls.zoomToBox(scene.elementBox(i)),
       }),
   });
+  if (meta.elementCsv) {
+    shell.registerPanel('elements', {
+      icon: icons.elements,
+      title: t('panel.elements'),
+      render: (body) => mountElementTable(body, meta.elements, selection, meta.glbUniqueIds),
+    });
+  }
   const properties = document.createElement('aside');
   properties.id = 'ioviewer-properties';
   properties.className = 'ioviewer-floating';
@@ -72,6 +80,7 @@ export function mountUI({ root, data, scene, controls, picker, selection, measur
 
   const toolbar = createToolbar(root, toolbarGroups);
   const setLeftMode = (mode) => {
+    if (controls.is2D && mode === 'orbit') return;
     controls.setLeftButtonMode(mode);
     toolbar.setActive('orbit', mode === 'orbit');
     toolbar.setActive('pan', mode === 'pan');
@@ -81,11 +90,26 @@ export function mountUI({ root, data, scene, controls, picker, selection, measur
   setLeftMode(controls.leftButtonMode);
   toolbar.setHandler('fit', fitAll);
   toolbar.setHandler('projection', () => {
+    if (controls.is2D) return;
     const orthographic = !controls.camera.isOrthographicCamera;
     controls.setProjection(orthographic ? 'orthographic' : 'perspective');
     toolbar.setActive('projection', orthographic);
   });
   toolbar.setActive('projection', false);
+  const sync2DState = () => {
+    const is2D = !!controls.is2D;
+    toolbar.setActive('mode2d', is2D);
+    toolbar.setEnabled('orbit', !is2D);
+    toolbar.setEnabled('projection', !is2D);
+    toolbar.setActive('projection', is2D || controls.camera.isOrthographicCamera);
+    toolbar.setActive('orbit', !is2D && controls.leftButtonMode === 'orbit');
+    toolbar.setActive('pan', is2D || controls.leftButtonMode === 'pan');
+  };
+  toolbar.setHandler('mode2d', () => {
+    controls.set2DMode(!controls.is2D, scene.visibleBox(), false);
+    sync2DState();
+  });
+  sync2DState();
   if (document.fullscreenEnabled) {
     toolbar.setHandler('fullscreen', () => {
       const request = document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
@@ -150,5 +174,5 @@ export function mountUI({ root, data, scene, controls, picker, selection, measur
   mountStatusBar(document.getElementById('ioviewer-status'), selection, scene.elementCount);
   mountModelBanner(root, meta);
 
-  return { shell, toolbar, contextMenu, onEscape: (handler) => escapeHandlers.push(handler), propertiesPanel };
+  return { shell, toolbar, contextMenu, sync2DState, onEscape: (handler) => escapeHandlers.push(handler), propertiesPanel };
 }

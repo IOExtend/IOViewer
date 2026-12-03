@@ -786,7 +786,7 @@ public class HtmlViewerExporterTests
     }
 
     [Fact]
-    public void LinesAndUnknown_AreSkipped_PointsAreDrawn()
+    public void Unknown_IsSkipped_LinesAndPointsAreDrawn()
     {
         var scene = TestScenes.Empty();
         Cube(scene, Vector3d.Zero);
@@ -797,9 +797,10 @@ public class HtmlViewerExporterTests
 
         var view = ViewerHtml.Export(new ViewerDocument(scene), new HtmlViewerOptions { MaxMeshVertices = CubeVertices.Length });
 
-        Assert.Equal(2, ViewerPayloadWriter.UndrawnInstances(scene));
-        Assert.Equal(2, view.Meta.GetProperty("skipped").GetProperty("instances").GetInt32());
+        Assert.Equal(1, ViewerPayloadWriter.UndrawnInstances(scene));
+        Assert.Equal(1, view.Meta.GetProperty("skipped").GetProperty("instances").GetInt32());
         Assert.Equal(1, view.Meta.GetProperty("points").GetProperty("count").GetInt32());
+        Assert.Equal(1, view.Meta.GetProperty("lines").GetProperty("count").GetInt32());
         Assert.Equal(1, view.InstanceCount);
         Assert.Equal(2, view.Meta.GetProperty("truncated").GetProperty("totalMeshes").GetInt32());
         Assert.Equal(5, view.Meta.GetProperty("elements").GetArrayLength());
