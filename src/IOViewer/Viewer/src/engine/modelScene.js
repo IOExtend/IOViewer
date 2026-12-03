@@ -114,9 +114,55 @@ const colorBytes = (color) => {
  * mergedCap, minRepeats, cellExtent; and maxTextureSize (the renderer's). A model over the slot limit throws
  * ModelTooLargeError.
  * Instances with non-finite bounds or without drawable triangles get no slot.
+ * setData replaces the geometry; what was asked of the elements stays.
  */
 export class ModelScene {
   constructor(data, options = {}) {
+    this.root = new THREE.Group();
+    this.elementCount = data.meta.elements.length;
+    this._options = options;
+    this._mode = 'materials';
+    this._opacity = 1;
+    this._clipping = null; // { planes, intersection } as set last
+    this._picking = false;
+    this._pickBounds = true;
+    this._instanceDetail = true;
+    this._pickFrustum = null;
+    this._textures = new Map();
+    // What was asked of the elements, kept beside the state of the instances so that it outlives their replacement.
+    this._userHidden = new Uint8Array(this.elementCount); // the user's layer
+    this._unassignedHidden = false; // the same for the instances without an element
+    this._elementLayers = new Map(); // name -> Set of the elements that layer hides
+    this._highlightedElements = [];
+    this._elementTints = new Map(); // element -> sRGB bytes [r, g, b]
+    // One object for the life of the model: the picking and section materials hold it.
+    this.slotUniforms = { slotInfo: { value: null }, slotState: { value: null } };
+    this._load(data);
+  }
+
+  get data() {
+    return this._data;
+  }
+
+  // Replaces the geometry with that of `data`, which has the elements and materials of the data before (a family page
+  // that computed a type). One over the slot limit throws ModelTooLargeError and leaves the geometry drawn.
+  setData(data) {
+    if (data === this._data) return;
+    const { count } = data.meta.instances;
+    if (count > this._slotLimit()) throw new ModelTooLargeError(count, this._slotLimit());
+    this._unload();
+    this._load(data);
+    this._applyMode();
+    this._applyClipping();
+    this._changed('visibility');
+  }
+
+  _slotLimit() {
+    const { maxTextureSize = Infinity, slotLimit = Infinity } = this._options;
+    return Math.min(2 ** 24 - 1, ROW * maxTextureSize, slotLimit);
+  }
+
+  _load(data) {
     const { meta } = data;
     const instances = meta.instances;
     const count = instances.count;
@@ -127,17 +173,9 @@ export class ModelScene {
     const pointCount = points?.count ?? 0;
     const instanceCount = count + pointCount;
 
-    this.root = new THREE.Group();
-    this.elementCount = meta.elements.length;
+    this._data = data;
     this._elements = meta.elements;
     this._meta = meta;
-    this._mode = 'materials';
-    this._opacity = 1;
-    this._picking = false;
-    this._pickBounds = true;
-    this._instanceDetail = true;
-    this._pickFrustum = null;
-    this._textures = new Map();
     // Points share the element visibility and bounds, with no triangle draw slots.
     this._elementOf = new Int32Array(instanceCount);
     this._elementOf.set(data.view(instances.element));
@@ -153,9 +191,7 @@ export class ModelScene {
     this._minPixels = 0;
     this._viewHeight = 1;
     this.visibleCost = 0;
-    const noHideBranch = !!options.noHideBranch;
-    this.slotUniforms = { slotInfo: { value: null }, slotState: { value: null } };
-    this._buckets = this._createBuckets(meta, materialOf, noHideBranch);
+    this._buckets = this._createBuckets(meta, materialOf, !!this._options.noHideBranch);
     if (pointCount) {
       this._elementOf.set(data.view(points.element), count);
       this._pointMaterials = data.view(points.material).slice();
@@ -173,13 +209,51 @@ export class ModelScene {
       if (!geometry) throw new ModelDataError(`Instance ${i} references missing geometry ${geometryOf[i]}.`);
       writeInstanceBox(matrices, i, geometry.bbox, this._boxes);
     }
-    const limit = Math.min(2 ** 24 - 1, ROW * (options.maxTextureSize ?? Infinity), options.slotLimit ?? Infinity);
-    this._build(data, geometryOf, matrices, options, limit);
+    this._build(data, geometryOf, matrices, this._options, this._slotLimit());
+    this._restore();
     for (let i = 0; i < count; i++) {
       this._applyColor(i);
       this._draw(i);
     }
     this._flush();
+  }
+
+  // Gives the instances what was asked of their elements.
+  _restore() {
+    for (let i = 0; i < this._visible.length; i++) {
+      const element = this._elementOf[i];
+      this._visible[i] = (element < 0 ? this._unassignedHidden : this._userHidden[element]) ? 0 : 1;
+    }
+    for (const [layer, elements] of this._elementLayers) {
+      const flags = new Uint8Array(this._visible.length);
+      this._layers.set(layer, flags);
+      for (const element of elements) for (const i of this.instancesOf(element)) this._setLayerFlag(flags, i, true);
+    }
+    for (const [element, tint] of this._elementTints) for (const i of this.instancesOf(element)) this._tint.set(i, tint);
+    for (const element of this._highlightedElements) {
+      for (const i of this.instancesOf(element)) {
+        this._highlight[i] = 1;
+        this._highlighted.push(i);
+      }
+    }
+  }
+
+  // Frees what the GPU holds of the geometry drawn.
+  _unload() {
+    for (const unit of this._units) {
+      for (const object of [unit.mesh, unit.lines]) {
+        if (!object) continue;
+        this.root.remove(object);
+        object.geometry.dispose();
+        if (object.isInstancedMesh) object.dispose();
+      }
+    }
+    for (const bucket of this._buckets) {
+      bucket.material.dispose();
+      bucket.wire.dispose();
+    }
+    this.slotUniforms.slotInfo.value.dispose();
+    this._state.dispose();
   }
 
   elementId(index) {
@@ -190,18 +264,25 @@ export class ModelScene {
   setVisible(indices, visible) {
     for (const index of indices) {
       for (const i of this.instancesOf(index)) this._setInstanceVisible(i, visible);
+      this._userHidden[index] = visible ? 0 : 1;
     }
     this._changed('visibility');
   }
 
   showAll() {
+    this._userHidden.fill(0);
+    this._unassignedHidden = false;
     for (let i = 0; i < this._visible.length; i++) this._setInstanceVisible(i, true);
     this._changed('visibility');
   }
 
   // A saved view replaces the user's layer, including when it supplies an empty list.
   setHiddenElements(indices) {
-    const hidden = this._instanceMask(indices);
+    const elements = [...indices];
+    const hidden = this._instanceMask(elements);
+    this._userHidden.fill(0);
+    for (const index of elements) this._userHidden[index] = 1;
+    this._unassignedHidden = false;
     for (let i = 0; i < hidden.length; i++) {
       const visible = hidden[i] === 0;
       if (visible !== (this._visible[i] === 1)) this._setInstanceVisible(i, visible);
@@ -210,7 +291,11 @@ export class ModelScene {
   }
 
   isolate(indices) {
-    const keep = this._instanceMask(indices);
+    const elements = [...indices];
+    const keep = this._instanceMask(elements);
+    this._userHidden.fill(1);
+    for (const index of elements) this._userHidden[index] = 0;
+    this._unassignedHidden = true;
     for (let i = 0; i < keep.length; i++) this._setInstanceVisible(i, keep[i] === 1);
     this._changed('visibility');
   }
@@ -218,12 +303,14 @@ export class ModelScene {
   setHighlighted(indices) {
     const previous = this._highlighted;
     this._highlighted = [];
+    this._highlightedElements = [];
     for (const i of previous) this._highlight[i] = 0;
     for (const index of indices) {
       for (const i of this.instancesOf(index)) {
         this._highlight[i] = 1;
         this._highlighted.push(i);
       }
+      this._highlightedElements.push(index);
     }
     for (const i of previous) this._applyColor(i);
     for (const i of this._highlighted) this._applyColor(i);
@@ -239,6 +326,8 @@ export class ModelScene {
         else this._tint.delete(i);
         this._applyColor(i);
       }
+      if (tint) this._elementTints.set(index, tint);
+      else this._elementTints.delete(index);
     }
     this._changed('appearance');
   }
@@ -247,8 +336,12 @@ export class ModelScene {
   setLayerHidden(layer, indices, hidden) {
     let flags = this._layers.get(layer);
     if (!flags) this._layers.set(layer, (flags = new Uint8Array(this._visible.length)));
+    let elements = this._elementLayers.get(layer);
+    if (!elements) this._elementLayers.set(layer, (elements = new Set()));
     for (const index of indices) {
       for (const i of this.instancesOf(index)) this._setLayerFlag(flags, i, hidden);
+      if (hidden) elements.add(index);
+      else elements.delete(index);
     }
     this._changed('visibility');
   }
@@ -259,6 +352,7 @@ export class ModelScene {
     if (!flags) return;
     for (let i = 0; i < flags.length; i++) this._setLayerFlag(flags, i, false);
     this._layers.delete(layer);
+    this._elementLayers.delete(layer);
     this._changed('visibility');
   }
 
@@ -268,6 +362,7 @@ export class ModelScene {
     const hidden = this._instanceMask(indices);
     let flags = this._layers.get(layer);
     if (!flags) this._layers.set(layer, (flags = new Uint8Array(this._visible.length)));
+    this._elementLayers.set(layer, new Set(indices));
     for (let i = 0; i < hidden.length; i++) this._setLayerFlag(flags, i, hidden[i] === 1);
     this._changed('visibility');
   }
@@ -408,6 +503,14 @@ export class ModelScene {
     if (!DISPLAY_MODES.includes(mode)) throw new Error(`Unknown display mode '${mode}'.`);
     const white = (mode === 'white') !== (this._mode === 'white');
     this._mode = mode;
+    this._applyMode();
+    if (white) for (let i = 0; i < this._slotOf.length; i++) this._applyColor(i);
+    this._changed('appearance');
+  }
+
+  // The maps, lines and shown objects of the current display mode; the colours of the slots are applied apart.
+  _applyMode() {
+    const mode = this._mode;
     for (const bucket of this._buckets) {
       const map = mode === 'textures' && bucket.texture !== null ? this._texture(bucket.texture) : null;
       for (const material of [bucket.material, bucket.wire]) {
@@ -418,8 +521,6 @@ export class ModelScene {
     }
     if (mode === 'wireframe') this._buildLines();
     for (const unit of this._units) this._showUnit(unit);
-    if (white) for (let i = 0; i < this._slotOf.length; i++) this._applyColor(i);
-    this._changed('appearance');
   }
 
   setOpacity(opacity) {
@@ -690,6 +791,14 @@ export class ModelScene {
   }
 
   setClipping(planes, intersection) {
+    this._clipping = { planes, intersection };
+    this._applyClipping();
+    this._changed('clipping');
+  }
+
+  _applyClipping() {
+    if (!this._clipping) return;
+    const { planes, intersection } = this._clipping;
     for (const bucket of this._buckets) {
       for (const material of [bucket.material, bucket.wire]) {
         material.clippingPlanes = planes.length > 0 ? planes : null;
@@ -697,7 +806,6 @@ export class ModelScene {
         material.needsUpdate = true;
       }
     }
-    this._changed('clipping');
   }
 
   // Slots (numbered unit by unit: chunks, then cells), the chunks with their baked GPU data, the instanced cells, and
@@ -1123,8 +1231,7 @@ export class ModelScene {
   _createBuckets(meta, materialOf, noHideBranch) {
     const byMaterial = new Map();
     const buckets = [];
-    for (let i = 0; i < materialOf.length; i++) {
-      const m = materialOf[i];
+    const bucketFor = (m, i) => {
       let bucket = byMaterial.get(m);
       if (!bucket) {
         const source = meta.materials[m];
@@ -1156,8 +1263,15 @@ export class ModelScene {
         byMaterial.set(m, bucket);
         buckets.push(bucket);
       }
-      this._bucketOf[i] = bucket.index;
+      return bucket;
+    };
+    // The materials of a family keep one order, that of the first geometry drawn and then the rest, so that the same one
+    // stays the nearer over coinciding faces whatever geometry follows.
+    if (meta.familyTypes) {
+      this._materialOrder ??= [...new Set([...materialOf.filter((m) => meta.materials[m]), ...meta.materials.keys()])];
+      for (const m of this._materialOrder) bucketFor(m);
     }
+    for (let i = 0; i < materialOf.length; i++) this._bucketOf[i] = bucketFor(materialOf[i], i).index;
     return buckets;
   }
 

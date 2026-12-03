@@ -53,6 +53,8 @@ internal static class Program
           --no-properties     Exclude element properties to reduce the file size.
           --no-grids          Exclude spatial grid lines.
           --no-timeliner      Exclude 4D TimeLiner schedule simulation.
+          --bake-family-types Store the meshes of every type of a Revit family (.rfa) in the page. By default
+                             the page computes a type when it is chosen, so it does not grow with the types.
           --json <file.json>  Export the document as viewer JSON.
           --serve [port]      Start local HTTP preview server and open in default browser.
           -h, --help          Show this help message and exit.
@@ -99,6 +101,7 @@ internal static class Program
         bool includeProps = true;
         bool includeGrids = true;
         bool includeTimeLiner = true;
+        bool bakeFamilyTypes = false;
         bool serve = false;
         int servePort = 8080;
 
@@ -178,6 +181,9 @@ internal static class Program
                     break;
                 case "--no-timeliner":
                     includeTimeLiner = false;
+                    break;
+                case "--bake-family-types":
+                    bakeFamilyTypes = true;
                     break;
                 case "--json":
                     if (i + 1 >= args.Length)
@@ -261,7 +267,7 @@ internal static class Program
         string sourcePath = inputPath;
         try
         {
-            doc = Load(inputPath, out var diagnostics);
+            doc = Load(inputPath, bakeFamilyTypes, out var diagnostics);
             adapterCode = ExitCode(diagnostics);
             hasTypes = doc.FamilyTypes is not null;
             if (additional.Count > 0)
@@ -270,7 +276,7 @@ internal static class Program
                 foreach (var source in additional)
                 {
                     sourcePath = source.Path;
-                    var input = Load(sourcePath, out diagnostics);
+                    var input = Load(sourcePath, bakeFamilyTypes, out diagnostics);
                     hasTypes |= input.FamilyTypes is not null;
                     SceneFederation.Append(doc, input, sourcePath, source.Placement);
                     adapterCode = Math.Max(adapterCode, ExitCode(diagnostics));
@@ -366,7 +372,7 @@ internal static class Program
         return adapterCode;
     }
 
-    private static ViewerDocument Load(string path, out IReadOnlyList<SceneDiagnostic> diagnostics)
+    private static ViewerDocument Load(string path, bool bakeFamilyTypes, out IReadOnlyList<SceneDiagnostic> diagnostics)
     {
         diagnostics = [];
         string ext = Path.GetExtension(path).ToLowerInvariant();
@@ -376,7 +382,7 @@ internal static class Program
             ".obj" => ObjViewerImporter.Load(path),
             ".json" => JsonViewerImporter.Load(path),
             ".ifc" or ".ifczip" => FromIfc(path, out diagnostics),
-            ".rvt" or ".rfa" => FromRvt(path, out diagnostics),
+            ".rvt" or ".rfa" => FromRvt(path, bakeFamilyTypes, out diagnostics),
             ".nwc" => FromNwc(path, out diagnostics),
             ".e57" or ".las" or ".laz" or ".ptg" or ".rcs" or ".rcp" or ".ply" or ".pcd" or ".pts" or ".ptx"
                 or ".xyz" or ".csv" or ".sbf" or ".fls" or ".lgsx" or ".lgs" or ".srf" or ".smf" or ".c3db" or ".bin" or ".pnts"
@@ -451,11 +457,17 @@ internal static class Program
         return FromScene(path, result.Document, diagnostics);
     }
 
-    private static ViewerDocument FromRvt(string path, out IReadOnlyList<SceneDiagnostic> diagnostics)
+    // How a Revit file is read into a scene. One family is small, so its circles are drawn round and its page computes its
+    // types itself, unless asked to store the meshes of each; a project keeps the coarse sampling that keeps it light.
+    internal static RvtSceneOptions SceneOptions(string path, bool bakeFamilyTypes)
     {
-        // One family is small, so its circles are drawn round; a project keeps the coarse sampling that keeps it light.
         var family = string.Equals(Path.GetExtension(path), ".rfa", StringComparison.OrdinalIgnoreCase);
-        var result = RvtSceneReader.Read(path, new RvtSceneOptions { FineCircularEdges = family });
+        return new RvtSceneOptions { FineCircularEdges = family, FamilyTypeProgram = family && !bakeFamilyTypes };
+    }
+
+    private static ViewerDocument FromRvt(string path, bool bakeFamilyTypes, out IReadOnlyList<SceneDiagnostic> diagnostics)
+    {
+        var result = RvtSceneReader.Read(path, SceneOptions(path, bakeFamilyTypes));
         diagnostics = result.Diagnostics;
         var viewer = FromScene(path, result.Document, diagnostics);
         FamilyMap.Apply(viewer, result);

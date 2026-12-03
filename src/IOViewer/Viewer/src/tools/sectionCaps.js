@@ -103,6 +103,13 @@ export class SectionCaps {
     }));
   }
 
+  dispose() {
+    this._stencils?.[0].uniforms.closedSlots.value.dispose();
+    for (const material of this._stencils ?? []) material.dispose();
+    this._surface.geometry.dispose();
+    this._surface.material.dispose();
+  }
+
   render(renderer, world, camera) {
     const { sections, model } = this;
     const { planes, intersection } = sections.clipping();

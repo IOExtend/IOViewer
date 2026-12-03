@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { loadModelData, ModelDataError, readModelMeta } from './data.js';
 import { ModelScene, ModelTooLargeError } from './engine/modelScene.js';
+import { computedTypes } from './engine/familyProgram.js';
 import { PointScene } from './engine/pointScene.js';
 import { lang, t } from './i18n.js';
 import { NavigationControls, needsLogarithmicDepth } from './nav/controls.js';
@@ -85,14 +86,18 @@ function start(data, context) {
   // no instances to switch.
   const familyTypes = tooLarge ? null : data.meta.familyTypes;
   if (familyTypes) showFamilyType(scene, familyTypes, familyTypes.saved);
+  // A family with a program computes its other types in the page and comes back to the saved one from its own data.
+  const computed = familyTypes?.program ? computedTypes(data) : undefined;
+  const switches = computed !== undefined && familyTypes.types.length > 1;
   const points = new PointScene(data);
   startup?.('sceneEnd');
+  if (computed) data.releaseBinary = () => {}; // the saved type is drawn again from the page's own data
   data.releaseBinary(); // the scene has copied what it needs
-  if (!tooLarge && scene.totalCost === 0 && points.count === 0) showMessage(t('noGeometry'));
+  if (!tooLarge && !switches && scene.totalCost === 0 && points.count === 0) showMessage(t('noGeometry'));
   // Starting at the whole model's cost, a GPU that draws it in time orbits at full detail; a slower one shrinks it.
   // Larger models start at about what an integrated GPU draws at 30 fps (a 200k-element model, 19.2e6): from a 1M one's
   // 134e6 the first gesture would take some 20 frames of 200 ms to shrink. A faster GPU grows the budget.
-  const motionDetail = new MotionDetail(scene, requestRender, Math.min(scene.totalCost, 20e6));
+  const motionDetail = new MotionDetail(scene, requestRender, switches ? 20e6 : Math.min(scene.totalCost, 20e6));
   world.add(scene.root);
   world.add(points.root);
   const panoramaSpheres = points.count ? createPanoramaSpheres(data.meta.panoramas) : null;
@@ -159,7 +164,7 @@ function start(data, context) {
       motionDetail.begin(controls.camera, rect.height, performance.now());
       firstRender?.('renderStart');
       if (sections.fill && canFillSections) {
-        sectionCaps ??= new SectionCaps(scene, sections, data);
+        sectionCaps ??= new SectionCaps(scene, sections, scene.data);
         sectionCaps.render(renderer, world, controls.camera);
       } else renderer.render(world, controls.camera);
       if (firstRender) {
@@ -235,8 +240,14 @@ function start(data, context) {
   const ui = mountUI({ root: uiRoot, data, scene, controls, picker, selection, measure });
   if (familyTypes) {
     mountFamilyTypes({
-      shell: ui.shell, familyTypes, scene, measure,
+      shell: ui.shell, familyTypes, scene, computed, measure,
       onChange: (index) => {
+        // What the section caps and the measure tool keep of the geometry belongs to the data that was drawn.
+        if (computed) {
+          sectionCaps?.dispose();
+          sectionCaps = undefined;
+          measureSnap.use(scene.data);
+        }
         sections.setModelBox(visibleBox());
         ui.propertiesPanel.setNote(index === familyTypes.saved ? '' : t('familyType.propertiesNote'));
       },

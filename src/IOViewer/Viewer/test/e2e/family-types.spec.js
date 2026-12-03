@@ -326,6 +326,123 @@ test('the computed caption and the properties note appear only off the saved typ
   expect(errors).toEqual([]);
 });
 
+// The page `family-program` computes its second type: one box over x -0.65..1.35 of the view, where the saved type has
+// two boxes of 0.3, at x -0.65 and 0.35.
+const savedBoxes = { min: [-0.65, -0.15, -0.15], max: [0.65, 0.15, 0.15] };
+const computedBox = { min: [-0.65, -0.15, -0.15], max: [1.35, 0.15, 0.15] };
+const boxNear = (actual, expected) => ['min', 'max'].forEach((end) =>
+  actual[end].forEach((value, axis) => expect(value, `${end} ${axis}`).toBeCloseTo(expected[end][axis], 5)));
+
+test('a page with a program computes a type, draws it and comes back to the saved one', async ({ page }) => {
+  const errors = await open(page, 'family-program');
+  boxNear(await shownBox(page), savedBoxes);
+
+  await typeSelect(page).selectOption('1');
+  await expect(typePanel(page).getByText('Рассчитано по связям семейства')).toBeVisible();
+  await expect(row(page, 'Width')).toHaveText('2000 mm');
+  boxNear(await shownBox(page), computedBox);
+  await page.locator('[data-tool="fit"]').click();
+  await expect.poll(() => page.evaluate(() => window.__ioviewer.controls.target.x)).toBeCloseTo(0.35, 3);
+  await frame(page);
+  await page.mouse.click(...(await onScreen(page, computedBox)).centre);
+  expect(await selected(page)).toEqual([0]);
+
+  await typeSelect(page).selectOption('0');
+  boxNear(await shownBox(page), savedBoxes);
+  expect(await page.evaluate(() => window.__ioviewer.scene.instanceCount)).toBe(2);
+  await typeSelect(page).selectOption('1');
+  boxNear(await shownBox(page), computedBox);
+  expect(errors).toEqual([]);
+});
+
+test('while the program starts the page keeps what it shows, then shows the last type chosen', async ({ page }) => {
+  const errors = await open(page, 'family-program');
+  await page.evaluate(() => {
+    const start = globalThis.familyTypeProgram;
+    globalThis.familyTypeProgram = (json) => new Promise((resolve) => (window.startProgram = () => resolve(start(json))));
+  });
+  const state = typePanel(page).locator('.ioviewer-family-state');
+  await typeSelect(page).selectOption('1');
+  await expect(state).toHaveAttribute('aria-busy', 'true');
+  boxNear(await shownBox(page), savedBoxes);
+  await typeSelect(page).selectOption('2');
+  await page.evaluate(() => window.startProgram());
+  await expect(state).not.toHaveAttribute('aria-busy');
+  await expect(typePanel(page)).toContainText('Связи противоречат друг другу: 7');
+  expect(await page.evaluate(() => window.__ioviewer.scene.visibleBox().isEmpty())).toBe(true);
+
+  await typeSelect(page).selectOption('1');
+  await expect(typePanel(page).getByText('Рассчитано по связям семейства')).toBeVisible();
+  boxNear(await shownBox(page), computedBox);
+  expect(errors).toEqual([]);
+});
+
+test('the selection, hidden elements, section caps and measuring carry over to computed types', async ({ page }) => {
+  const errors = await open(page, 'family-program');
+  await page.evaluate(() => {
+    const { scene, selection, sections, controls } = window.__ioviewer;
+    selection.set([0]);
+    scene.setHiddenElements([1]);
+    sections.addPlane('z');
+    sections.setGizmoVisible(false);
+    sections.setFill(true);
+    controls.setProjection('orthographic');
+    controls.restoreViewCamera({ position: [0.35, 0, 5], target: [0.35, 0, 0], up: [0, 1, 0], orthographicHeight: 2 });
+  });
+  const screenOf = (at) => page.evaluate((at) => {
+    const { camera, scene } = window.__ioviewer;
+    camera.updateMatrixWorld();
+    const rect = document.getElementById('ioviewer-canvas').getBoundingClientRect();
+    const p = scene.visibleBox().min.clone().set(...at).project(camera);
+    return [rect.left + ((p.x + 1) / 2) * rect.width, rect.top + ((1 - p.y) / 2) * rect.height];
+  }, at);
+  // The cut face between the two saved boxes is filled only while the computed box is there.
+  const filled = async (x) => {
+    await frame(page);
+    const colour = await pixel(page, await screenOf([x, 0, 0]));
+    return [233, 173, 104].every((value, i) => Math.abs(colour[i] - value) < 10);
+  };
+  await expect.poll(() => filled(-0.5)).toBe(true);
+  expect(await filled(0)).toBe(false);
+
+  await typeSelect(page).selectOption('1');
+  expect(await page.evaluate(() => window.__ioviewer.scene.instanceColor(0).getHexString())).toBe('f59e0b');
+  await expect.poll(() => filled(0)).toBe(true);
+
+  // Measuring on the computed geometry, and with it off again, back on the saved one.
+  await page.evaluate(() => window.__ioviewer.sections.reset());
+  await page.locator('[data-tool="distance"]').click();
+  // A cursor just inside a corner of the top face snaps to the corner.
+  const snapped = async (x) => {
+    await frame(page);
+    return page.evaluate((at) => window.__ioviewer.measureSnap.target(...at)?.kind, await screenOf([x, 0.145, 0.15]));
+  };
+  expect(await snapped(1.345)).toBe('vertex');
+  await page.locator('[data-tool="distance"]').click();
+  await typeSelect(page).selectOption('0');
+  expect(await page.evaluate(() => [0, 1].map((i) => window.__ioviewer.scene.isVisible(i)))).toEqual([true, false]);
+  await page.locator('[data-tool="distance"]').click();
+  expect(await snapped(-0.355)).toBe('vertex');
+  expect(errors).toEqual([]);
+});
+
+test('a type the program refuses or fails on shows nothing and says why', async ({ page }) => {
+  const errors = await open(page, 'family-program');
+  await typeSelect(page).selectOption('2');
+  await expect(typePanel(page)).toContainText('Связи противоречат друг другу: 7');
+  expect(await page.evaluate(() => window.__ioviewer.scene.visibleBox().isEmpty())).toBe(true);
+  expect(errors).toEqual([]);
+
+  await typeSelect(page).selectOption('3');
+  await expect(typePanel(page)).toContainText('Расчёт на странице прерван ошибкой: no corners');
+  expect(await page.evaluate(() => window.__ioviewer.scene.visibleBox().isEmpty())).toBe(true);
+  expect(errors).toHaveLength(1);
+
+  await typeSelect(page).selectOption('0');
+  boxNear(await shownBox(page), savedBoxes);
+  await expect(typePanel(page).getByText('Геометрия недоступна')).toBeHidden();
+});
+
 test('names, values and reasons of types are shown as text', async ({ page }) => {
   const errors = await open(page, 'family-text');
   await expect(typeSelect(page).locator('option')).toHaveText(

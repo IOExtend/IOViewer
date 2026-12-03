@@ -1,4 +1,5 @@
 using IOViewer.Model;
+using RvtIO.Meshes;
 using RvtIO.Scene;
 
 namespace IOViewer.Cli;
@@ -23,6 +24,9 @@ internal static class FamilyMap
             })],
             Geometries = [.. family.Geometries],
             Materials = [.. family.Materials],
+            Program = family.Program is { } program
+                ? new ViewerFamilyProgram(RvtFamilyTypeProgram.Script, program.Data!, program.MaterialIds)
+                : null,
         };
     }
 

@@ -25,6 +25,7 @@ public class CliTests
             Assert.Contains("--wireframe", output);
             Assert.Contains("--white-mode", output);
             Assert.Contains("--serve", output);
+            Assert.Contains("--bake-family-types", output);
         }
         finally
         {

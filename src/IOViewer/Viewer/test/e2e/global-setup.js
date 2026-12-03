@@ -67,6 +67,46 @@ const familyVariants = {
   'family-one': [familyType('Only', [['Width', '300 mm']], [0, 1])],
 };
 
+// A page with a program of its own for the types other than the saved one, as the writer makes it for an .rfa: the
+// program here makes a box from the corners the data block gives a type, refuses type 2 and fails on type 3.
+const familyProgram = {
+  types: [
+    familyType('Small', [['Width', '300 mm']], [0, 1]),
+    familyType('Wide', [['Width', '2000 mm']], []),
+    familyType('Broken', [], []),
+    familyType('Crash', [], []),
+  ],
+  data: { corners: { 1: [[0, 0, 0], [2, 0.3, 0.3]] } },
+  script: `globalThis.familyTypeProgram = (json) => {
+  const { corners } = JSON.parse(json);
+  const box = (lo, hi) => {
+    const positions = [], normals = [], indices = [];
+    for (let axis = 0; axis < 3; axis++) for (const side of [0, 1]) {
+      const u = (axis + 1) % 3, v = (axis + 2) % 3, first = positions.length / 3;
+      for (const [a, b] of side ? [[0, 0], [1, 0], [1, 1], [0, 1]] : [[0, 0], [0, 1], [1, 1], [1, 0]]) {
+        const p = [0, 0, 0], n = [0, 0, 0];
+        p[axis] = (side ? hi : lo)[axis];
+        p[u] = (a ? hi : lo)[u];
+        p[v] = (b ? hi : lo)[v];
+        n[axis] = side ? 1 : -1;
+        positions.push(...p);
+        normals.push(...n);
+      }
+      indices.push(first, first + 1, first + 2, first, first + 2, first + 3);
+    }
+    return { material: 0, positions: Float64Array.from(positions), normals: Float64Array.from(normals), indices: Uint32Array.from(indices) };
+  };
+  return {
+    count: 4,
+    compute: (index) => {
+      if (index === 2) return { refusal: { code: 'inconsistent', detail: '7' } };
+      if (!corners[index]) throw new Error('no corners');
+      return { elements: [{ id: 900000, meshes: [box(...corners[index])] }, { id: 900001, meshes: [] }] };
+    },
+  };
+};`,
+};
+
 // Exports the committed fixtures and variants for initial display, clipping, large scenes and damaged data.
 export default function globalSetup() {
   for (const file of readdirSync(fixturesDir).filter((f) => f.endsWith('.json'))) {
@@ -171,6 +211,11 @@ export default function globalSetup() {
     const text = withTypes(boxesMeta, types);
     writeFileSync(path.join(results, `${name}.html`), boxesHtml.replace(metaBlock, (_, open) => open + text));
   }
+  const programMeta = JSON.stringify({ ...boxesMeta, familyTypes: { saved: 0, types: familyProgram.types, program: { materials: { 0: 0 } } } });
+  writeFileSync(path.join(results, 'family-program.html'), boxesHtml.replace(metaBlock, (_, open) =>
+    `<script>${familyProgram.script}</script>\n`
+    + `<script id="ioviewer-family-program" type="application/json">${JSON.stringify(familyProgram.data)}</script>\n`
+    + open + programMeta));
   // The family boxes with a vertex of its own for every triangle corner, so that each face is flat, for the shading checks:
   // 'flat' as a page of a document that is not a family, 'family-flat' as a family.
   const flat = structuredClone(boxes);

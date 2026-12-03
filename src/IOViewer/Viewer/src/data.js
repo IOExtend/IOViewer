@@ -100,6 +100,16 @@ function familyTypes(value, count) {
       && (refusal == null || (object(refusal) && text(refusal.code) && text(refusal.detail) && instances.length === 0)));
 }
 
+// A family with a program computes every type but the saved one in the page (see engine/familyProgram.js): the others
+// have no instances, and `materials` gives for each material id the program names (0 = none) its number in META.
+function familyProgram(meta) {
+  const { saved, types, program } = meta.familyTypes;
+  return program == null || (object(program) && object(program.materials) && program.materials[0] !== undefined
+    && Object.values(program.materials).every((i) => Number.isInteger(i) && i >= 0 && i < meta.materials.length)
+    && vector(meta.rtcOffset) && meta.points == null
+    && types.every((type, k) => k === saved || type.instances.length === 0));
+}
+
 function validateMeta(meta) {
   if (!object(meta) || !records(meta.elements) || !records(meta.geometries) || !records(meta.materials) || !object(meta.instances)) {
     throw new ModelDataError('META must describe elements, geometries, materials and instances.');
@@ -116,7 +126,7 @@ function validateMeta(meta) {
       throw new ModelDataError(`Invalid META instance ${name} view.`);
     }
   }
-  if (meta.familyTypes != null && !familyTypes(meta.familyTypes, instances.count)) {
+  if (meta.familyTypes != null && !(familyTypes(meta.familyTypes, instances.count) && familyProgram(meta))) {
     throw new ModelDataError('Invalid META family types.');
   }
   for (const g of meta.geometries) {

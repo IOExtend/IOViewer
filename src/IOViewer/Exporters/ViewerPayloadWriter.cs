@@ -37,6 +37,7 @@ internal sealed class ViewerPayloadWriter
     private readonly ViewerFamilyTypes? _familyTypes;
     private readonly bool _quantize;
     private readonly List<(int[] Instances, string? Code, string Detail)> _types = [];
+    private readonly List<(int Id, int Index)> _programMaterials = []; // viewer materials of the meshes a page computes
     private readonly HtmlViewerOptions _options;
     private readonly BinaryBlobBuilder _blob = new();
     private readonly List<GeometryEntry> _geometries = [];
@@ -444,6 +445,18 @@ internal sealed class ViewerPayloadWriter
             _types.Add(([.. meshes.Select(instance => placed[Key(instance)]).Distinct()], null, ""));
         }
 
+        if (_familyTypes?.Program is { } program)
+        {
+            if (_pointGeometry.Count > 0) throw new InvalidDataException("A page that computes the types of a family cannot hold points.");
+            // 0 stands for a mesh without a material.
+            foreach (int id in program.Materials.Prepend(0).Distinct())
+            {
+                if (id != 0 && !_materialsById.ContainsKey(id))
+                    throw new InvalidDataException($"The family program names material {id}, which is not in the document.");
+                _programMaterials.Add((id, MaterialIndex(new SceneInstance { MaterialId = id == 0 ? null : id })));
+            }
+        }
+
         _instances = new InstanceViews(
             _blob.Add(CollectionsMarshal.AsSpan(_instanceGeometry)),
             _blob.Add(CollectionsMarshal.AsSpan(_instanceMaterial)),
@@ -457,20 +470,33 @@ internal sealed class ViewerPayloadWriter
         return elementIndex;
     }
 
-    // The saved type is the scene itself; every other type has either meshes or a reason to have none.
+    // The saved type is the scene itself. Every other type has either meshes or a reason to have none; with a program, it
+    // has no meshes: the page computes it unless it has a reason.
     private static void CheckFamilyTypes(ViewerFamilyTypes family)
     {
+        var program = family.Program;
         if (family.Types is null || family.Geometries?.Contains(null!) != false || family.Materials?.Contains(null!) != false
             || family.Types.Any(type => type?.Name is null || type.Parameters?.Any(p => p?.Name is null) != false
                 || type.Instances?.Contains(null!) == true)
+            || program is not null && (program.Script is null || program.Data is null || program.Materials is null)
             || (uint)family.SavedIndex >= (uint)family.Types.Count)
             throw new InvalidDataException("The family types have a missing value or the saved type is out of range.");
         for (int i = 0; i < family.Types.Count; i++)
         {
             bool meshes = family.Types[i].Instances is not null, refused = family.Types[i].RefusalCode is not null;
-            if (i == family.SavedIndex ? meshes || refused : meshes == refused)
+            if (i == family.SavedIndex ? meshes || refused : program is null ? meshes == refused : meshes)
                 throw new InvalidDataException(
-                    $"Family type '{family.Types[i].Name}' has to be the saved type alone, or have either instances or a refusal.");
+                    $"Family type '{family.Types[i].Name}' has to be the saved type alone, or have either instances or a refusal; "
+                    + "a type of a family with a program has no instances.");
+        }
+        if (program is null) return;
+        try
+        {
+            using var data = JsonDocument.Parse(program.Data);
+        }
+        catch (JsonException error)
+        {
+            throw new InvalidDataException("The data of the family program is not JSON.", error);
         }
     }
 
@@ -960,7 +986,25 @@ internal sealed class ViewerPayloadWriter
             FlushIfLarge(w);
         }
         w.WriteEndArray();
+        if (_familyTypes.Program is not null)
+        {
+            w.WriteStartObject("program");
+            w.WriteStartObject("materials");
+            foreach (var (id, index) in _programMaterials) w.WriteNumber(id.ToString(CultureInfo.InvariantCulture), index);
+            w.WriteEndObject();
+            w.WriteEndObject();
+        }
         w.WriteEndObject();
+    }
+
+    /// <summary>Writes the script of the family program and the data block it reads, when the family has one.</summary>
+    public void WriteProgram(Stream output)
+    {
+        if (_familyTypes?.Program is not { } program) return;
+        // JSON holds "<" only inside strings, where the escape is the same character.
+        output.Write(Encoding.UTF8.GetBytes(
+            $"<script>{HtmlViewerExporter.EscapeEndTag(program.Script, "script")}</script>\n"
+            + $"<script id=\"ioviewer-family-program\" type=\"application/json\">{program.Data.Replace("<", "\\u003c")}</script>"));
     }
 
     private void WriteOptions(Utf8JsonWriter w)

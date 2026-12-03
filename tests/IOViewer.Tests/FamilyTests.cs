@@ -5,6 +5,7 @@ using IOViewer.Exporters;
 using IOViewer.Importers;
 using IOViewer.Model;
 using RvtIO.Families;
+using RvtIO.Meshes;
 using RvtIO.Scene;
 using Xunit;
 
@@ -258,10 +259,20 @@ public class FamilyTests
     [InlineData("unknown-geometry")]
     [InlineData("unknown-element")]
     [InlineData("null-type")]
+    [InlineData("program-with-instances")]
+    [InlineData("program-without-script")]
+    [InlineData("program-data-not-json")]
+    [InlineData("program-unknown-material")]
+    [InlineData("program-with-points")]
     public void InvalidTypeListsAreRejected(string fault)
     {
         var doc = Family([TypeGeometry(2)], saved => Computed("B", Instance(saved.ElementId, 2)));
         var types = doc.FamilyTypes!;
+        if (fault.StartsWith("program-", StringComparison.Ordinal) && fault != "program-with-instances")
+        {
+            types.Types[1].Instances = null;
+            types.Program = new ViewerFamilyProgram("script", "{}", []);
+        }
         switch (fault)
         {
             case "saved-out-of-range": types.SavedIndex = 2; break;
@@ -273,9 +284,107 @@ public class FamilyTests
             case "unknown-geometry": types.Types[1].Instances = [Instance(1, 99)]; break;
             case "unknown-element": types.Types[1].Instances = [Instance(99, 2)]; break;
             case "null-type": types.Types.Add(null!); break;
+            case "program-with-instances": types.Program = new ViewerFamilyProgram("script", "{}", []); break;
+            case "program-without-script": types.Program = new ViewerFamilyProgram(null!, "{}", []); break;
+            case "program-data-not-json": types.Program = new ViewerFamilyProgram("script", "{", []); break;
+            case "program-unknown-material": types.Program = new ViewerFamilyProgram("script", "{}", [42]); break;
+            case "program-with-points":
+                var points = new SceneGeometry { Id = 3, Topology = SceneTopology.Points, Vertices = [new(0, 0, 0)], Indices = [] };
+                doc.Scene.Geometries.Add(points);
+                doc.Scene.Instances.Add(Instance(doc.Scene.Elements[0].Id, 3));
+                break;
         }
 
         Assert.Throws<InvalidDataException>(() => ViewerHtml.Export(doc));
+    }
+
+    // A page that computes its types holds the saved type as geometry and, for the others, the program and the viewer
+    // materials its meshes can name: 0 is a mesh with no material, grey 127 on a family page.
+    [Fact]
+    public void APageWithAProgramLeavesTheOtherTypesToIt()
+    {
+        var doc = Family([], _ => new ViewerFamilyType { Name = "B" }, _ => new ViewerFamilyType { Name = "C", RefusalCode = "not-computed" });
+        doc.FamilyTypes!.Materials.Add(new SceneMaterial { Id = 5, Color = new RgbaColor(10, 20, 30) });
+        const string data = """{"types":[],"text":"a"}""";
+        doc.FamilyTypes.Program = new ViewerFamilyProgram("globalThis.familyTypeProgram = (json) => json;", data, [5]);
+
+        var html = ViewerHtml.Export(doc);
+
+        Assert.Equal(["0", "", ""], Listed(html));
+        Assert.Equal(1, html.InstanceCount);
+        var types = html.Meta.GetProperty("familyTypes");
+        Assert.False(types.GetProperty("types")[1].TryGetProperty("refusal", out _));
+        Assert.True(types.GetProperty("types")[2].TryGetProperty("refusal", out _));
+        var materials = html.Meta.GetProperty("materials");
+        var map = types.GetProperty("program").GetProperty("materials");
+        Assert.Equal(["0", "5"], map.EnumerateObject().Select(entry => entry.Name));
+        Assert.Equal(127 / 255.0, materials[map.GetProperty("0").GetInt32()].GetProperty("color")[0].GetDouble());
+        Assert.Equal(30 / 255.0, materials[map.GetProperty("5").GetInt32()].GetProperty("color")[2].GetDouble());
+        Assert.Equal(data, Between(html.Html, "<script id=\"ioviewer-family-program\" type=\"application/json\">", "</script>"));
+        int script = html.Html.IndexOf("<script>globalThis.familyTypeProgram = (json) => json;</script>", StringComparison.Ordinal);
+        Assert.True(script >= 0 && script < html.Html.IndexOf("<script id=\"ioviewer-family-program\"", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void TheProgramCannotCloseItsElements()
+    {
+        var doc = Family([], _ => new ViewerFamilyType { Name = "B" });
+        doc.FamilyTypes!.Program = new ViewerFamilyProgram("let a = '</SCRIPT>';", """{"name":"</script><img src=x>"}""", []);
+
+        var html = ViewerHtml.Export(doc);
+
+        Assert.Contains("<script>let a = '<\\/SCRIPT>';</script>", html.Html);
+        string written = Between(html.Html, "<script id=\"ioviewer-family-program\" type=\"application/json\">", "</script>");
+        using var parsed = JsonDocument.Parse(written);
+        Assert.Equal("</script><img src=x>", parsed.RootElement.GetProperty("name").GetString());
+    }
+
+    [Fact]
+    public void APageWithoutAProgramHasNoProgramBlocks()
+    {
+        var html = ViewerHtml.Export(Family([TypeGeometry(2)], saved => Computed("B", Instance(saved.ElementId, 2))));
+
+        Assert.DoesNotContain("<script id=\"ioviewer-family-program\"", html.Html);
+        Assert.False(html.Meta.GetProperty("familyTypes").TryGetProperty("program", out _));
+    }
+
+    private static string Between(string text, string start, string end)
+    {
+        int from = text.IndexOf(start, StringComparison.Ordinal);
+        Assert.True(from >= 0, $"'{start}' not found.");
+        from += start.Length;
+        return text[from..text.IndexOf(end, from, StringComparison.Ordinal)];
+    }
+
+    [Fact]
+    public void TheSceneFamilyTypeProgramReachesTheViewer()
+    {
+        var document = new ViewerDocument(TestScenes.Empty());
+
+        FamilyMap.Apply(document, new RvtSceneResult
+        {
+            Document = document.Scene,
+            Diagnostics = [],
+            FamilyTypes = new RvtSceneFamilyTypes(0, [new RvtSceneFamilyType("A", []), new RvtSceneFamilyType("B", [])])
+            {
+                Program = new RvtFamilyTypeProgram("{}", [1], [5], null),
+            },
+        });
+
+        var program = document.FamilyTypes!.Program!;
+        Assert.Equal((RvtFamilyTypeProgram.Script, "{}"), (program.Script, program.Data));
+        Assert.Equal([5], program.Materials);
+    }
+
+    [Theory]
+    [InlineData("a.rfa", false, true, true)]
+    [InlineData("A.RFA", true, true, false)]
+    [InlineData("a.rvt", false, false, false)]
+    public void TheCliHasAFamilyPageComputeItsTypesUnlessAskedToStoreThem(string path, bool bake, bool fine, bool inPage)
+    {
+        var options = Program.SceneOptions(path, bake);
+
+        Assert.Equal((fine, inPage), (options.FineCircularEdges, options.FamilyTypeProgram));
     }
 
     [Fact]

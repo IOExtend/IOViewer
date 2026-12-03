@@ -324,3 +324,28 @@ test('familyTypes with an instance number out of range or a wrong shape is rejec
     assert.throws(() => read(familyTypes), ModelDataError, JSON.stringify(familyTypes));
   }
 });
+
+test('a family with a program names its materials, and its other types have no instances of their own', () => {
+  const instances = {
+    count: 1, geometry: { o: 0, n: 1, t: 'u32' }, material: { o: 0, n: 1, t: 'u32' },
+    element: { o: 0, n: 1, t: 'i32' }, matrix: { o: 0, n: 12, t: 'f32' },
+  };
+  const meta = { ...emptyMeta, rtcOffset: [0, 0, 0], materials: [{ color: [0, 0, 0], opacity: 1 }], instances };
+  const saved = { name: 'A', parameters: [], instances: [0] };
+  const other = { name: 'B', parameters: [], instances: [] };
+  const program = { materials: { 0: 0, 4376: 0 } };
+  const read = (familyTypes, extra = {}) =>
+    readModelMeta({ getElementById: () => ({ textContent: JSON.stringify({ ...meta, familyTypes, ...extra }) }) });
+  const valid = { saved: 0, types: [saved, other], program };
+  assert.equal(read(valid).familyTypes.program.materials['4376'], 0);
+  for (const familyTypes of [
+    ...[1, {}, { materials: [0] }].map((value) => ({ ...valid, program: value })),
+    ...[{}, { 5: 0 }, { 0: 1 }, { 0: -1 }, { 0: 0.5 }, { 0: '0' }].map((materials) => ({ ...valid, program: { materials } })),
+    { ...valid, types: [saved, { ...other, instances: [0] }] },
+  ]) {
+    assert.throws(() => read(familyTypes), ModelDataError, JSON.stringify(familyTypes));
+  }
+  assert.throws(() => read(valid, { rtcOffset: undefined }), ModelDataError);
+  const none = (n, t) => ({ o: 0, n, t });
+  assert.throws(() => read(valid, { points: { count: 0, geometry: none(0, 'u32'), material: none(0, 'u32'), element: none(0, 'i32'), matrix: none(0, 'f32') } }), ModelDataError);
+});

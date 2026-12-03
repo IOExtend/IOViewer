@@ -101,6 +101,7 @@ public static class HtmlViewerExporter
             ("<!--IOVIEWER:META-->", payload.WriteMeta),
             ("<!--IOVIEWER:BIN-->", payload.WriteBin),
             ("<!--IOVIEWER:PROPS-->", payload.WriteProps),
+            ("<!--IOVIEWER:PROGRAM-->", payload.WriteProgram),
         ];
 
         var ordered = placeholders

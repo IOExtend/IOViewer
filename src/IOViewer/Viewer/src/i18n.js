@@ -178,6 +178,7 @@ const dictionaries = {
     'familyType.reason.saved-state-mismatch': 'Расчёт не воспроизводит сохранённую геометрию',
     'familyType.reason.degenerate-geometry': 'Контуры вырождаются или пересекаются',
     'familyType.reason.too-large': 'Геометрия не помещается на странице',
+    'familyType.reason.failed': 'Расчёт на странице прерван ошибкой',
   },
   en: {
     elements: 'Elements',
@@ -358,6 +359,7 @@ const dictionaries = {
     'familyType.reason.saved-state-mismatch': 'The saved geometry is not reproduced',
     'familyType.reason.degenerate-geometry': 'Contours collapse or cross',
     'familyType.reason.too-large': 'The geometry does not fit the page',
+    'familyType.reason.failed': 'The page could not compute the type',
   },
 };
 
