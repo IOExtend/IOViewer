@@ -4,13 +4,15 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { viewerDir } from './global-setup.js';
 
-const screenAt = (page, index) => page.evaluate((i) => {
+const screenAt = (page, index, xFraction = 0.5) => page.evaluate(({ index, xFraction }) => {
   const { scene, camera } = window.__ioviewer;
-  const box = scene.elementBox(i);
-  const center = box.getCenter(box.min.clone()).project(camera);
+  const box = scene.elementBox(index);
+  const center = box.getCenter(box.min.clone());
+  center.x = box.min.x + (box.max.x - box.min.x) * xFraction;
+  center.project(camera);
   const rect = document.getElementById('ioviewer-canvas').getBoundingClientRect();
   return [rect.left + ((center.x + 1) / 2) * rect.width, rect.top + ((1 - center.y) / 2) * rect.height];
-}, index);
+}, { index, xFraction });
 
 test('CSV selects all GLB placements and picking in 3D finds the row on another page', async ({ page }) => {
   const errors = [];
@@ -45,6 +47,52 @@ test('CSV selects all GLB placements and picking in 3D finds the row on another 
   await expect(panel.getByRole('status')).toContainText('Не удалось прочитать CSV');
   await expect(column).toBeVisible();
   expect(errors).toEqual([]);
+});
+
+test('conflicting UniqueIds prevent linking and exclude foreign quantities from totals and downloads', async ({ page }) => {
+  await page.goto(pathToFileURL(path.join(viewerDir, 'test-results', 'element-table.html')).href);
+  await page.evaluate(() => window.__ioviewer.ready);
+  await page.getByRole('button', { name: 'Таблица элементов' }).click();
+  const panel = page.getByRole('region', { name: 'Таблица элементов' });
+  const heading = 'elementId,uniqueId,name,category,volume_m3';
+  const load = async (name, rows) => {
+    await panel.locator('input[type=file]').setInputFiles({
+      name, mimeType: 'text/csv', buffer: Buffer.from([heading, ...rows].join('\n')),
+    });
+    await expect(panel.getByRole('status')).toContainText(name);
+  };
+
+  const foreign = '101,other-wall-101,Чужая стена,Стены,100';
+  await load('foreign.csv', [foreign]);
+  await expect(panel.getByRole('status')).toContainText('Связано с 3D: 0 из 1');
+  await expect(panel.getByRole('status')).toContainText('конфликта uniqueId: 1');
+  await expect(panel.getByRole('button', { name: '101', exact: true })).toHaveCount(0);
+  await expect(panel.locator('.ioviewer-csv-totals dd')).toHaveText(['0', '—', '—', '—']);
+
+  const fallback = '202,csv-only-202,Колонна,Опоры,3';
+  await load('mixed.csv', [foreign, fallback]);
+  await expect(panel.getByRole('status')).toContainText('Связано с 3D: 1 из 2');
+  await panel.getByRole('checkbox', { name: 'Группировать по категориям' }).check();
+  await expect(panel.locator('.ioviewer-csv-group-heading strong')).toHaveText(['Опоры']);
+  await expect(panel.locator('.ioviewer-csv-group-heading dd')).toHaveText(['1', '—', '—', '3 м³']);
+  const download = page.waitForEvent('download');
+  await panel.getByRole('button', { name: 'Скачать CSV' }).click();
+  const file = await readFile(await (await download).path(), 'utf8');
+  expect(file).toBe('\uFEFF' + [heading + ',element_count', fallback + ',', 'SUBTOTAL,,,Опоры,3,1', 'TOTAL,,,,3,1', ''].join('\r\n'));
+
+  const toggle = page.getByRole('button', { name: 'Таблица элементов' });
+  await toggle.click();
+  // Element 101 has two placements. Aim inside the first, away from the gap between them.
+  await page.mouse.click(...(await screenAt(page, 0, 0.25)));
+  expect(await page.evaluate(() => [...window.__ioviewer.selection.values()])).toEqual([0]);
+  await toggle.click();
+  await expect(panel.getByRole('button', { name: '101', exact: true })).toHaveCount(0);
+  await expect(panel.getByText('Чужая стена')).toHaveCount(0);
+
+  await load('matching.csv', ['101,wall-101,Стена,Стены,5']);
+  await expect(panel.getByRole('status')).toContainText('Связано с 3D: 1 из 1');
+  await expect(panel.getByRole('status')).not.toContainText('конфликта uniqueId');
+  await expect(panel.getByRole('button', { name: '101', exact: true })).toHaveAttribute('aria-pressed', 'true');
 });
 
 test('search and category preserve two-way selection, including a picked row outside the filters', async ({ page }) => {

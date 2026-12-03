@@ -29,6 +29,9 @@ public sealed class ViewerDocument
     /// <summary>The model data.</summary>
     public SceneDocument Scene { get; set; } = new();
 
+    // Keyed by GLB extras.elementId, including nodes without geometry. Null marks conflicting UniqueIds in the GLB.
+    internal Dictionary<int, string?> GlbUniqueIds { get; set; } = [];
+
     /// <summary>Cutting planes active at start.</summary>
     public List<ViewerSectionPlane> SectionPlanes { get; set; } = [];
 

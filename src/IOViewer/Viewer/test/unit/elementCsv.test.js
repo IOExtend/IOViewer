@@ -1,6 +1,23 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { filterElementRows, formatElementCsv, groupElementRows, parseElementCsv, sortElementRows, sumElementQuantities } from '../../src/model/elementCsv.js';
+import { filterElementRows, formatElementCsv, groupElementRows, parseElementCsv, reconcileElementRows, sortElementRows, sumElementQuantities } from '../../src/model/elementCsv.js';
+
+test('reconciles supplied UniqueIds and keeps rows lacking either identity', () => {
+  const parsed = parseElementCsv([
+    'elementId,uniqueId,volume_m3', '101,foreign,100', '102,wall,2', '103,,3', '104,csv-only,4',
+    '105,ambiguous,100', '106,  ,6', '107,unmodeled,7',
+  ].join('\n'));
+  const glbUniqueIds = { 101: 'wall', 102: 'wall', 103: 'known', 105: null, 106: 'known' };
+  const { csv, conflicts } = reconcileElementRows(parsed, glbUniqueIds);
+  assert.equal(conflicts, 2);
+  assert.deepEqual([...csv.rowById], [['102', 0], ['103', 1], ['104', 2], ['106', 3], ['107', 4]]);
+  assert.deepEqual(sumElementQuantities(csv, csv.rows), [null, null, 22]);
+  assert.equal(parsed.rows.length, 7);
+
+  const legacy = parseElementCsv('elementId,volume_m3\n101,1');
+  assert.deepEqual(reconcileElementRows(legacy, glbUniqueIds), { csv: legacy, conflicts: 0 });
+  assert.deepEqual(reconcileElementRows(parsed, undefined), { csv: parsed, conflicts: 0 });
+});
 
 test('reads RvtIO CSV with BOM, LF/CRLF, Unicode, quotes, empty cells and zero', () => {
   const value = parseElementCsv('\uFEFFelementId,name,volume_m3\r\n-2,"Стена, ""А""\r\nсекция",\r\n0,,0');

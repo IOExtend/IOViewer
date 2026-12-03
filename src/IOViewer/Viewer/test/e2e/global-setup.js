@@ -34,8 +34,8 @@ function elementTableGlb() {
     accessors: [{ bufferView: 0, componentType: 5126, count: positions.length / 3, type: 'VEC3' },
       { bufferView: 1, componentType: 5125, count: box.Indices.length, type: 'SCALAR' }],
     meshes: [{ primitives: [{ attributes: { POSITION: 0 }, indices: 1 }] }],
-    nodes: [[101, -2], [101, -0.8], [202, 2]].map(([elementId, x]) =>
-      ({ mesh: 0, translation: [x, 0, 0], extras: { elementId } })),
+    nodes: [[101, -2, 'wall-101'], [101, -0.8, 'wall-101'], [202, 2]].map(([elementId, x, uniqueId]) =>
+      ({ mesh: 0, translation: [x, 0, 0], extras: { elementId, uniqueId } })),
     scenes: [{ nodes: [0, 1, 2] }],
   });
   const metadata = Buffer.from(json.padEnd(Math.ceil(json.length / 4) * 4));

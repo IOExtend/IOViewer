@@ -68,7 +68,7 @@ export function mountUI({ root, data, scene, controls, picker, selection, measur
     shell.registerPanel('elements', {
       icon: icons.elements,
       title: t('panel.elements'),
-      render: (body) => mountElementTable(body, meta.elements, selection),
+      render: (body) => mountElementTable(body, meta.elements, selection, meta.glbUniqueIds),
     });
   }
   const properties = document.createElement('aside');
