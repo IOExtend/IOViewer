@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using IOScene;
@@ -8,7 +9,7 @@ namespace IOViewer.Importers;
 
 /// <summary>
 /// Imports standard glTF 2.0 Binary (.glb) files into a ViewerDocument whose scene has one model: one geometry per
-/// mesh primitive, one element per node that draws a mesh, and one instance per primitive of that node, with the
+/// mesh primitive, one element per source element (or node without a source id), and one instance per primitive, with the
 /// node's world transform converted from glTF's Y-up to the scene's Z-up.
 /// </summary>
 public static class GlbViewerImporter
@@ -129,10 +130,11 @@ public static class GlbViewerImporter
         // Parse meshes lazily: one geometry per (mesh, primitive), one instance per primitive of a node occurrence.
         var meshElements = root.TryGetProperty("meshes", out var meshesEl) ? meshesEl.EnumerateArray().ToArray() : [];
         var geometryIds = new Dictionary<(int Mesh, int Primitive), int?>();
+        var sourceElements = new Dictionary<int, SceneElement>();
         int meshCounter = 0;
 
-        // One element per node occurrence: all primitives of its mesh select, hide and list as one object.
-        void Instantiate(int meshIndex, Transform3d world, string? nodeName)
+        // Mesh placements sharing an explicit source element id select and hide together.
+        void Instantiate(int meshIndex, Transform3d world, string? nodeName, int? sourceId)
         {
             if (meshIndex < 0 || meshIndex >= meshElements.Length)
             {
@@ -143,7 +145,7 @@ public static class GlbViewerImporter
             string meshName = meshEl.TryGetProperty("name", out var mn) ? mn.GetString() ?? $"Mesh {meshCounter + 1}" : $"Mesh {meshCounter + 1}";
             if (!meshEl.TryGetProperty("primitives", out var primsEl)) return;
 
-            SceneElement? element = null;
+            SceneElement? element = sourceId is int id ? sourceElements.GetValueOrDefault(id) : null;
             int primIndex = -1;
             foreach (var prim in primsEl.EnumerateArray())
             {
@@ -204,8 +206,16 @@ public static class GlbViewerImporter
 
                 if (element is null)
                 {
-                    element = new SceneElement { Id = doc.Elements.Count + 1, ModelId = 1, Name = string.IsNullOrEmpty(nodeName) ? meshName : nodeName, Category = "GLB" };
+                    element = new SceneElement
+                    {
+                        Id = doc.Elements.Count + 1,
+                        ModelId = 1,
+                        Name = string.IsNullOrEmpty(nodeName) ? meshName : nodeName,
+                        Category = "GLB",
+                        SourceId = sourceId?.ToString(CultureInfo.InvariantCulture),
+                    };
                     doc.Elements.Add(element);
+                    if (sourceId is int newId) sourceElements.Add(newId, element);
                 }
 
                 ++meshCounter;
@@ -248,7 +258,8 @@ public static class GlbViewerImporter
                     var world = ReadNodeTransform(node).Then(parentWorld);
                     if (node.TryGetProperty("mesh", out var meshProp))
                     {
-                        Instantiate(meshProp.GetInt32(), world, node.TryGetProperty("name", out var nodeName) ? nodeName.GetString() : null);
+                        Instantiate(meshProp.GetInt32(), world,
+                            node.TryGetProperty("name", out var nodeName) ? nodeName.GetString() : null, ReadElementId(node));
                     }
 
                     if (node.TryGetProperty("children", out var children))
@@ -261,11 +272,16 @@ public static class GlbViewerImporter
         else
         {
             // No scene graph: import every mesh once without a node transform.
-            for (int i = 0; i < meshElements.Length; i++) Instantiate(i, Transform3d.Identity, null);
+            for (int i = 0; i < meshElements.Length; i++) Instantiate(i, Transform3d.Identity, null, null);
         }
 
         return new ViewerDocument(doc);
     }
+
+    private static int? ReadElementId(JsonElement node) =>
+        node.TryGetProperty("extras", out var extras) && extras.ValueKind == JsonValueKind.Object
+        && extras.TryGetProperty("elementId", out var id) && id.ValueKind == JsonValueKind.Number && id.TryGetInt32(out int value)
+            ? value : null;
 
     // The sRGB byte of a linear channel: the standard sRGB transfer function, then the nearest byte.
     private static byte Srgb(double linear)

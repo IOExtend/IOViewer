@@ -87,6 +87,24 @@ public class GlbSharedGeometryTests
     }
 
     [Fact]
+    public void ExplicitSourceIdGroupsPlacementsWithoutUsingLocalSceneIds()
+    {
+        var doc = Import("""
+            { "children": [1, 2], "extras": { "elementId": 430012 } },
+            { "mesh": 0, "extras": { "elementId": 430012 } },
+            { "mesh": 0, "translation": [10,0,0], "extras": { "elementId": 430012 } },
+            { "mesh": 0, "extras": { "elementId": "430012" } },
+            { "mesh": 0, "extras": null }
+            """, "0, 3, 4");
+
+        var linked = Assert.Single(doc.Scene.Elements, element => element.SourceId == "430012");
+        Assert.Equal(3, doc.Scene.Elements.Count);
+        Assert.Equal(2, doc.Scene.Instances.Count(instance => instance.ElementId == linked.Id));
+        AssertNear(new Vector3d(10, 0, 0), World(doc, 1));
+        Assert.Empty(doc.Scene.Validate());
+    }
+
+    [Fact]
     public void YUp_IsConvertedToZUp()
     {
         var doc = Import("""{ "mesh": 0 }""", "0", [0, 1, 0]);

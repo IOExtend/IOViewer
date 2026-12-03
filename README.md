@@ -107,6 +107,30 @@ ioviewer model.nwc -o viewer.html
 ioviewer model.glb --serve
 ```
 
+To link a Revit element table with the model, export both files from the same RvtIO run and generate a viewer from the GLB.
+
+```sh
+rvtio project.rvt --glb project.glb --csv elements.csv
+ioviewer project.glb -o viewer.html
+```
+
+Open **Element table** in the viewer and choose `elements.csv`. The viewer reads the file locally and links rows to GLB node
+`extras.elementId` values. Search by any part of the element ID or name and narrow the rows by category. Selecting a row
+highlights all its 3D placements. Picking in 3D opens the row's page and highlights the row. If the row is outside the
+current results, it appears above them while the search and category stay active. Click a column heading to sort ascending,
+then click again to sort descending. Element, category, and type IDs and the quantity columns are sorted numerically,
+with empty values last. The summary shows the count and total length, area, and volume for all matching rows across
+pages. Missing measurements are skipped. A quantity with no valid measurements is shown as a dash.
+Enable **Group by category** to see counts and sums for each category alongside its element rows. The totals cover
+the full matching group on each page where it appears. Categories appear alphabetically, and selecting the category
+heading as the sort column controls the category order. Sorting on another column orders elements within each group.
+**Download CSV** saves every matching row across all pages in the selected row order. When grouping is enabled,
+each category is followed by a row with `SUBTOTAL` in `elementId` and the category name in `category`. The last row
+has `TOTAL` in `elementId`. Both summaries put the element count in `element_count` and sums in the source quantity
+columns. Existing columns keep their order. Missing sums are blank, and an empty result exports a count of zero.
+The viewer skips summary rows when reopening a downloaded CSV and recalculates the totals from the element rows.
+This panel is available for single-model GLB viewers with source element IDs.
+
 Pass `--add` and `--placement` to combine several source models into one offline HTML viewer.
 
 ```sh
