@@ -76,6 +76,7 @@ public static class GlbViewerImporter
 
         var doc = new SceneDocument { Title = documentTitle };
         doc.Models.Add(new SceneModel { Id = 1, Key = modelKey, Name = documentTitle, Path = path, SourceFormat = "glb" });
+        var viewer = new ViewerDocument(doc);
 
         using var jsonDoc = JsonDocument.Parse(jsonText);
         var root = jsonDoc.RootElement;
@@ -94,7 +95,7 @@ public static class GlbViewerImporter
             !root.TryGetProperty("bufferViews", out var bufferViewsEl) ||
             binBuffer is null)
         {
-            return new ViewerDocument(doc);
+            return viewer;
         }
 
         var bufferViews = bufferViewsEl.EnumerateArray().ToArray();
@@ -256,10 +257,16 @@ public static class GlbViewerImporter
 
                     var node = nodes[nodeIndex];
                     var world = ReadNodeTransform(node).Then(parentWorld);
+                    var (sourceId, uniqueId) = ReadIdentity(node);
+                    if (sourceId is int id && uniqueId is not null
+                        && !viewer.GlbUniqueIds.TryAdd(id, uniqueId) && viewer.GlbUniqueIds[id] != uniqueId)
+                    {
+                        viewer.GlbUniqueIds[id] = null;
+                    }
                     if (node.TryGetProperty("mesh", out var meshProp))
                     {
                         Instantiate(meshProp.GetInt32(), world,
-                            node.TryGetProperty("name", out var nodeName) ? nodeName.GetString() : null, ReadElementId(node));
+                            node.TryGetProperty("name", out var nodeName) ? nodeName.GetString() : null, sourceId);
                     }
 
                     if (node.TryGetProperty("children", out var children))
@@ -275,13 +282,19 @@ public static class GlbViewerImporter
             for (int i = 0; i < meshElements.Length; i++) Instantiate(i, Transform3d.Identity, null, null);
         }
 
-        return new ViewerDocument(doc);
+        return viewer;
     }
 
-    private static int? ReadElementId(JsonElement node) =>
-        node.TryGetProperty("extras", out var extras) && extras.ValueKind == JsonValueKind.Object
-        && extras.TryGetProperty("elementId", out var id) && id.ValueKind == JsonValueKind.Number && id.TryGetInt32(out int value)
-            ? value : null;
+    private static (int? ElementId, string? UniqueId) ReadIdentity(JsonElement node)
+    {
+        if (!node.TryGetProperty("extras", out var extras) || extras.ValueKind != JsonValueKind.Object
+            || !extras.TryGetProperty("elementId", out var id) || id.ValueKind != JsonValueKind.Number || !id.TryGetInt32(out int value))
+            return (null, null);
+
+        string? uniqueId = extras.TryGetProperty("uniqueId", out var unique) && unique.ValueKind == JsonValueKind.String
+            ? unique.GetString() : null;
+        return (value, string.IsNullOrWhiteSpace(uniqueId) ? null : uniqueId);
+    }
 
     // The sRGB byte of a linear channel: the standard sRGB transfer function, then the nearest byte.
     private static byte Srgb(double linear)

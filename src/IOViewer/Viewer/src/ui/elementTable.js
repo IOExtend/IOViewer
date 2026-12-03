@@ -1,5 +1,5 @@
 import { formatCount, lang, t } from '../i18n.js';
-import { filterElementRows, formatElementCsv, groupElementRows, parseElementCsv, QUANTITY_COLUMNS, sortElementRows, sumElementQuantities } from '../model/elementCsv.js';
+import { filterElementRows, formatElementCsv, groupElementRows, parseElementCsv, QUANTITY_COLUMNS, reconcileElementRows, sortElementRows, sumElementQuantities } from '../model/elementCsv.js';
 import { el } from './dom.js';
 
 const PAGE_SIZE = 100;
@@ -28,7 +28,7 @@ function createTotals(label) {
   };
 }
 
-export function mountElementTable(body, elements, selection) {
+export function mountElementTable(body, elements, selection, glbUniqueIds) {
   const elementById = new Map();
   elements.forEach((element, index) => {
     if (element.sourceId != null) elementById.set(element.sourceId, index);
@@ -244,7 +244,9 @@ export function mountElementTable(body, elements, selection) {
     try {
       const text = await file.text();
       if (request !== loadRequest) return;
-      csv = parseElementCsv(text);
+      const parsed = parseElementCsv(text);
+      const { csv: compatible, conflicts } = reconcileElementRows(parsed, glbUniqueIds);
+      csv = compatible;
       downloadName = file.name.replace(/\.csv$/i, '') + '-filtered.csv';
       sortColumn = -1;
       ascending = true;
@@ -276,7 +278,8 @@ export function mountElementTable(body, elements, selection) {
       }
       let matched = 0;
       for (const id of elementById.keys()) if (csv.rowById.has(id)) matched++;
-      status.textContent = message(matched ? 'csv.loaded' : 'csv.noMatch', { file: file.name, matched, total: csv.rows.length });
+      status.textContent = message(matched || conflicts ? 'csv.loaded' : 'csv.noMatch', { file: file.name, matched, total: parsed.rows.length });
+      if (conflicts) status.append(' · ', message('csv.conflicts', { count: formatCount(conflicts) }));
       const categoryColumn = csv.columns.indexOf('category');
       category.hidden = categoryColumn < 0;
       groupToggle.hidden = category.hidden;

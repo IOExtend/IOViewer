@@ -115,7 +115,9 @@ ioviewer project.glb -o viewer.html
 ```
 
 Open **Element table** in the viewer and choose `elements.csv`. The viewer reads the file locally and links rows to GLB node
-`extras.elementId` values. Search by any part of the element ID or name and narrow the rows by category. Selecting a row
+`extras.elementId` values. When both files provide a `uniqueId` for that ID, it must match. The viewer warns about
+conflicts and excludes those rows from the table, totals and downloads. Older files without `uniqueId` still match by
+`elementId`. Search by any part of the element ID or name and narrow the rows by category. Selecting a row
 highlights all its 3D placements. Picking in 3D opens the row's page and highlights the row. If the row is outside the
 current results, it appears above them while the search and category stay active. Click a column heading to sort ascending,
 then click again to sort descending. Element, category, and type IDs and the quantity columns are sorted numerically,

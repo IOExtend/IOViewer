@@ -65,6 +65,8 @@ internal sealed class ViewerJsonFile
     public string Kind { get; set; } = FileKind;
     public int Format { get; set; } = CurrentFormat;
     public SceneDocument Scene { get; set; } = new();
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<int, string?>? GlbUniqueIds { get; set; }
     public List<ViewerSectionPlane> SectionPlanes { get; set; } = [];
     public ViewerSectionBox? SectionBox { get; set; }
     public List<string> HiddenModelKeys { get; set; } = [];
@@ -88,6 +90,7 @@ internal sealed class ViewerJsonFile
     public static ViewerJsonFile From(ViewerDocument doc) => new()
     {
         Scene = doc.Scene,
+        GlbUniqueIds = doc.GlbUniqueIds.Count > 0 ? doc.GlbUniqueIds : null,
         SectionPlanes = doc.SectionPlanes,
         SectionBox = doc.SectionBox,
         HiddenModelKeys = doc.HiddenModelKeys,
@@ -104,6 +107,7 @@ internal sealed class ViewerJsonFile
 
     public ViewerDocument ToDocument() => new(Scene)
     {
+        GlbUniqueIds = GlbUniqueIds ?? [],
         SectionPlanes = SectionPlanes,
         SectionBox = SectionBox,
         HiddenModelKeys = HiddenModelKeys,

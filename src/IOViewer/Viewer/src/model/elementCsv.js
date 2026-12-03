@@ -67,6 +67,19 @@ export function parseElementCsv(text) {
   return { columns, rows, idColumn, rowById };
 }
 
+export function reconcileElementRows(csv, glbUniqueIds) {
+  if (!glbUniqueIds) return { csv, conflicts: 0 };
+  const uniqueIdColumn = csv.columns.indexOf('uniqueId');
+  const rows = csv.rows.filter((row) => {
+    const glbId = glbUniqueIds[row[csv.idColumn]];
+    const csvId = row[uniqueIdColumn];
+    // Null marks an elementId assigned to different UniqueIds by nodes in the GLB itself.
+    return glbId !== null && (glbId === undefined || !csvId?.trim() || glbId === csvId);
+  });
+  const conflicts = csv.rows.length - rows.length;
+  return { csv: conflicts ? { ...csv, ...indexRows(csv, rows) } : csv, conflicts };
+}
+
 export function filterElementRows(csv, search, category) {
   const query = search.trim().toLowerCase();
   if (!query && category === null) return csv;

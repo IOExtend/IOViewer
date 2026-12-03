@@ -66,6 +66,7 @@ internal sealed class ViewerPayloadWriter
     private InstanceViews _lineViews;
     private readonly Dictionary<int, byte[]> _pointColors;
     private readonly Dictionary<int, byte[]> _pointIntensities;
+    private readonly Dictionary<int, string?> _glbUniqueIds;
     private readonly List<(int Element, Vector3d Position, double Yaw, BlobView Image, BlobView? Intensity, string? Name)> _panoramas = [];
     private readonly List<PreparedAnnotation> _annotations = [];
     private readonly List<PreparedSheet> _sheets = [];
@@ -79,6 +80,7 @@ internal sealed class ViewerPayloadWriter
         _bcfTopics = doc.BcfTopics;
         _pointColors = doc.PointColors;
         _pointIntensities = doc.PointIntensities;
+        _glbUniqueIds = doc.GlbUniqueIds;
         _initialSheetKey = doc.InitialSheetKey;
         _options = options;
     }
@@ -895,7 +897,19 @@ internal sealed class ViewerPayloadWriter
         w.WriteString("author", host?.Author ?? "IOViewer");
         w.WriteString("createdAt", host?.CreatedAt ?? DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture));
         if (_scene.Models.Count == 1 && host?.SourceFormat == "glb" && _scene.Elements.Any(el => el.SourceId is not null))
+        {
             w.WriteBoolean("elementCsv", true);
+            if (_glbUniqueIds.Count > 0)
+            {
+                w.WriteStartObject("glbUniqueIds");
+                foreach (var (elementId, uniqueId) in _glbUniqueIds)
+                {
+                    w.WriteString(elementId.ToString(CultureInfo.InvariantCulture), uniqueId);
+                    FlushIfLarge(w);
+                }
+                w.WriteEndObject();
+            }
+        }
         WriteVector(w, "rtcOffset", _rtcOffset);
         WriteBox(w, "bbox", _bounds, _rtcOffset);
 
