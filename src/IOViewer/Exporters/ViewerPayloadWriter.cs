@@ -894,6 +894,8 @@ internal sealed class ViewerPayloadWriter
         var host = _scene.Models.Count > 0 ? _scene.Models[0] : null;
         w.WriteString("author", host?.Author ?? "IOViewer");
         w.WriteString("createdAt", host?.CreatedAt ?? DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture));
+        if (_scene.Models.Count == 1 && host?.SourceFormat == "glb" && _scene.Elements.Any(el => el.SourceId is not null))
+            w.WriteBoolean("elementCsv", true);
         WriteVector(w, "rtcOffset", _rtcOffset);
         WriteBox(w, "bbox", _bounds, _rtcOffset);
 

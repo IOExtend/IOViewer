@@ -7,6 +7,7 @@ import { createContextMenu } from './contextMenu.js';
 import { hotkeyAction } from './hotkeys.js';
 import { mountStatusBar, mountTruncationBanner, showToast } from './statusBar.js';
 import { mountProperties } from './properties.js';
+import { mountElementTable } from './elementTable.js';
 
 // Copies text; the async clipboard API is missing or refused on some file:// pages, so it falls back to execCommand.
 async function copyText(text) {
@@ -63,6 +64,13 @@ export function mountUI({ root, data, scene, controls, picker, selection, measur
         zoomToElement: (i) => controls.zoomToBox(scene.elementBox(i)),
       }),
   });
+  if (meta.elementCsv) {
+    shell.registerPanel('elements', {
+      icon: icons.elements,
+      title: t('panel.elements'),
+      render: (body) => mountElementTable(body, meta.elements, selection),
+    });
+  }
   const properties = document.createElement('aside');
   properties.id = 'ioviewer-properties';
   properties.className = 'ioviewer-floating';
