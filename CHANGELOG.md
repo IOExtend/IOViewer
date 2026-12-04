@@ -6,8 +6,42 @@ API between minor releases.
 
 ## [Unreleased]
 
+## [0.4.4] - 2026-12-03
+
+### Fixed
+
+- Standalone HTML follows point indices and keeps each selected point's color and intensity.
+- Unused vertices in indexed points and lines no longer affect framing.
+
+## [0.4.3] - 2026-12-02
+
 ### Added
 
+- Standalone HTML renders native CAD line geometry alongside meshes and points and adds a top-down 2D view.
+- CAD labels support rotation, wrapping and element visibility. Drawings with paper layouts can switch between sheets and model space.
+- Viewer JSON preserves annotations, sheets and the initial sheet selection.
+
+## [0.4.2] - 2026-11-27
+
+### Changed
+
+- The .NET tool downloads about 11 MB on Windows x64, 10 MB on Linux x64 and 13 MB on macOS ARM64.
+  Other supported platforms receive the portable package. Installation requires the .NET 10 SDK or later.
+  The CLI runs on .NET 8 or rolls forward when a newer runtime is available.
+
+## [0.4.1] - 2026-11-26
+
+### Added
+
+- Standalone HTML exports render point clouds alongside triangle meshes, with source RGB and measured intensity
+  when available. The CLI imports point-cloud formats through `PclIO.Scene` 0.1.3, including legacy Leica LGS and LGSx.
+- The CLI exports registered Leica, FARO FLS and E57 panoramas. Legacy Leica JPEG XR panoramas require Windows.
+  View the photos from their scan poses or switch to measured laser intensity when the source provides it.
+- Open scan panoramas from 3D station markers or the minimap, and move directly between stations. The minimap supports
+  zooming, panning and manual or automatic height levels.
+- Select, hide or isolate scans in the viewer. Distance measurement snaps to visible points, and orbit and zoom can
+  anchor on them. Point clouds share the section planes, section box, white mode and opacity controls with meshes.
+- Export clustered mesh sources as `.ivmesh` for a local, streamed viewer of large BIM scenes with shared repeated meshes.
 - Direct `.rvt` imports include building storeys and straight, circular and multi-segment grid axes through `RvtIO.Scene` 0.5.1.
 - `ioviewer` reads Navisworks `.nwc` caches through `NwcIO.Scene` 0.13.0.
 - Standalone HTML opens with the section box or cutting planes saved in `ViewerDocument`.
@@ -26,6 +60,7 @@ API between minor releases.
 
 ### Fixed
 
+- Keep the CLI tool package within the NuGet.org upload limit by excluding SkiaSharp native debug symbols.
 - Preserve all 64 bits of element IDs in HTML properties, Copy Id, clash results and 4D tasks.
 - Report the required byte count and the limit when an HTML export exceeds its binary buffer capacity.
 - Save HTML to a temporary sibling file and replace the destination after a complete write. Report invalid coordinates,

@@ -22,9 +22,9 @@ const selected = (page) => page.evaluate(() => [...window.__ioviewer.selection.v
 const modeItem = (page, mode) => page.locator(`.ioviewer-display-modes [data-mode="${mode}"]`);
 // The middle of the canvas, clear of the panels and the toolbar.
 const VIEW = { x: 340, y: 160, width: 600, height: 420 };
-const shot = async (page) => {
+const shot = async (page, options) => {
   await frame(page);
-  return page.screenshot({ clip: VIEW });
+  return page.screenshot({ clip: VIEW, ...options });
 };
 
 // Client position of a world point (META coordinates are RTC: world minus rtcOffset).
@@ -221,7 +221,9 @@ test('opacity slider 10-100 % changes the picture; the popover closes on Esc and
   const errors = await open(page);
   const column = await indexOf(page, 'Column D2 Level 1');
   await page.evaluate((i) => window.__ioviewer.selection.set([i]), column);
-  const opaque = await shot(page);
+  // Compare the rendered model independently of the popover, focus and tooltips.
+  const modelShot = () => shot(page, { style: '#ioviewer-ui { opacity: 0 !important; }' });
+  const opaque = await modelShot();
   await tool(page, 'opacity').click();
   const slider = page.locator('.ioviewer-opacity-slider');
   await expect(slider).toHaveAttribute('min', '10');
@@ -229,16 +231,17 @@ test('opacity slider 10-100 % changes the picture; the popover closes on Esc and
   await expect(page.locator('.ioviewer-opacity-value')).toHaveText('100 %');
   await slider.fill('40');
   await expect(page.locator('.ioviewer-opacity-value')).toHaveText('40 %');
-  expect((await shot(page)).equals(opaque)).toBe(false);
+  expect((await modelShot()).equals(opaque)).toBe(false);
   await page.keyboard.press('Escape'); // focus is on the slider
   await expect(page.locator('.ioviewer-opacity')).toBeHidden();
   expect(await selected(page)).toEqual([column]);
 
   await tool(page, 'opacity').click();
   await slider.fill('100');
-  expect((await shot(page)).equals(opaque)).toBe(true);
+  await expect(page.locator('.ioviewer-opacity-value')).toHaveText('100 %');
   await page.mouse.click(640, 40); // outside, over empty space: closes, selection kept
   await expect(page.locator('.ioviewer-opacity')).toBeHidden();
+  expect((await modelShot()).equals(opaque)).toBe(true);
   expect(await selected(page)).toEqual([column]);
 
   await tool(page, 'displayMode').click();

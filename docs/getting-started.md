@@ -8,6 +8,9 @@ Install the global CLI tool:
 dotnet tool install --global IOViewer.Cli
 ```
 
+Install platform-specific CLI releases with the .NET 10 SDK or later. The command selects the package for
+your system, with a portable fallback. The CLI runs on .NET 8 or rolls forward to a newer installed runtime.
+
 Add the library to your .NET project:
 
 ```sh
@@ -143,6 +146,31 @@ what breaks the scene contract, such as an instance that names a missing element
 
 The model's up axis is +Z. The interface is in Russian when the browser language is Russian and in English otherwise.
 
+Viewer JSON can store drawing labels in `Annotations` and layouts in `Sheets`. Set `InitialSheetKey` to choose the first layout shown.
+A label can reference an `ElementId` so it follows that element's visibility. Its optional `Width` sets the wrap width in scene metres.
+
+Point clouds have a collapsible minimap showing their XY footprint and the camera heading. Colored point cloud inputs keep their source RGB.
+A viewer snapshot can also contain `PointColors`, a dictionary using scene geometry IDs and base64 RGB triplets in vertex order,
+and `Panoramas`, a list with `ElementId`, XYZ `Position` in scene metres, and a base64 `Jpeg`. Use a 2:1 equirectangular JPEG with its
+centre looking along +X, or set `YawDegrees` to turn the photo about +Z. Select a photo station on the minimap. Drag the image or use the
+arrow keys to look around, and use the wheel to zoom. Arrows inside the photograph move to other scan stations and retain the current
+heading. The minimap remains available while the photo panel is open. The generated HTML embeds the photographs.
+
+Use **Enlarge** to expand a panorama. Pick a minimap size, drag the plan to pan it and use the wheel or the zoom buttons to change its scale.
+Use **Intensity** to view the scan points from the panorama's station, shaded by their measured laser signal.
+Viewer JSON can carry `PointIntensities` as base64 display-intensity bytes keyed by point geometry id, one byte per vertex.
+Zero indicates a missing measurement. A panorama's optional `IntensityJpeg` is used where the measured points are unavailable.
+The blue spheres mark camera positions in the 3D view. Click a sphere to open its panorama. Use **Panorama spheres in 3D**
+on the minimap to hide or show the spheres. The spheres follow the selected height band and the model's visibility.
+The **+** beside the level list starts a level from two clicks in a panorama, lower elevation first. Each elevation comes from the
+sampled scan point at that location. Selecting a level filters the map points and stations to that height range. Clear station groups
+separated vertically by more than 2 m can create levels automatically. Use **All heights** to return to the full plan. Level ranges
+are saved in the browser for that HTML file when local storage is available.
+
+Click a point to select its scan. Orbit and zoom anchor to the point under the cursor. The distance tool snaps to nearby visible
+scan points. The **White** display mode and the opacity slider also apply to clouds. Section planes and both
+section box modes clip points and meshes together. Wireframe and surface textures apply to meshes.
+
 - Left click selects, Ctrl+click adds or removes, a click on empty space clears the selection.
 - Left drag orbits around the point under the cursor; middle or right drag pans; the wheel zooms towards the cursor.
 - Shift+left drag selects with a box: left to right selects objects fully inside, right to left selects objects it touches.
@@ -152,7 +180,7 @@ The model's up axis is +Z. The interface is in Russian when the browser language
   Esc press handles one action.
 
 In the **Sections** panel, enable **Fill cut faces** to fill the cross-sections of consistently wound, closed meshes.
-The fill is visual. Picking and measurement continue to use model triangles. Large models take extra work while
+The fill is visual. Picking and measurement continue to use the source geometry. Large models take extra work while
 fill is enabled.
 
 Turn a section box around Z with the blue ring or the **Rotation around Z** slider. Face handles resize along the

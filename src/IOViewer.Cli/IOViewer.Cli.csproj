@@ -14,16 +14,42 @@
     <WarningsNotAsErrors>NU1901;NU1902;NU1903</WarningsNotAsErrors>
   </PropertyGroup>
 
+  <PropertyGroup Condition="'$(PackCliForPlatforms)' == 'true'">
+    <TargetFrameworks>net8.0</TargetFrameworks>
+    <RollForward>Major</RollForward>
+    <RuntimeIdentifiers>win-x64;linux-x64;osx-arm64;any</RuntimeIdentifiers>
+    <SelfContained>false</SelfContained>
+    <UseAppHost>false</UseAppHost>
+    <!-- The pointer package has no assemblies to put in a symbol package. -->
+    <IncludeSymbols Condition="'$(RuntimeIdentifier)' == ''">false</IncludeSymbols>
+  </PropertyGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\IOViewer\IOViewer.csproj" />
     <PackageReference Include="IOCoord" />
     <PackageReference Include="IfcIO.Scene" />
     <PackageReference Include="NwcIO.Scene" />
+    <PackageReference Include="PclIO.Scene" Condition="'$(PclIOSourceRoot)' == ''" />
+    <ProjectReference Include="$(PclIOSourceRoot)/src/PclIO.Scene/PclIO.Scene.csproj" Condition="'$(PclIOSourceRoot)' != ''" />
+    <PackageReference Include="Microsoft.Data.Sqlite" />
+    <PackageReference Include="SkiaSharp" />
+    <PackageReference Include="SkiaSharp.NativeAssets.Linux.NoDependencies" />
     <PackageReference Include="RvtIO.Scene" />
   </ItemGroup>
 
   <ItemGroup>
     <InternalsVisibleTo Include="IOViewer.Tests" />
+    <!-- Pack collects these files outside the target framework builds. -->
+    <None Include="$(NuGetPackageRoot)/skiasharp.nativeassets.linux.nodependencies/$(SkiaSharpVersion)/THIRD-PARTY-NOTICES.txt"
+          Pack="true" PackagePath="licenses/SkiaSharp-NOTICES.txt" Visible="false" />
   </ItemGroup>
+
+  <!-- The native SkiaSharp PDB is larger than the rest of the Windows tool payload. -->
+  <Target Name="ExcludeSkiaSharpNativeDebugSymbols" AfterTargets="ComputeFilesToPublish">
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)"
+                             Condition="'%(ResolvedFileToPublish.Filename)%(ResolvedFileToPublish.Extension)' == 'libSkiaSharp.pdb'" />
+    </ItemGroup>
+  </Target>
 
 </Project>

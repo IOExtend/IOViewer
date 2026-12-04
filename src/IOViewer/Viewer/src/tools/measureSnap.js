@@ -114,7 +114,19 @@ export class MeasureSnap {
     else {
       const meta = this.data.meta.geometries[index];
       const positions = geometryPositions({ view: this.data.readView }, meta);
-      geometry = { positions, ...featureEdges(positions, this.data.readView(meta.indices)) };
+      const rawIndices = this.data.readView(meta.indices);
+      if (meta.kind === 'lines') {
+        const edges = [];
+        const vertices = new Set();
+        const segLen = rawIndices.length - (rawIndices.length % 2);
+        for (let k = 0; k < segLen; k++) {
+          edges.push(rawIndices[k]);
+          vertices.add(rawIndices[k]);
+        }
+        geometry = { positions, edges, vertices };
+      } else {
+        geometry = { positions, ...featureEdges(positions, rawIndices) };
+      }
     }
     this.cache.set(index, geometry);
     if (this.cache.size > CACHE_SIZE) this.cache.delete(this.cache.keys().next().value);
@@ -124,6 +136,7 @@ export class MeasureSnap {
   target(clientX, clientY) {
     const tile = this.picker.measureTile(clientX, clientY, SNAP_RADIUS + 1);
     if (!tile) return null;
+    if (tile.pointSample) return { kind: 'vertex', point: tile.point.clone() };
     const { rect } = tile;
     const x = clientX - rect.left, y = clientY - rect.top;
     const { camera, scene } = this.picker;
@@ -174,6 +187,55 @@ export class MeasureSnap {
         for (const range of visibleEdgeRanges(a, b, pa, pb, planes, intersection)) {
           const t = edgeParameter(pa, pb, range, rect, x, y);
           if (t !== null) offer('edge', middle.copy(a).lerp(b, t), projected.copy(pa).lerp(pb, t), slot);
+        }
+      }
+    }
+    if (tile.lineInstances?.size && this.data.meta.lines) {
+      const { geometry: lGeo, matrix: lTrans } = this.data.meta.lines;
+      for (const lineIdx of tile.lineInstances) {
+        const [index] = this.data.readView({ t: 'u32', o: lGeo.o + lineIdx * 4, n: 1 });
+        const meta = this.data.meta.geometries[index];
+        const cost = Math.max(meta.indices.n, meta.positions.n / 3);
+        if (cost > budget) continue;
+        budget -= cost;
+        const { positions, vertices, edges } = this._geometry(index);
+        const m = this.data.readView({ t: 'f32', o: lTrans.o + lineIdx * 48, n: 12 });
+        matrix.set(m[0], m[3], m[6], m[9], m[1], m[4], m[7], m[10], m[2], m[5], m[8], m[11], 0, 0, 0, 1);
+        const points = new Map();
+        for (const v of vertices) {
+          const point = new THREE.Vector3().fromArray(positions, v * 3).applyMatrix4(matrix);
+          const p = new THREE.Vector4(point.x, point.y, point.z, 1).applyMatrix4(projection);
+          points.set(v, [point, p]);
+          if (p.w > 0 && p.z >= -p.w && p.z <= p.w) {
+            const [sx, sy] = screen(p, rect);
+            const dist = (sx - x) ** 2 + (sy - y) ** 2;
+            if (dist <= SNAP_RADIUS ** 2 && (!best || best.kind !== 'vertex' || dist < best.distance)) {
+              if (!isClipped(point, planes, intersection)) best = { kind: 'vertex', distance: dist, point: point.clone() };
+            }
+          }
+        }
+        if (best?.kind === 'vertex') continue;
+        for (let k = 0; k < edges.length; k += 2) {
+          const [a, pa] = points.get(edges[k]), [b, pb] = points.get(edges[k + 1]);
+          const mp = middle.copy(a).lerp(b, 0.5), mpp = projected.copy(pa).lerp(pb, 0.5);
+          if (mpp.w > 0 && mpp.z >= -mpp.w && mpp.z <= mpp.w) {
+            const [sx, sy] = screen(mpp, rect);
+            const dist = (sx - x) ** 2 + (sy - y) ** 2;
+            if (dist <= SNAP_RADIUS ** 2 && (!best || best.kind !== 'midpoint' || dist < best.distance)) {
+              if (!isClipped(mp, planes, intersection)) best = { kind: 'midpoint', distance: dist, point: mp.clone() };
+            }
+          }
+          if (best?.kind === 'midpoint') continue;
+          for (const range of visibleEdgeRanges(a, b, pa, pb, planes, intersection)) {
+            const t = edgeParameter(pa, pb, range, rect, x, y);
+            if (t === null) continue;
+            const ep = middle.copy(a).lerp(b, t), epp = projected.copy(pa).lerp(pb, t);
+            const [sx, sy] = screen(epp, rect);
+            const dist = (sx - x) ** 2 + (sy - y) ** 2;
+            if (dist <= SNAP_RADIUS ** 2 && (!best || dist < best.distance)) {
+              best = { kind: 'edge', distance: dist, point: ep.clone() };
+            }
+          }
         }
       }
     }

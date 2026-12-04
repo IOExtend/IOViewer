@@ -1,6 +1,6 @@
 // Reads the data blocks of an exported page (format 2 or 3): META and PROPS as JSON, BIN as one base64 blob.
 
-const VIEW_TYPES = { f32: Float32Array, u16: Uint16Array, i16: Int16Array, u32: Uint32Array, i32: Int32Array };
+const VIEW_TYPES = { f32: Float32Array, u8: Uint8Array, u16: Uint16Array, i16: Int16Array, u32: Uint32Array, i32: Int32Array };
 const CHUNK_CHARS = 4 * 1024 * 1024; // multiple of 4, so every chunk decodes on its own
 
 export function gridPoints(grid) {
@@ -108,9 +108,35 @@ function validateMeta(meta) {
       || g.positions?.t !== (q ? 'u16' : 'f32')
       || (q && (!vector(q.o) || typeof q.s !== 'number'))
       || (g.normals != null && !['f32', 'i16'].includes(g.normals.t))
-      || (g.uvs != null && g.uvs.t !== 'f32')) {
+      || (g.uvs != null && g.uvs.t !== 'f32')
+      || (g.kind != null && g.kind !== 'points' && g.kind !== 'lines')
+      || (g.colors != null && (g.kind !== 'points' || g.colors.t !== 'u8' || g.colors.n !== g.positions.n))
+      || (g.intensities != null && (g.kind !== 'points' || g.intensities.t !== 'u8' || 3 * g.intensities.n !== g.positions.n))) {
       throw new ModelDataError('Invalid META geometry.');
     }
+  }
+  for (const kind of ['points', 'lines']) {
+    if (meta[kind] != null) {
+      const p = meta[kind];
+      if (!object(p) || !Number.isSafeInteger(p.count) || p.count < 0) throw new ModelDataError(`Invalid META ${kind} count.`);
+      for (const [name, type, length] of [
+        ['geometry', 'u32', p.count], ['material', 'u32', p.count],
+        ['element', 'i32', p.count], ['matrix', 'f32', p.count * 12],
+      ]) {
+        if (p[name]?.t !== type || p[name].n !== length) throw new ModelDataError(`Invalid META ${kind} ${name} view.`);
+      }
+    }
+  }
+  if (meta.annotations != null && !records(meta.annotations)) throw new ModelDataError('Invalid META annotations.');
+  if (meta.sheets != null && !records(meta.sheets)) throw new ModelDataError('Invalid META sheets.');
+  if (meta.panoramas != null && (!records(meta.panoramas) || meta.panoramas.some((p) =>
+    !Number.isInteger(p.element) || p.element < 0 || p.element >= meta.elements.length ||
+    (p.name != null && typeof p.name !== 'string') || !vector(p.position) || !p.position.every(Number.isFinite) || !Number.isFinite(p.yaw) ||
+    !panoramaImage(p.image) || (p.intensity != null && !panoramaImage(p.intensity))))) {
+    throw new ModelDataError('Invalid META panorama.');
+  }
+  function panoramaImage(view) {
+    return view?.t === 'u8' && Number.isSafeInteger(view.n) && view.n >= 4 && view.n <= 16 * 1024 * 1024;
   }
   validateReviewMeta(meta);
   for (const material of meta.materials) {
