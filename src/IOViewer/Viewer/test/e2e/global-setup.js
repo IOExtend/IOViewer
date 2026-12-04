@@ -81,6 +81,64 @@ function shearModel() {
   return model;
 }
 
+// Family type lists put into the META of an exported two-box page (instance 0 at x = 0, instance 1 at x = 1): only an
+// .rfa export carries them, so the test pages get them the way the writer would.
+const familyType = (name, parameters, instances, refusal) =>
+  ({ name, parameters, instances, ...(refusal && { refusal: { code: refusal[0], detail: refusal[1] } }) });
+const familyVariants = {
+  family: [
+    familyType('Small', [['Width', '300 mm'], ['Material', null]], [0]),
+    familyType('Wide', [['Width', '1300 mm'], ['Material', 'Steel']], [1]),
+    familyType('Missing', [['Width', '2000 mm']], [], ['unsupported-construct', 'sweep']),
+  ],
+  'family-text': [
+    familyType('', [['Width', '300 mm']], [0]),
+    familyType('<img src=x onerror="window.__injected=1">', [['</script><b>Note</b>', '<b>"quoted"</b>']], [], ['future-code', '<i>why</i>']),
+    familyType('Типоразмер «Ё» "в кавычках"', [['Ширина', '</script>']], [1]),
+  ],
+  'family-one': [familyType('Only', [['Width', '300 mm']], [0, 1])],
+};
+
+// A page with a program of its own for the types other than the saved one, as the writer makes it for an .rfa: the
+// program here makes a box from the corners the data block gives a type, refuses type 2 and fails on type 3.
+const familyProgram = {
+  types: [
+    familyType('Small', [['Width', '300 mm']], [0, 1]),
+    familyType('Wide', [['Width', '2000 mm']], []),
+    familyType('Broken', [], []),
+    familyType('Crash', [], []),
+  ],
+  data: { corners: { 1: [[0, 0, 0], [2, 0.3, 0.3]] } },
+  script: `globalThis.familyTypeProgram = (json) => {
+  const { corners } = JSON.parse(json);
+  const box = (lo, hi) => {
+    const positions = [], normals = [], indices = [];
+    for (let axis = 0; axis < 3; axis++) for (const side of [0, 1]) {
+      const u = (axis + 1) % 3, v = (axis + 2) % 3, first = positions.length / 3;
+      for (const [a, b] of side ? [[0, 0], [1, 0], [1, 1], [0, 1]] : [[0, 0], [0, 1], [1, 1], [1, 0]]) {
+        const p = [0, 0, 0], n = [0, 0, 0];
+        p[axis] = (side ? hi : lo)[axis];
+        p[u] = (a ? hi : lo)[u];
+        p[v] = (b ? hi : lo)[v];
+        n[axis] = side ? 1 : -1;
+        positions.push(...p);
+        normals.push(...n);
+      }
+      indices.push(first, first + 1, first + 2, first, first + 2, first + 3);
+    }
+    return { material: 0, positions: Float64Array.from(positions), normals: Float64Array.from(normals), indices: Uint32Array.from(indices) };
+  };
+  return {
+    count: 4,
+    compute: (index) => {
+      if (index === 2) return { refusal: { code: 'inconsistent', detail: '7' } };
+      if (!corners[index]) throw new Error('no corners');
+      return { elements: [{ id: 900000, meshes: [box(...corners[index])] }, { id: 900001, meshes: [] }] };
+    },
+  };
+};`,
+};
+
 // Exports the committed fixtures and variants for initial display, clipping, large scenes and damaged data.
 export default function globalSetup() {
   for (const file of readdirSync(fixturesDir).filter((f) => f.endsWith('.json'))) {
@@ -173,6 +231,54 @@ export default function globalSetup() {
   writeFileSync(widePath, JSON.stringify(wide));
   exportHtml(widePath, 'wide-ids');
 
+  const boxes = largeModel(2);
+  boxes.Title = 'Family';
+  boxes.Meshes[1].Transform.Translation = { X: 1, Y: 0, Z: 0 };
+  const boxesPath = path.join(results, 'family-boxes.json');
+  writeFileSync(boxesPath, JSON.stringify(boxes));
+  exportHtml(boxesPath, 'family-boxes');
+  const boxesHtml = readFileSync(path.join(results, 'family-boxes.html'), 'utf8');
+  const metaBlock = /(<script id="ioviewer-meta" type="application\/json">)([^<]*)/;
+  const boxesMeta = JSON.parse(boxesHtml.match(metaBlock)[2]);
+  // "<" is escaped as the writer escapes it, so that a name cannot end the META element.
+  const withTypes = (meta, types) => JSON.stringify({ ...meta, familyTypes: { saved: 0, types } }).replaceAll('<', '\\u003c');
+  for (const [name, types] of Object.entries(familyVariants)) {
+    const text = withTypes(boxesMeta, types);
+    writeFileSync(path.join(results, `${name}.html`), boxesHtml.replace(metaBlock, (_, open) => open + text));
+  }
+  const programMeta = JSON.stringify({ ...boxesMeta, familyTypes: { saved: 0, types: familyProgram.types, program: { materials: { 0: 0 } } } });
+  writeFileSync(path.join(results, 'family-program.html'), boxesHtml.replace(metaBlock, (_, open) =>
+    `<script>${familyProgram.script}</script>\n`
+    + `<script id="ioviewer-family-program" type="application/json">${JSON.stringify(familyProgram.data)}</script>\n`
+    + open + programMeta));
+  // The family boxes with a vertex of its own for every triangle corner, so that each face is flat, for the shading checks:
+  // 'flat' as a page of a document that is not a family, 'family-flat' as a family.
+  const flat = structuredClone(boxes);
+  const [{ Vertices, Indices }] = flat.Geometries;
+  flat.Geometries = [{ Id: 1, Vertices: Indices.map((i) => Vertices[i]), Indices: Indices.map((_, i) => i) }];
+  const flatPath = path.join(results, 'flat.json');
+  writeFileSync(flatPath, JSON.stringify(flat));
+  exportHtml(flatPath, 'flat');
+  const flatHtml = readFileSync(path.join(results, 'flat.html'), 'utf8');
+  writeFileSync(path.join(results, 'family-flat.html'),
+    flatHtml.replace(metaBlock, (_, open, meta) => open + withTypes(JSON.parse(meta), familyVariants.family)));
+  // Five parts of a family: a square facing -Y, three narrow ones of their own colours beside it, and a red strip that starts
+  // 0.5 mm behind the first square and recedes four times faster than it runs along x, so that -Y sees it at a grazing angle.
+  const hidden = largeModel(5);
+  const upright = (x0, x1, y0, y1) => [v(x0, y0, 0), v(x1, y1, 0), v(x1, y1, 0.3), v(x0, y0, 0.3)];
+  hidden.Geometries = [upright(0, 0.3, 0, 0), upright(0.35, 0.36, 0, 0), upright(0.37, 0.38, 0, 0), upright(0.39, 0.4, 0, 0),
+    upright(0.1, 0.2, 0.0005, 0.4005)].map((Vertices, i) => ({ Id: i + 1, Vertices, Indices: [0, 1, 2, 0, 2, 3] }));
+  hidden.Meshes.forEach((mesh, i) => {
+    mesh.GeometryId = i + 1;
+    mesh.Transform.Translation = v(0, 0, 0);
+    mesh.Color = i === 4 ? { R: 200, G: 40, B: 40, A: 255 } : { R: 120, G: 140 + i, B: 160, A: 255 };
+  });
+  const hiddenPath = path.join(results, 'hidden.json');
+  writeFileSync(hiddenPath, JSON.stringify(hidden));
+  exportHtml(hiddenPath, 'hidden');
+  writeFileSync(path.join(results, 'family-hidden.html'), readFileSync(path.join(results, 'hidden.html'), 'utf8')
+    .replace(metaBlock, (_, open, meta) => open + withTypes(JSON.parse(meta), [familyType('Only', [], [0, 1, 2, 3, 4])])));
+
   const building = JSON.parse(readFileSync(path.join(fixturesDir, 'building.json'), 'utf8'));
   const bcfModel = structuredClone(building);
   const bcfElement = (name) => bcfModel.Scene.Elements.find((element) => element.Name === name);
@@ -236,7 +342,6 @@ export default function globalSetup() {
   if (!bin.test(html)) throw new Error('building.html has no BIN block.');
   writeFileSync(path.join(results, 'damaged.html'), html.replace(bin, (_, open, data) => open + data.slice(0, (data.length >> 1) & ~3)));
 
-  const metaBlock = /(<script id="ioviewer-meta" type="application\/json">)([^<]*)/;
   const meta = JSON.parse(html.match(metaBlock)[2]);
   const withMeta = (changes) => html.replace(metaBlock, (_, open) => open + JSON.stringify({ ...meta, ...changes }));
   writeFileSync(path.join(results, 'tree-filters-legacy.html'), withMeta({

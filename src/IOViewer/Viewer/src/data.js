@@ -87,11 +87,36 @@ const sectionState = (state) => state == null || (object(state) && records(state
   && (state.box == null || (box(state.box) && state.box.max.every(Number.isFinite)
     && state.box.min.every((value, i) => Number.isFinite(value) && value <= state.box.max[i]))));
 
+// The types of a family: the saved one has no refusal, a refused one places nothing, and every number is a mesh instance.
+function familyTypes(value, count) {
+  const text = (entry) => typeof entry === 'string';
+  const instance = (i) => Number.isInteger(i) && i >= 0 && i < count;
+  const parameter = (pair) => Array.isArray(pair) && pair.length === 2 && text(pair[0]) && (pair[1] === null || text(pair[1]));
+  return object(value) && records(value.types) && Number.isInteger(value.saved) && value.types[value.saved] !== undefined
+    && value.types[value.saved].refusal == null
+    && value.types.every(({ name, parameters, instances, refusal }) => text(name)
+      && Array.isArray(parameters) && parameters.every(parameter)
+      && Array.isArray(instances) && instances.every(instance)
+      && (refusal == null || (object(refusal) && text(refusal.code) && text(refusal.detail) && instances.length === 0)));
+}
+
+// A family with a program computes every type but the saved one in the page (see engine/familyProgram.js): the others
+// have no instances, and `materials` gives for each material id the program names (0 = none) its number in META.
+function familyProgram(meta) {
+  const { saved, types, program } = meta.familyTypes;
+  return program == null || (object(program) && object(program.materials) && program.materials[0] !== undefined
+    && (program.maxVertices === undefined || (Number.isSafeInteger(program.maxVertices) && program.maxVertices >= 0))
+    && Object.values(program.materials).every((i) => Number.isInteger(i) && i >= 0 && i < meta.materials.length)
+    && vector(meta.rtcOffset) && meta.points == null && meta.lines == null // a computed type replaces the geometries
+    && types.every((type, k) => k === saved || type.instances.length === 0));
+}
+
 function validateMeta(meta) {
   if (!object(meta) || !records(meta.elements) || !records(meta.geometries) || !records(meta.materials) || !object(meta.instances)) {
     throw new ModelDataError('META must describe elements, geometries, materials and instances.');
   }
   if (meta.title != null && typeof meta.title !== 'string') throw new ModelDataError('Invalid META title.');
+  if (meta.incomplete != null && typeof meta.incomplete !== 'boolean') throw new ModelDataError('Invalid META incomplete flag.');
   const { instances } = meta;
   if (!Number.isSafeInteger(instances.count) || instances.count < 0) throw new ModelDataError('Invalid META instance count.');
   for (const [name, type, length] of [
@@ -101,6 +126,9 @@ function validateMeta(meta) {
     if (instances[name]?.t !== type || instances[name].n !== length) {
       throw new ModelDataError(`Invalid META instance ${name} view.`);
     }
+  }
+  if (meta.familyTypes != null && !(familyTypes(meta.familyTypes, instances.count) && familyProgram(meta))) {
+    throw new ModelDataError('Invalid META family types.');
   }
   for (const g of meta.geometries) {
     const q = g.q;

@@ -11,12 +11,16 @@ export function mountStatusBar(status, selection, elementCount) {
   update();
 }
 
-// Dismissible banner for meta.truncated = { meshes, totalMeshes }; nothing when the model is complete.
-export function mountTruncationBanner(root, truncated) {
-  if (!truncated) return;
+// One dismissible banner for meta.incomplete = true and meta.truncated = { meshes, totalMeshes }; nothing when the
+// model is complete. The layout makes room for one banner, so both texts share it.
+export function mountModelBanner(root, { incomplete, truncated }) {
+  const notes = [];
+  if (incomplete) notes.push(t('familyIncomplete'));
+  if (truncated) notes.push(t('truncated').replace('{meshes}', truncated.meshes).replace('{total}', truncated.totalMeshes));
+  if (!notes.length) return;
   const banner = el('div', 'ioviewer-banner ioviewer-floating');
   banner.setAttribute('role', 'status');
-  const text = t('truncated').replace('{meshes}', truncated.meshes).replace('{total}', truncated.totalMeshes);
+  const text = notes.join(' · ');
   const close = iconButton('ioviewer-panel-close', icons.close, t('close'));
   const resize = new ResizeObserver(() => root.style.setProperty('--banner-height', `${banner.offsetHeight}px`));
   close.addEventListener('click', () => {

@@ -27,10 +27,17 @@ internal sealed class ViewerPayloadWriter
     private const int MaxSectionPlanes = 6; // Matches the viewer's MAX_PLANES.
     private const long MaxSafeElementId = (1L << 53) - 1;
     private static readonly RgbaColor DefaultColor = new(200, 200, 200);
+    // Revit shades a part of a family with no material grey 127, and the viewer shades a family page as Revit does.
+    private static readonly RgbaColor FamilyDefaultColor = new(127, 127, 127);
 
     private readonly SceneDocument _scene;
     private readonly HashSet<string> _hiddenModels;
     private readonly int _firstListedModel;
+    private readonly bool _geometryIncomplete;
+    private readonly ViewerFamilyTypes? _familyTypes;
+    private readonly bool _quantize;
+    private readonly List<(int[] Instances, string? Code, string Detail)> _types = [];
+    private readonly List<(int Id, int Index)> _programMaterials = []; // viewer materials of the meshes a page computes
     private readonly HtmlViewerOptions _options;
     private readonly BinaryBlobBuilder _blob = new();
     private readonly List<GeometryEntry> _geometries = [];
@@ -77,6 +84,11 @@ internal sealed class ViewerPayloadWriter
         _scene = doc.Scene;
         _hiddenModels = [.. doc.HiddenModelKeys];
         _firstListedModel = doc.ShowHostInModelList ? 0 : 1;
+        _geometryIncomplete = doc.GeometryIncomplete;
+        _familyTypes = doc.FamilyTypes;
+        // The grid moves a vertex by up to half a millimetre. Parts of a family meet within a fraction of that (a flange
+        // bore against the ring it sits on), and the grid jitters them into stripes, so a family keeps its positions.
+        _quantize = doc.FamilyTypes is null;
         _bcfTopics = doc.BcfTopics;
         _pointColors = doc.PointColors;
         _pointIntensities = doc.PointIntensities;
@@ -284,9 +296,10 @@ internal sealed class ViewerPayloadWriter
 
     private Dictionary<long, int> Build()
     {
+        if (_familyTypes is not null) CheckFamilyTypes(_familyTypes);
         var geometries = new Dictionary<int, SceneGeometry>();
         bool hasVertexSelection = false;
-        foreach (var geometry in _scene.Geometries)
+        foreach (var geometry in _scene.Geometries.Concat(_familyTypes?.Geometries ?? []))
         {
             if (!geometries.TryAdd(geometry.Id, geometry))
             {
@@ -331,7 +344,14 @@ internal sealed class ViewerPayloadWriter
         // Instances per geometry, and the largest axis length of any of them: grid steps in local units grow by it.
         var uses = new Dictionary<int, int>();
         var maxScale = new Dictionary<int, double>();
-        foreach (var instance in _scene.Instances)
+        // A type places each mesh it shares with the scene or with an earlier type through the same written instance.
+        var typeOnly = Enumerable.Empty<SceneInstance>();
+        if (_familyTypes is not null)
+        {
+            var inScene = _scene.Instances.Select(Key).ToHashSet();
+            typeOnly = _familyTypes.Types.SelectMany(type => type.Instances ?? []).DistinctBy(Key).Where(i => !inScene.Contains(Key(i)));
+        }
+        foreach (var instance in _scene.Instances.Concat(typeOnly))
         {
             if (!geometries.ContainsKey(instance.GeometryId))
             {
@@ -353,7 +373,7 @@ internal sealed class ViewerPayloadWriter
                 throw new InvalidDataException($"Texture {texture.Id} has a non-finite scale.");
             _textureIndex.TryAdd(texture.Id, i);
         }
-        foreach (var material in _scene.Materials)
+        foreach (var material in _scene.Materials.Concat(_familyTypes?.Materials ?? []))
         {
             if (material.TextureId is int textureId && !_textureIndex.ContainsKey(textureId))
                 throw new InvalidDataException($"Material {material.Id} references missing texture {textureId}.");
@@ -372,8 +392,36 @@ internal sealed class ViewerPayloadWriter
             throw new InvalidDataException("The scene bounds are not finite in viewer coordinates.");
 
         var sharedOutput = new Dictionary<int, (int Index, Vector3d Origin)>();
+        var placed = new Dictionary<InstanceKey, int>(); // written mesh instances by what they draw, for the family types
         long totalVertices = 0;
         bool full = false;
+        void Write(SceneGeometry geometry, SceneInstance instance)
+        {
+            var transform = instance.Transform ?? Transform3d.Identity;
+            int geometryIndex;
+            Vector3d translation; // in RTC
+            if (uses[geometry.Id] > 1)
+            {
+                if (!sharedOutput.TryGetValue(geometry.Id, out var written))
+                {
+                    written = AddSharedGeometry(geometry, maxScale.GetValueOrDefault(geometry.Id) <= 1 + 1e-6);
+                    sharedOutput.Add(geometry.Id, written);
+                }
+                geometryIndex = written.Index;
+                translation = transform.Apply(written.Origin) - _rtcOffset; // the written geometry starts at Origin
+            }
+            else
+            {
+                (geometryIndex, translation) = AddOwnGeometry(geometry, instance.Transform);
+                transform = Transform3d.Identity;
+            }
+
+            if (_familyTypes is not null) placed.TryAdd(Key(instance), _instanceGeometry.Count);
+            _instanceGeometry.Add((uint)geometryIndex);
+            _instanceMaterial.Add((uint)MaterialIndex(instance));
+            _instanceElement.Add(elementIndex.TryGetValue(instance.ElementId, out int index) ? index : -1);
+            AddMatrix(transform, translation, _instanceMatrix);
+        }
         foreach (var instance in _scene.Instances)
         {
             var geometry = geometries[instance.GeometryId];
@@ -400,31 +448,51 @@ internal sealed class ViewerPayloadWriter
                 continue;
             }
             totalVertices += geometry.Vertices.Count;
-
-            var transform = instance.Transform ?? Transform3d.Identity;
-            int geometryIndex;
-            Vector3d translation; // in RTC
-            if (uses[geometry.Id] > 1)
-            {
-                if (!sharedOutput.TryGetValue(geometry.Id, out var written))
-                {
-                    written = AddSharedGeometry(geometry, maxScale.GetValueOrDefault(geometry.Id) <= 1 + 1e-6);
-                    sharedOutput.Add(geometry.Id, written);
-                }
-                geometryIndex = written.Index;
-                translation = transform.Apply(written.Origin) - _rtcOffset; // the written geometry starts at Origin
-            }
-            else
-            {
-                (geometryIndex, translation) = AddOwnGeometry(geometry, instance.Transform);
-                transform = Transform3d.Identity;
-            }
-
-            _instanceGeometry.Add((uint)geometryIndex);
-            _instanceMaterial.Add((uint)MaterialIndex(instance));
-            _instanceElement.Add(elementIndex.TryGetValue(instance.ElementId, out int index) ? index : -1);
-            AddMatrix(transform, translation, _instanceMatrix);
+            Write(geometry, instance);
             _writtenMeshes++;
+        }
+
+        // The saved type is the scene. Every other type is written whole or not at all: its new meshes have to fit, and a
+        // mesh the scene lost to the limit counts as new.
+        for (int i = 0; i < _familyTypes?.Types.Count; i++)
+        {
+            var type = _familyTypes.Types[i];
+            if (i == _familyTypes.SavedIndex)
+            {
+                _types.Add(([.. Enumerable.Range(0, _writtenMeshes)], null, ""));
+                continue;
+            }
+            if (type.Instances is null)
+            {
+                _types.Add(([], type.RefusalCode, type.RefusalDetail));
+                continue;
+            }
+            if (type.Instances.FirstOrDefault(instance => !elementIndex.ContainsKey(instance.ElementId)) is { } unknown)
+                throw new InvalidDataException($"Family type '{type.Name}' places element {unknown.ElementId}, which is not in the document.");
+            var meshes = type.Instances.Where(instance => geometries[instance.GeometryId].Topology == SceneTopology.Triangles).ToArray();
+            var added = meshes.DistinctBy(Key).Where(instance => !placed.ContainsKey(Key(instance))).ToArray();
+            long needed = added.Sum(instance => (long)geometries[instance.GeometryId].Vertices.Count);
+            if (added.Length > 0 && (full || totalVertices + needed > _options.MaxMeshVertices))
+            {
+                _types.Add(([], "too-large", ""));
+                continue;
+            }
+            totalVertices += needed;
+            foreach (var instance in added) Write(geometries[instance.GeometryId], instance);
+            _types.Add(([.. meshes.Select(instance => placed[Key(instance)]).Distinct()], null, ""));
+        }
+
+        if (_familyTypes?.Program is { } program)
+        {
+            if (_pointGeometry.Count > 0 || _lineGeometry.Count > 0)
+                throw new InvalidDataException("A page that computes the types of a family cannot hold points or lines.");
+            // 0 stands for a mesh without a material.
+            foreach (int id in program.Materials.Prepend(0).Distinct())
+            {
+                if (id != 0 && !_materialsById.ContainsKey(id))
+                    throw new InvalidDataException($"The family program names material {id}, which is not in the document.");
+                _programMaterials.Add((id, MaterialIndex(new SceneInstance { MaterialId = id == 0 ? null : id })));
+            }
         }
 
         _instances = new InstanceViews(
@@ -444,6 +512,39 @@ internal sealed class ViewerPayloadWriter
             _blob.Add(CollectionsMarshal.AsSpan(_lineMatrix)));
         return elementIndex;
     }
+
+    // The saved type is the scene itself. Every other type has either meshes or a reason to have none; with a program, it
+    // has no meshes: the page computes it unless it has a reason.
+    private static void CheckFamilyTypes(ViewerFamilyTypes family)
+    {
+        var program = family.Program;
+        if (family.Types is null || family.Geometries?.Contains(null!) != false || family.Materials?.Contains(null!) != false
+            || family.Types.Any(type => type?.Name is null || type.Parameters?.Any(p => p?.Name is null) != false
+                || type.Instances?.Contains(null!) == true)
+            || program is not null && (program.Script is null || program.Data is null || program.Materials is null)
+            || (uint)family.SavedIndex >= (uint)family.Types.Count)
+            throw new InvalidDataException("The family types have a missing value or the saved type is out of range.");
+        for (int i = 0; i < family.Types.Count; i++)
+        {
+            bool meshes = family.Types[i].Instances is not null, refused = family.Types[i].RefusalCode is not null;
+            if (i == family.SavedIndex ? meshes || refused : program is null ? meshes == refused : meshes)
+                throw new InvalidDataException(
+                    $"Family type '{family.Types[i].Name}' has to be the saved type alone, or have either instances or a refusal; "
+                    + "a type of a family with a program has no instances.");
+        }
+        if (program is null) return;
+        try
+        {
+            using var data = JsonDocument.Parse(program.Data);
+        }
+        catch (JsonException error)
+        {
+            throw new InvalidDataException("The data of the family program is not JSON.", error);
+        }
+    }
+
+    private static InstanceKey Key(SceneInstance instance) =>
+        new(instance.ElementId, instance.GeometryId, instance.MaterialId, instance.Color, instance.Transform ?? Transform3d.Identity);
 
     private BoundingBox3d ComputeSelectedBounds(Dictionary<int, SceneGeometry> geometries)
     {
@@ -623,7 +724,7 @@ internal sealed class ViewerPayloadWriter
         var bounds = BoundingBox3d.Empty;
         foreach (var v in vertices) bounds = bounds.Encapsulate(v);
         BoundingBox3d Local(Vector3d origin) => bounds.IsEmpty ? bounds : new BoundingBox3d(bounds.Min - origin, bounds.Max - origin);
-        if (quantize && GeometryQuantizer.TryQuantize(vertices, out var origin, out var q))
+        if (quantize && _quantize && GeometryQuantizer.TryQuantize(vertices, out var origin, out var q))
         {
             return (AddGeometry(q, null, Vector3d.Zero, indices, normals, uvs, Local(origin)), origin);
         }
@@ -670,7 +771,7 @@ internal sealed class ViewerPayloadWriter
         int geometry;
         Vector3d translation;
         var box = shape.Box;
-        if (GeometryQuantizer.TryQuantize(shape.Rtc, out var origin, out var q))
+        if (_quantize && GeometryQuantizer.TryQuantize(shape.Rtc, out var origin, out var q))
         {
             var local = box.IsEmpty ? box : new BoundingBox3d(box.Min - origin, box.Max - origin);
             (geometry, translation) = (AddGeometry(q, null, Vector3d.Zero, shape.Indices, shape.Normals, shape.Uvs, local), origin);
@@ -843,7 +944,7 @@ internal sealed class ViewerPayloadWriter
     private int MaterialIndex(SceneInstance instance)
     {
         var material = instance.MaterialId is int id ? _materialsById.GetValueOrDefault(id) : null;
-        var c = instance.Color ?? material?.Color ?? DefaultColor;
+        var c = instance.Color ?? material?.Color ?? (_familyTypes is null ? DefaultColor : FamilyDefaultColor);
         int? texture = material?.TextureId is int t && _textureIndex.TryGetValue(t, out int i) ? i : null;
         var key = new MaterialKey(c.R, c.G, c.B, c.Af, texture);
 
@@ -927,6 +1028,8 @@ internal sealed class ViewerPayloadWriter
             w.WriteNull("truncated");
         }
 
+        if (_geometryIncomplete) w.WriteBoolean("incomplete", true);
+
         if (_skipped > 0)
         {
             w.WriteStartObject("skipped");
@@ -980,7 +1083,7 @@ internal sealed class ViewerPayloadWriter
         w.WriteEndArray();
 
         w.WriteStartObject("instances");
-        w.WriteNumber("count", _writtenMeshes);
+        w.WriteNumber("count", _instanceGeometry.Count);
         w.WritePropertyName("geometry");
         _instances.Geometry.WriteTo(w);
         w.WritePropertyName("material");
@@ -1083,8 +1186,64 @@ internal sealed class ViewerPayloadWriter
             }
             w.WriteEndArray();
         }
+        WriteFamilyTypes(w);
         WriteReview(w);
         w.WriteEndObject();
+    }
+
+    private void WriteFamilyTypes(Utf8JsonWriter w)
+    {
+        if (_familyTypes is null) return;
+        w.WriteStartObject("familyTypes");
+        w.WriteNumber("saved", _familyTypes.SavedIndex);
+        w.WriteStartArray("types");
+        for (int i = 0; i < _types.Count; i++)
+        {
+            var (instances, code, detail) = _types[i];
+            w.WriteStartObject();
+            w.WriteString("name", _familyTypes.Types[i].Name);
+            w.WriteStartArray("parameters");
+            foreach (var parameter in _familyTypes.Types[i].Parameters)
+            {
+                w.WriteStartArray();
+                w.WriteStringValue(parameter.Name);
+                w.WriteStringValue(parameter.Text);
+                w.WriteEndArray();
+            }
+            w.WriteEndArray();
+            WriteIndices(w, "instances", instances);
+            if (code is not null)
+            {
+                w.WriteStartObject("refusal");
+                w.WriteString("code", code);
+                w.WriteString("detail", detail);
+                w.WriteEndObject();
+            }
+            w.WriteEndObject();
+            FlushIfLarge(w);
+        }
+        w.WriteEndArray();
+        if (_familyTypes.Program is not null)
+        {
+            w.WriteStartObject("program");
+            if (_options.MaxMeshVertices != int.MaxValue)
+                w.WriteNumber("maxVertices", Math.Max(0, _options.MaxMeshVertices));
+            w.WriteStartObject("materials");
+            foreach (var (id, index) in _programMaterials) w.WriteNumber(id.ToString(CultureInfo.InvariantCulture), index);
+            w.WriteEndObject();
+            w.WriteEndObject();
+        }
+        w.WriteEndObject();
+    }
+
+    /// <summary>Writes the script of the family program and the data block it reads, when the family has one.</summary>
+    public void WriteProgram(Stream output)
+    {
+        if (_familyTypes?.Program is not { } program) return;
+        // JSON holds "<" only inside strings, where the escape is the same character.
+        output.Write(Encoding.UTF8.GetBytes(
+            $"<script>{HtmlViewerExporter.EscapeEndTag(program.Script, "script")}</script>\n"
+            + $"<script id=\"ioviewer-family-program\" type=\"application/json\">{program.Data.Replace("<", "\\u003c")}</script>"));
     }
 
     private void WriteOptions(Utf8JsonWriter w)
@@ -1471,6 +1630,8 @@ internal sealed class ViewerPayloadWriter
         int[]? SelectedElements, string[]? HiddenModels);
 
     private readonly record struct MaterialKey(byte R, byte G, byte B, double Opacity, int? Texture);
+
+    private readonly record struct InstanceKey(long Element, int Geometry, int? Material, RgbaColor? Color, Transform3d Transform);
 
     private void BuildAnnotations(List<ViewerAnnotation> annotations, Dictionary<long, int> elementIndex)
     {

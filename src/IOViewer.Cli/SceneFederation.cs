@@ -190,6 +190,8 @@ internal static class SceneFederation
             .Where(key => (source.ShowHostInModelList || key != sourceHost) && modelKeys.ContainsKey(key))
             .Select(key => modelKeys[key]));
         target.ShowHostInModelList = true;
+        target.GeometryIncomplete |= source.GeometryIncomplete;
+        target.FamilyTypes = null; // a merged scene has no single family whose types it could switch
         to.Models.AddRange(from.Models);
         to.Levels.AddRange(from.Levels);
         to.Geometries.AddRange(from.Geometries);

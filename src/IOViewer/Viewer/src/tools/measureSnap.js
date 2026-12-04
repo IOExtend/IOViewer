@@ -108,6 +108,12 @@ export class MeasureSnap {
     this.cache.clear();
   }
 
+  // The geometry drawn was replaced by that of `data`.
+  use(data) {
+    this.data = data;
+    this.cache.clear();
+  }
+
   _geometry(index) {
     let geometry = this.cache.get(index);
     if (geometry) this.cache.delete(index);

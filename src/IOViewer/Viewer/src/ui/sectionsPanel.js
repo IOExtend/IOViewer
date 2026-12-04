@@ -68,7 +68,7 @@ function planeRow(sections, i) {
  * The «Сечения» panel and the section tools: toolbar `plane` / `box` / `resetSections`, context menu
  * «Бокс сечения по объекту» / «Сбросить сечения». Tools and panel stay off for a model with no geometry.
  */
-export function mountSections({ root, shell, toolbar, contextMenu, sections, selection, canFill, hasMeshes = true }) {
+export function mountSections({ root, shell, toolbar, contextMenu, sections, selection, canFill, hasMeshes = () => true }) {
   let axis = 'z'; // axis for new planes, chosen in the panel
   const addPlane = () => {
     if (sections.addPlane(axis) !== null) return;
@@ -108,7 +108,6 @@ export function mountSections({ root, shell, toolbar, contextMenu, sections, sel
   boxBlock.append(boxMode.element, yaw, fit);
   const gizmo = checkbox(t('sections.showGizmo'), (on) => sections.setGizmoVisible(on));
   const fill = checkbox(t('sections.fill'), (on) => sections.setFill(on));
-  if (!canFill) fill.element.title = t(hasMeshes ? 'sections.fillUnavailable' : 'sections.fillNeedsMeshes');
 
   let rows = [];
   const update = () => {
@@ -129,24 +128,24 @@ export function mountSections({ root, shell, toolbar, contextMenu, sections, sel
     gizmo.input.checked = sections.gizmoVisible;
     fill.input.checked = sections.fill;
     const cuts = sections.mode === 'box' || (sections.mode === 'planes' && sections.planes.some((plane) => plane.enabled));
-    fill.input.disabled = !canFill || !cuts;
+    const meshes = hasMeshes();
+    fill.input.disabled = !canFill || !meshes || !cuts;
+    fill.element.title = !meshes ? t('sections.fillNeedsMeshes') : canFill ? '' : t('sections.fillUnavailable');
+    const hasGeometry = !sections.modelBox.isEmpty();
+    setPanelVisible(hasGeometry);
+    for (const tool of ['plane', 'box', 'resetSections']) toolbar.setEnabled(tool, hasGeometry);
+    for (const item of ['sectionBox', 'resetSections']) contextMenu.setItem(item, { enabled: hasGeometry });
     toolbar.setActive('plane', sections.mode === 'planes');
     toolbar.setActive('box', sections.mode === 'box');
   };
   const updateFit = () => (fit.disabled = selection.size === 0);
 
-  shell.registerPanel('sections', {
+  const setPanelVisible = shell.registerPanel('sections', {
     icon: icons.sections,
     title: t('panel.sections'),
     visible: !sections.modelBox.isEmpty(),
     render: (body) => body.append(mode.element, planesBlock, boxBlock, fill.element, gizmo.element),
   });
-  sections.addEventListener('change', update);
-  selection.addEventListener('change', updateFit);
-  update();
-  updateFit();
-
-  if (sections.modelBox.isEmpty()) return;
   const open = () => shell.openPanel('sections');
   toolbar.setHandler('plane', () => {
     addPlane();
@@ -163,4 +162,8 @@ export function mountSections({ root, shell, toolbar, contextMenu, sections, sel
     },
   });
   contextMenu.setItem('resetSections', { handler: () => sections.reset() });
+  sections.addEventListener('change', update);
+  selection.addEventListener('change', updateFit);
+  update();
+  updateFit();
 }

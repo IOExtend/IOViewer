@@ -41,7 +41,9 @@ function quantizedCube() {
 }
 
 // ModelScene over `items` = [{ x, scale = 1, element = index, geometry = 0, material = 0 }] placed along X.
-function model(items, { geometries = [quantizedCube()], materials = [{ color: [0.2, 0.4, 0.6], opacity: 1, texture: null }], options = {} } = {}) {
+const model = (items, params = {}) => new ModelScene(modelData(items, params), params.options ?? {});
+
+function modelData(items, { geometries = [quantizedCube()], materials = [{ color: [0.2, 0.4, 0.6], opacity: 1, texture: null }], extraMeta = {} } = {}) {
   const matrix = new Float32Array(items.length * 12);
   items.forEach(({ x, scale = 1, m }, i) => matrix.set(m ?? [scale, 0, 0, 0, scale, 0, 0, 0, scale, x, 0, 0], i * 12));
   const elements = Math.max(0, ...items.map((it, i) => (it.element ?? i) + 1));
@@ -56,8 +58,9 @@ function model(items, { geometries = [quantizedCube()], materials = [{ color: [0
       matrix: view(matrix),
     },
     elements: Array.from({ length: elements }, (_, i) => ({ id: i + 1, name: `E${i}` })),
+    ...extraMeta,
   };
-  return new ModelScene({ meta, view: (v) => v.array }, options);
+  return { meta, view: (v) => v.array };
 }
 
 test('instance bounds match the eight transformed corners under shear, scale and reflection', () => {
@@ -526,4 +529,195 @@ test('a unit the detail cut leaves empty is hidden for that frame, counted in vi
   // Without a fresh detailThreshold (a still frame) nothing is hidden.
   scene.setDetail(threshold, 800);
   assert.equal(small.visible, true);
+});
+
+const twoElements = () => model([{ x: 0, element: 0 }, { x: 10, element: 0 }, { x: 20, element: 1 }]);
+
+test('instances of other family types stay hidden whatever the visibility layers do', () => {
+  const scene = twoElements();
+  const kinds = [];
+  scene.root.addEventListener('change', (e) => kinds.push(e.detail.kind));
+  scene.setFamilyInstances([0, 1], [0]);
+  assert.deepEqual(kinds, ['visibility']);
+  assert.deepEqual([...scene.visibilityState()], [1, 0, 1]);
+  for (const change of [
+    () => scene.showAll(),
+    () => scene.isolate([0, 1]),
+    () => scene.setHiddenElements([]),
+    () => scene.setVisible([0], true),
+    () => { scene.setLayerHidden('links', [0], true); scene.clearLayer('links'); },
+  ]) {
+    change();
+    assert.deepEqual([scene.isInstanceVisible(0), scene.isInstanceVisible(1)], [true, false]);
+  }
+  scene.setFamilyInstances([0, 1], [1]);
+  assert.deepEqual([scene.isInstanceVisible(0), scene.isInstanceVisible(1)], [false, true]);
+});
+
+test('element and visible boxes follow the active family type', () => {
+  const scene = twoElements();
+  scene.setHiddenElements([1]);
+  scene.setFamilyInstances([0, 1], [1]);
+  assert.equal(scene.elementBox(0).min.x, 9.5);
+  assert.equal(scene.visibleBox().min.x, 9.5);
+});
+
+test('an element without an active instance has an empty box and is not visible', () => {
+  const scene = twoElements();
+  scene.setFamilyInstances([0, 1, 2], [0, 1]);
+  assert.ok(scene.elementBox(1).isEmpty());
+  assert.deepEqual([scene.isVisible(0), scene.isVisible(1)], [true, false]);
+});
+
+test('drawn instances leave out the ones of other family types', () => {
+  const scene = twoElements();
+  scene.setFamilyInstances([0, 1, 2], [0, 2]);
+  const c = new THREE.OrthographicCamera(-30, 30, 30, -30, 0.1, 100);
+  c.position.set(10, -20, 0);
+  c.up.set(0, 0, 1);
+  c.lookAt(10, 0, 0);
+  assert.deepEqual(scene.drawnInstances(c), [0, 2]);
+});
+
+// Parts of a family overlap with faces that coincide (a flange bore on the ring it sits on). Two materials alternate pixel by
+// pixel over such a face unless one of them is drawn nearer, so on a family page each material is pushed nearer than the
+// one before it, by units of the depth buffer only; other pages keep the depth the geometry has.
+test('the materials of a family page are pushed nearer one after another, those of other pages not', () => {
+  const materials = [0, 1, 2].map(() => ({ color: [0.2, 0.4, 0.6], opacity: 1, texture: null }));
+  const items = [{ x: 0, material: 0 }, { x: 2, material: 1 }, { x: 4, material: 2 }];
+
+  const family = model(items, { materials, extraMeta: { familyTypes: { saved: 0, types: [] } } });
+  const plain = model(items, { materials });
+
+  const units = family._buckets.map((bucket) => bucket.material.polygonOffsetUnits);
+  const slopes = family._buckets.map((bucket) => bucket.material.polygonOffsetFactor);
+  assert.ok(family._buckets.every((bucket) => bucket.material.polygonOffset));
+  assert.ok(units[0] > units[1] && units[1] > units[2], `${units}`);
+  assert.ok(units[0] - units[1] >= 64 && units[1] - units[2] >= 64, `${units}`);
+  assert.deepEqual(slopes, [0, 0, 0]); // a bias by slope shows hidden faces that are seen at a grazing angle
+  assert.ok(plain._buckets.every((bucket) => !bucket.material.polygonOffset));
+});
+
+// A family page is written with float32 positions. The viewer's 1/1024 m grid is about 1 mm, wider than a facet of a small
+// circle cut 720 times: snapping merged vertices to it folds such triangles, which then show as dark lines and speckle.
+test('merged chunks of a family page keep its float positions, those of other pages snap them to the grid', () => {
+  const positions = Float32Array.of(0, 0, 0, 0.0301, 0, 0, 0.0301, 0.00026, 0);
+  const geometry = {
+    positions: view(positions, 'f32'), indices: view(Uint16Array.of(0, 1, 2), 'u16'), normals: null, uvs: null,
+    bbox: { min: [0, 0, 0], max: [0.0301, 0.00026, 0] },
+  };
+  const baked = (extraMeta) => model([{ x: 0 }], { geometries: [geometry], extraMeta }).instance(0).mesh.geometry.getAttribute('q').array;
+  const family = baked({ familyTypes: { saved: 0, types: [] } });
+  assert.deepEqual([family[4], family[8], family[9]], [positions[3], positions[6], positions[7]]);
+  assert.ok(baked({}) instanceof Uint16Array);
+});
+
+test('the materials of a family page are shaded as Revit shades them, those of other pages by the lights', () => {
+  const materials = [{ color: [0.2, 0.4, 0.6], opacity: 1, texture: null }];
+  const family = model([{ x: 0, material: 0 }], { materials, extraMeta: { familyTypes: { saved: 0, types: [] } } });
+  const plain = model([{ x: 0, material: 0 }], { materials });
+  const shaded = (scene) => scene._buckets.flatMap((b) => [b.material, b.wire]).map((m) => m.defines?.IO_REVIT_SHADING === '');
+  assert.deepEqual(shaded(family), [true, true]);
+  assert.deepEqual(shaded(plain), [false, false]);
+});
+
+// A family page computes the meshes of a type and replaces the geometry; the elements and materials stay.
+const familyParts = {
+  materials: [0, 1].map(() => ({ color: [0.2, 0.4, 0.6], opacity: 1, texture: null })),
+  extraMeta: { elements: [{ id: 1 }, { id: 2 }, { id: 3 }], familyTypes: { saved: 0, types: [] } },
+};
+const typeData = (...items) => modelData(items, familyParts);
+
+test('replaced geometry keeps what is hidden, highlighted, tinted and layered on the elements', () => {
+  const scene = new ModelScene(typeData({ x: 0, element: 0 }, { x: 2, element: 1 }, { x: 4, element: 2 }));
+  scene.setVisible([1], false);
+  scene.setHighlighted([0]);
+  scene.setTint([2], '#ff0000');
+  scene.setLayerHidden('links', [2], true);
+  const kinds = [];
+  scene.root.addEventListener('change', (e) => kinds.push(e.detail.kind));
+  const uniforms = scene.slotUniforms;
+  const next = typeData({ x: 0, element: 0 }, { x: 1, element: 0 }, { x: 2, element: 1 }, { x: 4, element: 2 });
+  scene.setData(next);
+  assert.equal(scene.data, next);
+  assert.deepEqual(kinds, ['visibility']);
+  // The picking and section materials hold this object and see the textures of the new geometry through it.
+  assert.equal(scene.slotUniforms, uniforms);
+  assert.equal(uniforms.slotState.value, scene._state);
+  assert.deepEqual([...scene.visibilityState()], [1, 1, 0, 0]);
+  assert.deepEqual([0, 1].map((i) => bytes(scene, i).slice(0, 3)), [[245, 158, 11], [245, 158, 11]]);
+  scene.clearLayer('links');
+  assert.deepEqual([...scene.visibilityState()], [1, 1, 0, 1]);
+  assert.deepEqual(bytes(scene, 3).slice(0, 3), [255, 0, 0]);
+  scene.setHighlighted([]);
+  assert.deepEqual(bytes(scene, 0).slice(0, 3), [51, 102, 153]);
+  assert.equal(scene.root.children.length, scene._units.length);
+});
+
+test('an element one geometry does not draw keeps its state for the next one that does', () => {
+  const both = typeData({ x: 0, element: 0 }, { x: 2, element: 1 }, { x: 4, element: -1 });
+  const one = typeData({ x: 0, element: 0 });
+  const scene = new ModelScene(both);
+  const state = () => {
+    scene.setData(both);
+    const shown = [...scene.visibilityState()];
+    scene.setData(one);
+    return shown;
+  };
+  scene.setHiddenElements([1]);
+  scene.setData(one);
+  assert.ok(scene.isVisible(0));
+  assert.deepEqual(state(), [1, 0, 1]);
+  scene.showAll();
+  assert.deepEqual(state(), [1, 1, 1]);
+  scene.isolate([0]); // hides everything else, also what this geometry does not draw
+  assert.deepEqual(state(), [1, 0, 0]);
+  scene.showAll();
+  scene.replaceLayerHidden('links', [1]);
+  assert.deepEqual(state(), [1, 0, 1]);
+  scene.replaceLayerHidden('links', []);
+  assert.deepEqual(state(), [1, 1, 1]);
+});
+
+test('replaced geometry is drawn in the mode, opacity and section of the model', () => {
+  const scene = new ModelScene(typeData({ x: 0, element: 0 }));
+  const plane = new THREE.Plane(new THREE.Vector3(1, 0, 0), 0);
+  scene.setClipping([plane], true);
+  scene.setOpacity(0.5);
+  scene.setDisplayMode('wireframe');
+  scene.setData(typeData({ x: 0, element: 0 }, { x: 2, element: 1, material: 1 }));
+  for (const material of scene._buckets.flatMap((bucket) => [bucket.material, bucket.wire])) {
+    assert.deepEqual([material.clippingPlanes, material.clipIntersection, material.opacity], [[plane], true, 0.5]);
+  }
+  assert.deepEqual(scene._units.map((unit) => [unit.mesh.visible, unit.lines.visible]), [[false, true], [false, true]]);
+  scene.setDisplayMode('white');
+  scene.setData(typeData({ x: 0, element: 0 }));
+  assert.deepEqual(bytes(scene, 0).slice(0, 3), [235, 235, 237]);
+});
+
+test('a family keeps the order of its materials over coinciding faces from the first geometry', () => {
+  const scene = new ModelScene(typeData({ x: 0, element: 0, material: 1 }, { x: 2, element: 1, material: 0 }));
+  const offset = (i) => scene.instance(i).mesh.material.polygonOffsetUnits;
+  assert.ok(offset(0) > offset(1));
+  scene.setData(typeData({ x: 0, element: 0, material: 0 }, { x: 2, element: 1, material: 1 }));
+  assert.ok(offset(1) > offset(0));
+});
+
+test('a geometry over the slot limit is refused and the one drawn stays', () => {
+  const first = typeData({ x: 0, element: 0 });
+  const scene = new ModelScene(first, { slotLimit: 1 });
+  scene.setVisible([0], false);
+  assert.throws(() => scene.setData(typeData({ x: 0, element: 0 }, { x: 2, element: 1 })), ModelTooLargeError);
+  assert.equal(scene.data, first);
+  assert.deepEqual([...scene.visibilityState()], [0]);
+  assert.equal(scene.root.children.length, 1);
+});
+
+test('setting the geometry that is drawn changes nothing', () => {
+  const first = typeData({ x: 0, element: 0 });
+  const scene = new ModelScene(first);
+  const kinds = [];
+  scene.root.addEventListener('change', (e) => kinds.push(e.detail.kind));
+  scene.setData(first);
+  assert.deepEqual(kinds, []);
 });

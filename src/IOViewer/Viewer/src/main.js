@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { loadModelData, ModelDataError, readModelMeta } from './data.js';
 import { ModelScene, ModelTooLargeError } from './engine/modelScene.js';
+import { computedTypes } from './engine/familyProgram.js';
 import { PointScene } from './engine/pointScene.js';
 import { LineScene } from './engine/lineScene.js';
 import { setupLanguage, t } from './i18n.js';
@@ -23,6 +24,7 @@ import { mountViews } from './ui/viewsPanel.js';
 import { mountClashes } from './ui/clashesPanel.js';
 import { mountTimeliner } from './ui/timeliner.js';
 import { mountLinks } from './ui/linksPanel.js';
+import { mountFamilyTypes, showFamilyType } from './ui/familyTypesPanel.js';
 import { mountScanMap } from './ui/scanMap.js';
 import { createPanoramaSpheres } from './ui/panoramaSpheres.js';
 import { AnnotationsOverlay } from './ui/annotationsOverlay.js';
@@ -86,17 +88,25 @@ function start(data, context) {
   const annotationLayouts = annotationsOverlay.layouts;
   startup?.('sceneStart');
   const scene = createScene();
+  // A family opens with its saved type, before anything takes the bounds of the model. A model too large to draw has
+  // no instances to switch.
+  const familyTypes = tooLarge ? null : data.meta.familyTypes;
+  if (familyTypes) showFamilyType(scene, familyTypes, familyTypes.saved);
+  // A family with a program computes its other types in the page and comes back to the saved one from its own data.
+  const computed = familyTypes?.program ? computedTypes(data) : undefined;
+  const switches = computed !== undefined && familyTypes.types.length > 1;
   const points = new PointScene(data);
   const lines = new LineScene(data);
   startup?.('sceneEnd');
+  if (computed) data.releaseBinary = () => {}; // the saved type is drawn again from the page's own data
   data.releaseBinary(); // the scene has copied what it needs
-  if (!tooLarge && scene.totalCost === 0 && points.count === 0 && lines.count === 0 && !annotationLayouts.length) {
+  if (!tooLarge && !switches && scene.totalCost === 0 && points.count === 0 && lines.count === 0 && !annotationLayouts.length) {
     showMessage(t('noGeometry'));
   }
   // Starting at the whole model's cost, a GPU that draws it in time orbits at full detail; a slower one shrinks it.
   // Larger models start at about what an integrated GPU draws at 30 fps (a 200k-element model, 19.2e6): from a 1M one's
   // 134e6 the first gesture would take some 20 frames of 200 ms to shrink. A faster GPU grows the budget.
-  const motionDetail = new MotionDetail(scene, requestRender, Math.min(scene.totalCost, 20e6));
+  const motionDetail = new MotionDetail(scene, requestRender, switches ? 20e6 : Math.min(scene.totalCost, 20e6));
   world.add(scene.root);
   world.add(points.root);
   world.add(lines.root);
@@ -115,8 +125,9 @@ function start(data, context) {
     lines.setClipping(planes, intersection);
   };
   syncPointClipping();
-  const hasMeshes = scene.slotCount > 0;
-  const canFillSections = hasMeshes && context.getContextAttributes()?.stencil === true;
+  const hasMeshes = scene.slotCount > 0 || switches;
+  let hasSectionMeshes = scene.slotCount > 0 && (!familyTypes || familyTypes.types[familyTypes.saved].instances.length > 0);
+  const canFillSections = context.getContextAttributes()?.stencil === true;
   let sectionCaps;
   const sectionGizmo = new SectionGizmo(sections, canvas);
   world.add(sectionGizmo.group); // outside scene.root: the picking id pass renders only the model
@@ -166,8 +177,8 @@ function start(data, context) {
       annotationsOverlay.update(controls.camera, rect, scene);
       motionDetail.begin(controls.camera, rect.height, performance.now());
       firstRender?.('renderStart');
-      if (sections.fill && canFillSections) {
-        sectionCaps ??= new SectionCaps(scene, sections, data);
+      if (sections.fill && canFillSections && hasSectionMeshes) {
+        sectionCaps ??= new SectionCaps(scene, sections, scene.data);
         sectionCaps.render(renderer, world, controls.camera);
       } else renderer.render(world, controls.camera);
       if (firstRender) {
@@ -253,7 +264,24 @@ function start(data, context) {
     ui.sync2DState();
     viewCube?.set2D(controls.is2D);
   });
-  mountSections({ root: uiRoot, ...ui, sections, selection, canFill: canFillSections, hasMeshes });
+  if (familyTypes) {
+    mountFamilyTypes({
+      shell: ui.shell, familyTypes, scene, computed, measure,
+      onChange: (index, refusal) => {
+        // What the section caps and the measure tool keep of the geometry belongs to the data that was drawn.
+        if (computed) {
+          sectionCaps?.dispose();
+          sectionCaps = undefined;
+          measureSnap.use(scene.data);
+        }
+        hasSectionMeshes = !refusal && scene.slotCount > 0
+          && ((computed && index !== familyTypes.saved) || familyTypes.types[index].instances.length > 0);
+        sections.setModelBox(visibleBox());
+        ui.propertiesPanel.setNote(index === familyTypes.saved ? '' : t('familyType.propertiesNote'));
+      },
+    });
+  }
+  mountSections({ root: uiRoot, ...ui, sections, selection, canFill: canFillSections, hasMeshes: () => hasSectionMeshes });
   const { meta } = data;
   const restoreLinkedModels = mountLinks({ ...ui, files: meta.linkedFiles ?? [], elements: meta.elements, scene });
   mountViews({ ...ui, controls, scene, sections, selection, restoreLinkedModels,

@@ -55,6 +55,15 @@ test('checks optional saved viewpoint state and explicit linked-file members', (
   }
 });
 
+test('incomplete must be a boolean when present', () => {
+  const read = (meta) => readModelMeta({ getElementById: () => ({ textContent: JSON.stringify(meta) }) });
+  assert.equal(read({ ...emptyMeta, incomplete: true }).incomplete, true);
+  assert.equal(read(emptyMeta).incomplete, undefined);
+  for (const incomplete of [1, 'true', {}]) {
+    assert.throws(() => read({ ...emptyMeta, incomplete }), ModelDataError);
+  }
+});
+
 test('checks BCF cameras, counts and component indices', () => {
   const read = (topic) => readModelMeta({ getElementById: () => ({ textContent: JSON.stringify({
     ...emptyMeta, elements: [{}], bcfTopics: [topic],
@@ -288,4 +297,59 @@ test('views outside BIN, misaligned or of an unknown type throw ModelDataError (
   assert.throws(() => data.view({ o: 0, n: -1, t: 'u16' }), ModelDataError);
   assert.throws(() => data.view({ o: 0, n: 1, t: 'f64' }), ModelDataError);
   assert.deepEqual([...data.view({ o: 16, n: 1, t: 'u32' })], [0]); // up to the last byte
+});
+
+test('familyTypes with an instance number out of range or a wrong shape is rejected', () => {
+  const instances = {
+    count: 2, geometry: { o: 0, n: 2, t: 'u32' }, material: { o: 0, n: 2, t: 'u32' },
+    element: { o: 0, n: 2, t: 'i32' }, matrix: { o: 0, n: 24, t: 'f32' },
+  };
+  const read = (familyTypes) => readModelMeta({ getElementById: () => ({ textContent: JSON.stringify({ ...emptyMeta, instances, familyTypes }) }) });
+  const saved = { name: 'A', parameters: [['Width', '900 mm'], ['Cost', null]], instances: [0] };
+  const refused = { name: 'B', parameters: [], instances: [], refusal: { code: 'not-computed', detail: '' } };
+  assert.equal(read({ saved: 0, types: [saved, refused] }).familyTypes.types.length, 2);
+  for (const familyTypes of [
+    1,
+    { saved: 0 },
+    { saved: 0, types: [null] },
+    { saved: -1, types: [saved] },
+    { saved: 2, types: [saved, refused] },
+    { saved: 1, types: [saved, refused] },
+    ...[[2], [-1], [0.5], 'x', undefined].map((value) => ({ saved: 0, types: [{ ...saved, instances: value }] })),
+    ...[1, undefined].map((name) => ({ saved: 0, types: [{ ...saved, name }] })),
+    ...['x', [['a']], [['a', 1]], [[1, 'a']], [null]].map((parameters) => ({ saved: 0, types: [{ ...saved, parameters }] })),
+    ...[1, { code: 1, detail: '' }, { code: 'x' }].map((refusal) => ({ saved: 0, types: [saved, { ...refused, refusal }] })),
+    { saved: 0, types: [saved, { ...refused, instances: [1] }] },
+  ]) {
+    assert.throws(() => read(familyTypes), ModelDataError, JSON.stringify(familyTypes));
+  }
+});
+
+test('a family with a program names its materials, and its other types have no instances of their own', () => {
+  const instances = {
+    count: 1, geometry: { o: 0, n: 1, t: 'u32' }, material: { o: 0, n: 1, t: 'u32' },
+    element: { o: 0, n: 1, t: 'i32' }, matrix: { o: 0, n: 12, t: 'f32' },
+  };
+  const meta = { ...emptyMeta, rtcOffset: [0, 0, 0], materials: [{ color: [0, 0, 0], opacity: 1 }], instances };
+  const saved = { name: 'A', parameters: [], instances: [0] };
+  const other = { name: 'B', parameters: [], instances: [] };
+  const program = { materials: { 0: 0, 4376: 0 } };
+  const read = (familyTypes, extra = {}) =>
+    readModelMeta({ getElementById: () => ({ textContent: JSON.stringify({ ...meta, familyTypes, ...extra }) }) });
+  const valid = { saved: 0, types: [saved, other], program };
+  assert.equal(read(valid).familyTypes.program.materials['4376'], 0);
+  assert.equal(read({ ...valid, program: { ...program, maxVertices: 0 } }).familyTypes.program.maxVertices, 0);
+  for (const familyTypes of [
+    ...[1, {}, { materials: [0] }].map((value) => ({ ...valid, program: value })),
+    ...[-1, 1.5, '3', null].map((maxVertices) => ({ ...valid, program: { ...program, maxVertices } })),
+    ...[{}, { 5: 0 }, { 0: 1 }, { 0: -1 }, { 0: 0.5 }, { 0: '0' }].map((materials) => ({ ...valid, program: { materials } })),
+    { ...valid, types: [saved, { ...other, instances: [0] }] },
+  ]) {
+    assert.throws(() => read(familyTypes), ModelDataError, JSON.stringify(familyTypes));
+  }
+  assert.throws(() => read(valid, { rtcOffset: undefined }), ModelDataError);
+  const none = (n, t) => ({ o: 0, n, t });
+  const empty = { count: 0, geometry: none(0, 'u32'), material: none(0, 'u32'), element: none(0, 'i32'), matrix: none(0, 'f32') };
+  assert.throws(() => read(valid, { points: empty }), ModelDataError);
+  assert.throws(() => read(valid, { lines: empty }), ModelDataError);
 });

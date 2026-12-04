@@ -16,6 +16,7 @@ function group(title, rows) {
  * Properties of the selection inside `container`: one element shows its fields and PROPS groups, several show
  * only their count, none hides the panel. The close button clears the selection. Text goes in via textContent only.
  * data supplies indexed elements and either local props(elementId) or loadProperties(index, signal).
+ * Returns { setNote(text) }: a line under the title saying what the properties describe; '' takes it away.
  */
 export function mountProperties(container, selection, data) {
   const title = el('h2', 'ioviewer-properties-title');
@@ -27,7 +28,9 @@ export function mountProperties(container, selection, data) {
   const header = el('header');
   header.append(title, close);
   const body = el('div', 'ioviewer-properties-body');
-  container.replaceChildren(header, body);
+  const note = el('p', 'ioviewer-properties-note');
+  note.hidden = true;
+  container.replaceChildren(header, note, body);
   container.hidden = true;
 
   const fieldsOf = (element) => {
@@ -72,4 +75,10 @@ export function mountProperties(container, selection, data) {
       if (pending === controller) body.removeAttribute('aria-busy');
     });
   });
+  return {
+    setNote(text) {
+      note.textContent = text;
+      note.hidden = !text;
+    },
+  };
 }

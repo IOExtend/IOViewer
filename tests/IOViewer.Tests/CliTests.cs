@@ -21,10 +21,11 @@ public class CliTests
             int code = Program.Main(HelpArgs);
             Assert.Equal(0, code);
             string output = sw.ToString();
-            Assert.Contains("ioviewer <input.glb|input.obj|input.json|input.ifc|input.ifczip|input.rvt|input.nwc|point-cloud>", output);
+            Assert.Contains("ioviewer <input.glb|input.obj|input.json|input.ifc|input.ifczip|input.rvt|input.rfa|input.nwc|point-cloud>", output);
             Assert.Contains("--wireframe", output);
             Assert.Contains("--white-mode", output);
             Assert.Contains("--serve", output);
+            Assert.Contains("--bake-family-types", output);
         }
         finally
         {
