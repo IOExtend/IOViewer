@@ -36,7 +36,7 @@ export function showFamilyType(scene, familyTypes, index, computed) {
 /**
  * The «Типоразмер» panel of a family with two or more types (`familyTypes` is META.familyTypes): a list of the types
  * with the saved one chosen, and the parameters of the chosen one. Choosing a type shows it (see showFamilyType), ends a
- * measurement taken on the previous geometry and calls onChange(index). Text goes in via textContent only.
+ * measurement taken on the previous geometry and calls onChange(index, refusal). Text goes in via textContent only.
  */
 export function mountFamilyTypes({ shell, familyTypes, scene, computed, measure, onChange }) {
   const { saved, types } = familyTypes;
