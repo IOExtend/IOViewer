@@ -1,7 +1,7 @@
 <Project>
   <PropertyGroup>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
-    <SkiaSharpVersion>4.157.0</SkiaSharpVersion>
+    <SkiaSharpVersion>4.158.0</SkiaSharpVersion>
   </PropertyGroup>
   <ItemGroup>
     <!-- Patch = adds or fixes, minor = breaking while IOScene is 0.x; the -0.0 keeps out previews of the next breaking line
