@@ -183,6 +183,7 @@ test('standalone HTML switches languages offline and remembers the choice on rel
   await picker.selectOption('de');
   await expect(page.locator('html')).toHaveAttribute('lang', 'de');
   await expect(page.getByRole('button', { name: 'Modell', exact: true })).toBeVisible();
+  await expect(page.locator('.ioviewer-rail-button[data-panel="elements"]')).toHaveAttribute('aria-label', 'Element table');
   await page.reload();
   await expect(picker).toHaveValue('de');
   await picker.selectOption('auto');

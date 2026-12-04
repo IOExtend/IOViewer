@@ -10,7 +10,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](https://opensource.org/licenses/MIT)
 [![Platform](https://img.shields.io/badge/.NET-8.0%20%7C%2010.0-512BD4?style=flat-square&logo=dotnet)](https://dotnet.microsoft.com/)
 
-IOViewer is a fast, 100% managed .NET library and command line tool that generates standalone interactive 3D WebGL / HTML BIM & CAD model viewers from code, glTF/GLB, Wavefront OBJ, or JSON. Builds of the `ioviewer` CLI from this repository also read IFC, Revit and Navisworks cache files (`.nwc`) through `IfcIO.Scene`, `RvtIO.Scene` and `NwcIO.Scene`. The IOViewer library accepts the `SceneDocument` these adapters produce and depends on [IOScene](https://github.com/IOExtend/IOScene) for the scene model.
+IOViewer is a .NET library and command line tool that generates standalone interactive 3D WebGL / HTML BIM & CAD model viewers from code, glTF/GLB, Wavefront OBJ, or JSON. Builds of the `ioviewer` CLI from this repository also read IFC, Revit and Navisworks cache files (`.nwc`) through `IfcIO.Scene`, `RvtIO.Scene` and `NwcIO.Scene`. The IOViewer library accepts the `SceneDocument` these adapters produce and depends on [IOScene](https://github.com/IOExtend/IOScene) for the scene model.
 
 The generated HTML is a single file with no external dependencies that works offline: it opens from disk (`file://`) in a current browser with WebGL 2 and makes no network requests. The viewer is built on [three.js](https://threejs.org/), which is embedded in the file (see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)).
 
@@ -23,7 +23,7 @@ Built clean-room under the [IOExtend](https://github.com/IOExtend) organization.
 - Packs geometry compactly: positions quantized to 16-bit steps of 2⁻¹⁰ m (error at most 0.49 mm, 0.85 mm for rotated shared geometry; geometry larger than about 64 m, or shared geometry that an instance scales up, stays 32-bit float), octahedral 16-bit normals, 16- or 32-bit indices, all in one base64 block.
 - Shifts coordinates relative to the model centre (RTC), so georeferenced models with coordinates around 10⁶ m do not jitter.
 - Draws large models with few draw calls: geometry is merged into spatial chunks per material (very large models draw their repeated shapes as instanced copies instead), and hiding, selection and colouring are per-object data, so they never rebuild geometry.
-- Viewer interface in English, Russian, Spanish, German, French, Portuguese, Italian, Japanese, Korean, and simplified and traditional Chinese. The language picker works offline in standalone HTML. Choose Auto to follow the browser’s preferred languages. Changing the language reloads the viewer with its initial view.
+- Viewer language selection includes English, Russian, Spanish, German, French, Portuguese, Italian, Japanese, Korean, and simplified and traditional Chinese. Strings without a translation use English. The language picker works offline in standalone HTML. Choose Auto to follow the browser’s preferred languages. Changing the language reloads the viewer with its initial view.
 - Viewer tools
   - model tree with search and filters by source model, level and category, a properties panel and a selected/total counter;
   - toolbar with labelled groups: navigation, sections, measure, display and view;
@@ -34,6 +34,7 @@ Built clean-room under the [IOExtend](https://github.com/IOExtend) organization.
   - display modes (materials, textures, white, wireframe), viewport background color, grid lines and a global opacity slider;
   - saved viewpoints with a viewpoint tour, clash results, a 4D schedule player and linked-file visibility, each shown only when the document has that data.
 - Imports binary glTF 2.0 (`.glb`), Wavefront OBJ (`.obj`), and JSON: viewer JSON, IOScene scene files and IOViewer 0.1/0.2 snapshots.
+- Displays point clouds with source RGB when available and a top-down minimap. The CLI includes Leica LGSx camera panoramas, legacy Leica LGS JPEG XR panoramas on Windows, FARO FLS colour panoramas and registered sets of E57 camera images. Select a station or use **Open photo panorama…** at the bottom of the minimap.
 
 ### Mouse and keyboard
 
@@ -71,6 +72,11 @@ Install the command line tool:
 dotnet tool install --global IOViewer.Cli
 ```
 
+Use the .NET 10 SDK or later to install platform-specific CLI releases. The installer selects a package for
+Windows x64, Linux x64 or macOS ARM64 and uses the portable package on other platforms. The CLI runs on
+.NET 8 or rolls forward when a newer runtime is available. Portable ZIPs are also available in
+[GitHub Releases](https://github.com/IOExtend/IOViewer/releases).
+
 Add the library to a .NET project:
 
 ```sh
@@ -101,6 +107,32 @@ ioviewer model.nwc -o viewer.html
 # Convert and immediately preview in default web browser via built-in HTTP server
 ioviewer model.glb --serve
 ```
+
+To link a Revit element table with the model, export both files from the same RvtIO run and generate a viewer from the GLB.
+
+```sh
+rvtio project.rvt --glb project.glb --csv elements.csv
+ioviewer project.glb -o viewer.html
+```
+
+Open **Element table** in the viewer and choose `elements.csv`. The viewer reads the file locally and links rows to GLB node
+`extras.elementId` values. When both files provide a `uniqueId` for that ID, it must match. The viewer warns about
+conflicts and excludes those rows from the table, totals and downloads. Older files without `uniqueId` still match by
+`elementId`. Search by any part of the element ID or name and narrow the rows by category. Selecting a row
+highlights all its 3D placements. Picking in 3D opens the row's page and highlights the row. If the row is outside the
+current results, it appears above them while the search and category stay active. Click a column heading to sort ascending,
+then click again to sort descending. Element, category, and type IDs and the quantity columns are sorted numerically,
+with empty values last. The summary shows the count and total length, area, and volume for all matching rows across
+pages. Missing measurements are skipped. A quantity with no valid measurements is shown as a dash.
+Enable **Group by category** to see counts and sums for each category alongside its element rows. The totals cover
+the full matching group on each page where it appears. Categories appear alphabetically, and selecting the category
+heading as the sort column controls the category order. Sorting on another column orders elements within each group.
+**Download CSV** saves every matching row across all pages in the selected row order. When grouping is enabled,
+each category is followed by a row with `SUBTOTAL` in `elementId` and the category name in `category`. The last row
+has `TOTAL` in `elementId`. Both summaries put the element count in `element_count` and sums in the source quantity
+columns. Existing columns keep their order. Missing sums are blank, and an empty result exports a count of zero.
+The viewer skips summary rows when reopening a downloaded CSV and recalculates the totals from the element rows.
+This panel is available for single-model GLB viewers with source element IDs.
 
 Pass `--add` and `--placement` to combine several source models into one offline HTML viewer.
 
@@ -235,6 +267,12 @@ From the repository root:
 ```sh
 dotnet build IOViewer.slnx -c Release
 dotnet test
+```
+
+To test local PclIO changes, build against a source checkout:
+
+```sh
+dotnet build IOViewer.slnx -c Release -p:PclIOSourceRoot=/path/to/PclIO
 ```
 
 The viewer page is built from `src/IOViewer/Viewer` with Node.js 24; see [CONTRIBUTING.md](CONTRIBUTING.md). The built script `dist/viewer.js` is committed, so building the .NET solution does not need Node.js.

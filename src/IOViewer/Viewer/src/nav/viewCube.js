@@ -228,6 +228,10 @@ export class ViewCube {
     }
   }
 
+  set2D(enabled) {
+    this.element.classList.toggle('ioviewer-viewcube-2d', !!enabled);
+  }
+
   update() {
     if (!this.renderer) return;
     const main = this.controls.camera;

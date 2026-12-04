@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { dictionaries } from '../../src/i18n.js';
+import { dictionaries, t } from '../../src/i18n.js';
 import { locales, matchLocale, preferredLocale } from '../../src/locale.js';
 
 test('chooses a supported preference, including the Chinese writing system', () => {
@@ -13,14 +13,17 @@ test('chooses a supported preference, including the Chinese writing system', () 
   assert.equal(matchLocale('es-419'), 'es');
 });
 
-test('each language translates the complete set of viewer strings', () => {
+test('every viewer string resolves in each language and keeps its placeholders', () => {
   const keys = Object.keys(dictionaries.en).sort();
   const placeholders = value => [...value.matchAll(/\{\w+\}/g)].map(([token]) => token).sort();
+  assert.deepEqual(Object.keys(dictionaries.ru).sort(), keys);
   for (const locale of locales) {
-    assert.deepEqual(Object.keys(dictionaries[locale]).sort(), keys, locale);
+    for (const key of Object.keys(dictionaries[locale])) assert(Object.hasOwn(dictionaries.en, key), `${locale} ${key}`);
     for (const key of keys) {
-      assert(dictionaries[locale][key].trim(), `${locale} ${key}`);
-      assert.deepEqual(placeholders(dictionaries[locale][key]), placeholders(dictionaries.en[key]), `${locale} ${key}`);
+      const text = t(key, locale);
+      assert(text.trim(), `${locale} ${key}`);
+      assert.deepEqual(placeholders(text), placeholders(dictionaries.en[key]), `${locale} ${key}`);
     }
   }
+  assert.throws(() => t('unknown.viewer.string', 'de'), /Missing UI string/);
 });

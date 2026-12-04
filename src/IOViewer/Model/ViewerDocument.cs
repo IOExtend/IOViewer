@@ -29,6 +29,9 @@ public sealed class ViewerDocument
     /// <summary>The model data.</summary>
     public SceneDocument Scene { get; set; } = new();
 
+    // Keyed by GLB extras.elementId, including nodes without geometry. Null marks conflicting UniqueIds in the GLB.
+    internal Dictionary<int, string?> GlbUniqueIds { get; set; } = [];
+
     /// <summary>Cutting planes active at start.</summary>
     public List<ViewerSectionPlane> SectionPlanes { get; set; } = [];
 
@@ -49,6 +52,24 @@ public sealed class ViewerDocument
     /// <summary>Imported BCF topic summaries and viewpoints in this scene.</summary>
     public List<ViewerBcfTopic> BcfTopics { get; set; } = [];
 
+    /// <summary>RGB bytes in vertex order for point geometries, keyed by geometry id.</summary>
+    public Dictionary<int, byte[]> PointColors { get; set; } = [];
+
+    /// <summary>One display intensity byte per point, keyed by geometry id. Zero indicates a missing measurement.</summary>
+    public Dictionary<int, byte[]> PointIntensities { get; set; } = [];
+
+    /// <summary>Equirectangular photographs attached to scan elements.</summary>
+    public List<ViewerPanorama> Panoramas { get; set; } = [];
+
+    /// <summary>2D/3D text annotations overlaid on the drawing.</summary>
+    public List<ViewerAnnotation> Annotations { get; set; } = [];
+
+    /// <summary>Switchable spaces and paper layouts (e.g. Model Space and Paper Space sheets).</summary>
+    public List<ViewerSheet> Sheets { get; set; } = [];
+
+    /// <summary>Optional key of the initial sheet to show on load.</summary>
+    public string? InitialSheetKey { get; set; }
+
     /// <summary>Title of the scene: reads and writes <see cref="SceneDocument.Title"/>.</summary>
     [JsonIgnore]
     public string Title
@@ -56,4 +77,14 @@ public sealed class ViewerDocument
         get => Scene.Title;
         set => Scene.Title = value;
     }
+}
+
+/// <summary>A 2:1 JPEG at a scan station. The image centre looks along +X before <paramref name="YawDegrees"/>.</summary>
+public sealed record ViewerPanorama(long ElementId, Vector3d Position, byte[] Jpeg, double YawDegrees = 0)
+{
+    /// <summary>Name of the camera station when several stations share a single scene element.</summary>
+    public string? Name { get; init; }
+
+    /// <summary>Optional 2:1 scan-intensity JPEG in the same orientation as the photograph.</summary>
+    public byte[]? IntensityJpeg { get; init; }
 }

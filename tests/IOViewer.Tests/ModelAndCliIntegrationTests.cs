@@ -53,6 +53,28 @@ public class ModelAndCliIntegrationTests
         }
     }
 
+    [Fact]
+    public void Cli_Preserves_Color_From_A_Point_Cloud()
+    {
+        string stem = Path.Combine(Path.GetTempPath(), $"viewer_cloud_{Guid.NewGuid():N}");
+        string input = stem + ".xyz";
+        string output = stem + ".html";
+        try
+        {
+            File.WriteAllText(input, "0 0 0 255 0 0\n1 2 3 0 128 255\n");
+            Assert.Equal(0, Program.Main([input, "-o", output]));
+            var view = ViewerHtml.Parse(File.ReadAllText(output));
+            var colors = view.Geometries[0].GetProperty("colors");
+            Assert.Equal(new byte[] { 255, 0, 0, 0, 128, 255 },
+                view.Bin.AsSpan(colors.GetProperty("o").GetInt32(), colors.GetProperty("n").GetInt32()).ToArray());
+        }
+        finally
+        {
+            File.Delete(input);
+            File.Delete(output);
+        }
+    }
+
     private const string Triangle = """
         v 0 0 0
         v 1 0 0
@@ -291,7 +313,7 @@ public class ModelAndCliIntegrationTests
     {
         var scene = TestScenes.Empty("Json kinds");
         scene.Mesh([new(0, 0, 0), new(1, 0, 0), new(0, 1, 0)], [0, 1, 2]);
-        scene.Place(scene.Geometry([new(0, 0, 0), new(0, 0, 1)], [], topology: SceneTopology.Lines));
+        scene.Place(scene.Geometry([new(0, 0, 0), new(0, 0, 1)], [], topology: (SceneTopology)7));
 
         var tempJson = Path.Combine(Path.GetTempPath(), $"test_model_{Guid.NewGuid():N}.json");
         var tempHtml = Path.Combine(Path.GetTempPath(), $"test_viewer_{Guid.NewGuid():N}.html");
@@ -312,7 +334,7 @@ public class ModelAndCliIntegrationTests
             Assert.Equal(0, code);
             var view = ViewerHtml.Parse(File.ReadAllText(tempHtml));
             Assert.Equal(kind == "legacy" ? 3 : 1, view.InstanceCount);
-            Assert.Equal(kind == "legacy" ? "" : "Warning: 1 meshes of lines, points or an unknown kind are not shown; the viewer draws triangles only.",
+            Assert.Equal(kind == "legacy" ? "" : "Warning: 1 meshes of an unknown kind are not shown; the viewer draws triangles, lines and point clouds.",
                 errors.ToString().Trim());
         }
         finally

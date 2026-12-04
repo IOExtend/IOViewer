@@ -1,0 +1,23 @@
+{
+  "Kind": "ioviewer",
+  "Format": 2,
+  "Scene": {
+    "Kind": "ioscene",
+    "Format": 1,
+    "Title": "Text-only drawing",
+    "Models": [{"Id": 1, "Key": "fixture", "Name": "Fixture"}],
+    "Elements": [
+      {"Id": 1, "Name": "Plan label", "ModelId": 1},
+      {"Id": 2, "Name": "Paper label", "ModelId": 1}
+    ]
+  },
+  "Annotations": [
+    {"Text": "Plan", "Position": [1000, 2000, 0], "Height": 1, "ElementId": 1, "SheetKey": "model"},
+    {"Text": "North South\nEast", "Position": [3000, 4000, 0], "Height": 1, "Width": 4, "ElementId": 2, "SheetKey": "paper"}
+  ],
+  "Sheets": [
+    {"Key": "paper", "Name": "Paper", "ElementIds": [2]},
+    {"Key": "model", "Name": "Model", "IsModelSpace": true, "Is2D": false, "ElementIds": [1]}
+  ],
+  "InitialSheetKey": "model"
+}

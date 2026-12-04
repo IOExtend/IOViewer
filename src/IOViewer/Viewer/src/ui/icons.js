@@ -8,6 +8,7 @@ const cube = '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12
 export const icons = {
   // Panels
   model: svg('<path d="M4 6h2M10 6h10M4 12h2M10 12h10M4 18h2M10 18h10"/>'),
+  elements: svg('<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M3 14h18M10 9v11"/>'),
   views: svg('<rect x="3" y="7" width="13" height="10" rx="2"/><path d="M16 11l5-3v8l-5-3"/>'),
   sections: svg('<path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/>'),
   clashes: svg('<path d="M12 3l10 18H2z"/><path d="M12 10v5M12 18v.01"/>'),
@@ -21,6 +22,7 @@ export const icons = {
   pan: svg('<path d="M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3"/>'),
   fit: svg('<path d="M15 4h5v5M9 20H4v-5M20 4l-6 6M4 20l6-6"/>'),
   projection: svg(cube),
+  mode2d: svg('<rect x="3" y="5" width="18" height="14" rx="1.5"/><path d="M7 9h4v3H7v3h4M14 9v6h2a3 3 0 0 0 0-6z"/>'),
   plane: svg('<path d="M3 17l5-6h13l-5 6z"/><path d="M12 14V4M9 7l3-3 3 3"/>'),
   box: svg(`<g stroke-dasharray="3 2.5">${cube}</g>`),
   resetSections: svg('<circle cx="12" cy="12" r="8"/><path d="M6.5 17.5l11-11"/>'),

@@ -99,6 +99,319 @@ select:focus-visible {
   color: var(--viewport-text, #94a3b8);
 }
 
+.ioviewer-scan-map {
+  right: 12px;
+  bottom: var(--toolbar-space);
+  width: var(--scan-map-width);
+  padding: 8px;
+}
+
+#ioviewer-ui {
+  --scan-map-size: 218px;
+  --scan-map-width: min(var(--scan-map-size), 31vw, max(160px, calc(100dvh - var(--toolbar-space) - 165px)));
+}
+
+#ioviewer-ui[data-scan-map-size="small"] { --scan-map-size: 166px; }
+#ioviewer-ui[data-scan-map-size="large"] { --scan-map-size: 328px; }
+
+.ioviewer-scan-map summary {
+  cursor: pointer;
+  padding: 2px 4px;
+  font-weight: 600;
+}
+
+.scan-map-plot {
+  position: relative;
+  aspect-ratio: 1;
+  margin-top: 7px;
+  background: #161a20;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  overflow: hidden;
+}
+
+.scan-map-plot canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  cursor: grab;
+}
+.scan-map-plot canvas:active { cursor: grabbing; }
+
+.scan-map-camera, .scan-map-station {
+  position: absolute;
+  translate: -50% -50%;
+}
+
+.scan-map-camera {
+  width: 12px;
+  height: 14px;
+  background: #ffe0a6;
+  clip-path: polygon(50% 0, 100% 100%, 50% 75%, 0 100%);
+  pointer-events: none;
+  z-index: 1;
+}
+
+.scan-map-station {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+}
+
+.scan-map-station::before {
+  content: "";
+  position: absolute;
+  inset: 4px;
+  border-radius: inherit;
+  border: 1px solid #132c50;
+  background: var(--accent-text);
+}
+
+.scan-map-station:is(:hover, :focus-visible, .current)::before {
+  background: #fff;
+}
+
+.scan-map-station:is(:hover, :focus-visible) {
+  z-index: 2;
+}
+
+.scan-map-axes, .scan-map-scale {
+  position: absolute;
+  font-size: 10px;
+  color: var(--text-dim);
+  pointer-events: none;
+}
+
+.scan-map-axes {
+  top: 5px;
+  right: 6px;
+}
+
+.scan-map-scale {
+  bottom: 6px;
+  left: 6px;
+  border-bottom: 1px solid currentColor;
+  white-space: nowrap;
+}
+
+.ioviewer-scan-map select, .scan-map-controls button, .scan-photo button {
+  box-sizing: border-box;
+  color: var(--text);
+  background: var(--button);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  min-height: 30px;
+}
+
+.scan-map-controls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.scan-map-controls select {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+
+.scan-map-controls button {
+  padding: 0 5px;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.scan-map-controls button[aria-pressed='true'], .scan-photo-intensity[aria-pressed='true'] {
+  color: #72bfff;
+}
+
+.scan-map-controls button:disabled {
+  opacity: .48;
+  cursor: default;
+}
+
+.scan-map-feedback {
+  margin: 5px 0 0;
+  color: var(--text-dim);
+  font-size: 11px;
+}
+
+.scan-map-feedback:empty { display: none; }
+
+.ioviewer-scan-map > select {
+  display: block;
+  width: 100%;
+  margin-top: 7px;
+}
+
+.scan-photo {
+  top: min(8dvh, 64px);
+  left: 58px;
+  right: calc(var(--scan-map-width) + 24px);
+  max-width: 920px;
+  max-height: calc(100dvh - var(--toolbar-space) - min(8dvh, 64px) - 8px);
+  margin-inline: auto;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  z-index: 1;
+}
+
+.scan-photo.is-expanded {
+  left: 12px;
+  top: 12px;
+  max-width: none;
+  max-height: calc(100dvh - var(--toolbar-space) - 20px);
+}
+
+.scan-photo.is-expanded .scan-photo-view {
+  height: calc(100dvh - var(--toolbar-space) - 72px);
+}
+
+.scan-photo header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.scan-photo-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.scan-photo button {
+  padding-inline: 10px;
+  cursor: pointer;
+}
+
+.scan-photo button:hover {
+  background: var(--button-hover);
+}
+
+.scan-photo canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: #161a20;
+  touch-action: none;
+  cursor: grab;
+}
+
+.scan-photo canvas:active {
+  cursor: grabbing;
+}
+
+.scan-photo-view {
+  position: relative;
+  min-height: 0;
+  height: min(54vw, 65dvh, 500px);
+}
+
+.scan-photo-level {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 6px 12px;
+  gap: 8px;
+  border-top: 1px solid var(--border);
+  background: #20314d;
+  flex-shrink: 0;
+}
+
+.scan-photo-crosshair { display: none; }
+
+.scan-photo.is-picking canvas { cursor: crosshair; }
+
+.scan-photo.is-picking .scan-photo-crosshair {
+  display: block;
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  translate: -50% -50%;
+  width: 16px;
+  height: 16px;
+  border: 1px solid #fff;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px #10151d;
+  pointer-events: none;
+}
+
+.scan-photo .scan-photo-link {
+  position: absolute;
+  translate: -50% -50%;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  min-height: 0;
+  padding: 0;
+  border: 1px solid var(--accent-text);
+  border-radius: 50%;
+  background: #1e3a5f;
+  color: #fff;
+}
+
+.scan-photo-link::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-top: 2px solid currentColor;
+  border-right: 2px solid currentColor;
+  rotate: -45deg;
+  translate: 0 2px;
+}
+
+.scan-photo .scan-photo-link:hover {
+  background: var(--accent);
+}
+
+.scan-photo-view > [role="status"] {
+  position: absolute;
+  inset: 50% 12px auto;
+  margin: 0;
+  text-align: center;
+  pointer-events: none;
+}
+
+@media (max-width: 700px) {
+  .scan-photo, .scan-photo.is-expanded {
+    left: 12px;
+    right: 12px;
+    top: max(var(--banner-space), 12px);
+    max-height: calc(62dvh - var(--toolbar-space) - max(var(--banner-space), 12px) - 8px);
+  }
+
+  .scan-photo .scan-photo-view {
+    height: min(50vw, 34dvh);
+  }
+
+  .scan-photo.is-expanded .scan-photo-view {
+    height: max(96px, calc(62dvh - var(--toolbar-space) - 75px));
+  }
+
+  .ioviewer-scan-map {
+    width: min(var(--scan-map-size), calc(100vw - 24px));
+    max-height: 38dvh;
+    overflow: auto;
+  }
+
+  .scan-map-plot {
+    max-height: 24dvh;
+    width: min(100%, 24dvh);
+    margin-inline: auto;
+  }
+}
+
 /* Rail of panel icons and the floating panels it opens */
 .ioviewer-rail {
   left: 12px;
@@ -196,6 +509,240 @@ select:focus-visible {
   flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
+}
+
+.ioviewer-side-panel[data-panel="elements"] {
+  width: clamp(294px, calc(48vw - 62px), 520px);
+}
+
+.ioviewer-csv-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ioviewer-csv-actions .ioviewer-text-button {
+  flex: none;
+}
+
+.ioviewer-csv-status {
+  margin: 8px 0;
+  color: var(--text-dim);
+  overflow-wrap: anywhere;
+}
+
+.ioviewer-csv-filters {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.ioviewer-csv-filters input[type="search"],
+.ioviewer-csv-filters select {
+  min-width: 0;
+  padding: 5px 7px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: #1b1e24;
+  color: var(--text);
+  font: inherit;
+}
+
+.ioviewer-csv-filters input[type="search"] {
+  flex: 1 1 110px;
+}
+
+.ioviewer-csv-filters select {
+  flex: 0 1 46%;
+}
+
+.ioviewer-csv-filters input::placeholder,
+.ioviewer-csv-feedback {
+  color: var(--text-dim);
+}
+
+.ioviewer-csv-filters select:focus-visible {
+  outline: 2px solid var(--accent-text);
+  outline-offset: 1px;
+}
+
+.ioviewer-csv-group-toggle {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.ioviewer-csv-group-toggle input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.ioviewer-csv-feedback {
+  margin: 0 0 6px;
+}
+
+.ioviewer-csv-totals {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 3px 12px;
+  margin: 0 0 8px;
+}
+
+.ioviewer-csv-totals div {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0 4px;
+  min-width: 0;
+}
+
+.ioviewer-csv-totals dt {
+  color: var(--text-dim);
+}
+
+.ioviewer-csv-totals dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.ioviewer-csv-scroll {
+  min-height: 0;
+  container-type: inline-size;
+  overflow: auto;
+  border: 1px solid var(--border);
+  scroll-padding-block-start: 2.5em;
+}
+
+.ioviewer-csv-scroll table {
+  width: 100%;
+  border-spacing: 0;
+  text-align: left;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.ioviewer-csv-scroll th,
+.ioviewer-csv-scroll td {
+  max-width: 24ch;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ioviewer-csv-scroll thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--button);
+}
+
+.ioviewer-csv-scroll .ioviewer-csv-group-heading {
+  overflow: visible;
+  white-space: normal;
+  background: var(--button);
+  font-weight: normal;
+}
+
+.ioviewer-csv-group-summary {
+  position: sticky;
+  left: 8px;
+  width: calc(100cqi - 16px);
+  overflow-wrap: anywhere;
+}
+
+.ioviewer-csv-group-summary .ioviewer-csv-totals {
+  margin: 2px 0 0;
+}
+
+.ioviewer-csv-scroll th:has(.ioviewer-csv-sort:hover) {
+  background: var(--button-hover);
+}
+
+.ioviewer-csv-sort {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ioviewer-csv-sort-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ioviewer-csv-sort-indicator {
+  display: grid;
+  flex: none;
+  gap: 2px;
+  color: var(--text-dim);
+}
+
+.ioviewer-csv-sort-indicator::before,
+.ioviewer-csv-sort-indicator::after {
+  content: "";
+  border-inline: 3px solid transparent;
+}
+
+.ioviewer-csv-sort-indicator::before {
+  border-bottom: 4px solid currentColor;
+}
+
+.ioviewer-csv-sort-indicator::after {
+  border-top: 4px solid currentColor;
+}
+
+.ioviewer-csv-scroll [aria-sort] .ioviewer-csv-sort-indicator {
+  color: var(--accent-text);
+}
+
+.ioviewer-csv-scroll [aria-sort="ascending"] .ioviewer-csv-sort-indicator::after,
+.ioviewer-csv-scroll [aria-sort="descending"] .ioviewer-csv-sort-indicator::before {
+  visibility: hidden;
+}
+
+.ioviewer-csv-scroll tr[data-linked] {
+  cursor: pointer;
+}
+
+.ioviewer-csv-scroll tr[data-linked]:not([data-selected="true"]):hover {
+  background: var(--button-hover);
+}
+
+.ioviewer-csv-scroll tr[data-selected="true"] {
+  background: var(--accent);
+  color: #fff;
+}
+
+.ioviewer-csv-element {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
+  cursor: pointer;
+}
+
+.ioviewer-csv-pagination {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
 }
 
 /* Model tree */
@@ -489,8 +1036,34 @@ select:focus-visible {
 
 @media (max-width: 500px) {
   .ioviewer-side-panel {
+    top: calc(12px + var(--language-space, 0px));
     z-index: 1;
     max-width: calc(100% - 100px);
+    max-height: calc(100% - 12px - var(--toolbar-space) - var(--language-space, 0px));
+  }
+  .ioviewer-side-panel[data-panel="elements"] {
+    top: auto;
+    bottom: var(--toolbar-space);
+    max-height: 36%;
+  }
+
+  .ioviewer-csv-group-toggle {
+    flex-basis: 100%;
+  }
+
+  .ioviewer-side-panel[data-panel="elements"]:has(.ioviewer-csv-group-toggle input:checked) {
+    max-height: 50%;
+  }
+
+  .ioviewer-csv-totals {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 2px 6px;
+    font-size: 12px;
+  }
+
+  #ioviewer-ui:has(.ioviewer-side-panel[data-panel="elements"]:not([hidden])) #ioviewer-properties {
+    display: none;
   }
 
   .ioviewer-viewcube-home {
@@ -1119,4 +1692,57 @@ label.ioviewer-row:hover {
 
 .ioviewer-player .ioviewer-segmented {
   flex: none;
+}
+
+/* CAD 2D overlays, sheet tabs and background presets */
+.ioviewer-annotations {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.ioviewer-sheets {
+  left: 60px;
+  bottom: 12px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  max-width: min(460px, calc(100% - 140px));
+  overflow-x: auto;
+  z-index: 4;
+}
+
+.ioviewer-sheet-tab {
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font: 500 12px/1.4 inherit;
+  padding: 5px 10px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ioviewer-sheet-tab:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.ioviewer-sheet-tab.active {
+  background: var(--accent, #2563eb);
+  color: #fff;
+}
+
+.ioviewer-viewcube-2d {
+  opacity: 0.25;
+  pointer-events: none;
+}
+
+.ioviewer-bg-presets {
+  display: flex;
+  gap: 6px;
+  margin: 4px 0;
 }
