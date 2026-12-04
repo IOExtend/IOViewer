@@ -4,7 +4,7 @@ import { ModelScene, ModelTooLargeError } from './engine/modelScene.js';
 import { computedTypes } from './engine/familyProgram.js';
 import { PointScene } from './engine/pointScene.js';
 import { LineScene } from './engine/lineScene.js';
-import { lang, t } from './i18n.js';
+import { setupLanguage, t } from './i18n.js';
 import { NavigationControls, needsLogarithmicDepth } from './nav/controls.js';
 import { ViewCube } from './nav/viewCube.js';
 import { Picker } from './engine/picking.js';
@@ -30,7 +30,7 @@ import { createPanoramaSpheres } from './ui/panoramaSpheres.js';
 import { AnnotationsOverlay } from './ui/annotationsOverlay.js';
 import { mountSheetsBar } from './ui/sheetsBar.js';
 
-document.documentElement.lang = lang;
+setupLanguage();
 const canvas = document.getElementById('ioviewer-canvas');
 const testOptions = window.IOVIEWER_TEST ?? {};
 const startup = testOptions.startup;

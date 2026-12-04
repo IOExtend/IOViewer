@@ -372,10 +372,13 @@ test('status bar counts the selection; the truncation banner shows and closes', 
         toolbarFits: bar.left >= 0 && bar.right <= innerWidth && bar.bottom < rect('#ioviewer-status').top,
         panelFits: panel.bottom < bar.top && panel.top > warning.bottom,
         panelCloseReachable: reachable('.ioviewer-side-panel .ioviewer-panel-close'),
+        languageReachable: reachable('#ioviewer-language'),
         homeReachable: reachable('.ioviewer-viewcube-home'),
       };
     });
-    expect(layout).toEqual({ toolbarFits: true, panelFits: true, panelCloseReachable: true, homeReachable: true });
+    expect(layout).toEqual({
+      toolbarFits: true, panelFits: true, panelCloseReachable: true, languageReachable: true, homeReachable: true,
+    });
   }
   await banner.getByRole('button').click();
   await expect(banner).toHaveCount(0);

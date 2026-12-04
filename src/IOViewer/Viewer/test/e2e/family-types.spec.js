@@ -355,6 +355,19 @@ test('a page with a program computes a type, draws it and comes back to the save
   expect(errors).toEqual([]);
 });
 
+test('a family type can be computed offline when its labels fall back to English', async ({ page, context }) => {
+  await context.setOffline(true);
+  const url = pathToFileURL(file('family-program'));
+  url.searchParams.set('lang', 'de');
+  await page.goto(url.href);
+  await page.evaluate(() => window.__ioviewer.ready);
+  await expect(page.locator('html')).toHaveAttribute('lang', 'de');
+  await expect(typeSelect(page)).toHaveAttribute('aria-label', 'Family type');
+  await typeSelect(page).selectOption('1');
+  await expect(typePanel(page).getByText('Computed from the family constraints')).toBeVisible();
+  boxNear(await shownBox(page), computedBox);
+});
+
 test('while the program starts the page keeps what it shows, then shows the last type chosen', async ({ page }) => {
   const errors = await open(page, 'family-program');
   await page.evaluate(() => {
