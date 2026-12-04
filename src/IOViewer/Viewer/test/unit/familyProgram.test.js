@@ -119,6 +119,20 @@ test('a program that cannot start refuses every type and says why', async (t) =>
   assert.deepEqual(computed.build(1), { refusal: { code: 'failed', detail: 'no streams' } });
 });
 
+test('a computed type must fit the export vertex limit as a whole', async (t) => {
+  globalThis.familyTypeProgram = () => ({
+    compute: () => ({ elements: [{ id: 7, meshes: [triangle(42, 11)] }, { id: 9, meshes: [triangle(0, 13)] }] }),
+  });
+  t.after(() => delete globalThis.familyTypeProgram);
+  const base = page();
+  const computed = computedTypes(base, programDocument);
+  await computed.start();
+  base.meta.familyTypes.program.maxVertices = 6;
+  assert.equal(computed.build(1).data.meta.instances.count, 2);
+  base.meta.familyTypes.program.maxVertices = 5;
+  assert.deepEqual(computed.build(1), { refusal: { code: 'too-large', detail: '' } });
+});
+
 // What showFamilyType asks of the model.
 const recorder = (setData = () => {}) => {
   const calls = [];

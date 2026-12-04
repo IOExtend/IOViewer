@@ -321,6 +321,7 @@ public class FamilyTests
         var types = html.Meta.GetProperty("familyTypes");
         Assert.False(types.GetProperty("types")[1].TryGetProperty("refusal", out _));
         Assert.True(types.GetProperty("types")[2].TryGetProperty("refusal", out _));
+        Assert.False(types.GetProperty("program").TryGetProperty("maxVertices", out _));
         var materials = html.Meta.GetProperty("materials");
         var map = types.GetProperty("program").GetProperty("materials");
         Assert.Equal(["0", "5"], map.EnumerateObject().Select(entry => entry.Name));
@@ -329,6 +330,17 @@ public class FamilyTests
         Assert.Equal(data, Between(html.Html, "<script id=\"ioviewer-family-program\" type=\"application/json\">", "</script>"));
         int script = html.Html.IndexOf("<script>globalThis.familyTypeProgram = (json) => json;</script>", StringComparison.Ordinal);
         Assert.True(script >= 0 && script < html.Html.IndexOf("<script id=\"ioviewer-family-program\"", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void AFamilyProgramCarriesTheExportVertexLimit()
+    {
+        var doc = Family([], _ => new ViewerFamilyType { Name = "B" });
+        doc.FamilyTypes!.Program = new ViewerFamilyProgram("globalThis.familyTypeProgram = () => {};", "{}", []);
+
+        var html = ViewerHtml.Export(doc, new HtmlViewerOptions { MaxMeshVertices = 3 });
+
+        Assert.Equal(3, html.Meta.GetProperty("familyTypes").GetProperty("program").GetProperty("maxVertices").GetInt32());
     }
 
     [Fact]

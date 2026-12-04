@@ -125,8 +125,9 @@ function start(data, context) {
     lines.setClipping(planes, intersection);
   };
   syncPointClipping();
-  const hasMeshes = scene.slotCount > 0;
-  const canFillSections = hasMeshes && context.getContextAttributes()?.stencil === true;
+  const hasMeshes = scene.slotCount > 0 || switches;
+  let hasSectionMeshes = scene.slotCount > 0 && (!familyTypes || familyTypes.types[familyTypes.saved].instances.length > 0);
+  const canFillSections = context.getContextAttributes()?.stencil === true;
   let sectionCaps;
   const sectionGizmo = new SectionGizmo(sections, canvas);
   world.add(sectionGizmo.group); // outside scene.root: the picking id pass renders only the model
@@ -176,7 +177,7 @@ function start(data, context) {
       annotationsOverlay.update(controls.camera, rect, scene);
       motionDetail.begin(controls.camera, rect.height, performance.now());
       firstRender?.('renderStart');
-      if (sections.fill && canFillSections) {
+      if (sections.fill && canFillSections && hasSectionMeshes) {
         sectionCaps ??= new SectionCaps(scene, sections, scene.data);
         sectionCaps.render(renderer, world, controls.camera);
       } else renderer.render(world, controls.camera);
@@ -266,19 +267,21 @@ function start(data, context) {
   if (familyTypes) {
     mountFamilyTypes({
       shell: ui.shell, familyTypes, scene, computed, measure,
-      onChange: (index) => {
+      onChange: (index, refusal) => {
         // What the section caps and the measure tool keep of the geometry belongs to the data that was drawn.
         if (computed) {
           sectionCaps?.dispose();
           sectionCaps = undefined;
           measureSnap.use(scene.data);
         }
+        hasSectionMeshes = !refusal && scene.slotCount > 0
+          && ((computed && index !== familyTypes.saved) || familyTypes.types[index].instances.length > 0);
         sections.setModelBox(visibleBox());
         ui.propertiesPanel.setNote(index === familyTypes.saved ? '' : t('familyType.propertiesNote'));
       },
     });
   }
-  mountSections({ root: uiRoot, ...ui, sections, selection, canFill: canFillSections, hasMeshes });
+  mountSections({ root: uiRoot, ...ui, sections, selection, canFill: canFillSections, hasMeshes: () => hasSectionMeshes });
   const { meta } = data;
   const restoreLinkedModels = mountLinks({ ...ui, files: meta.linkedFiles ?? [], elements: meta.elements, scene });
   mountViews({ ...ui, controls, scene, sections, selection, restoreLinkedModels,

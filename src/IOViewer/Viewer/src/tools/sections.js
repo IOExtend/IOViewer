@@ -33,12 +33,13 @@ export class Sections extends EventTarget {
   // The model itself changed (another family type): offsets and extents follow its box, the planes stay where they are.
   // An empty box keeps the previous one.
   setModelBox(box) {
-    if (box.isEmpty()) return;
-    const center = box.getCenter(new THREE.Vector3());
-    const shift = this.center.clone().sub(center);
-    this.planes.forEach((plane, i) => (plane.offset += this.normal(i).dot(shift)));
-    this.modelBox.copy(box);
-    this.center.copy(center);
+    if (!box.isEmpty()) {
+      const center = box.getCenter(new THREE.Vector3());
+      const shift = this.center.clone().sub(center);
+      this.planes.forEach((plane, i) => (plane.offset += this.normal(i).dot(shift)));
+      this.modelBox.copy(box);
+      this.center.copy(center);
+    }
     this._changed(false);
   }
 

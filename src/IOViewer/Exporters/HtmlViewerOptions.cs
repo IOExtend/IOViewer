@@ -20,7 +20,8 @@ public sealed class HtmlViewerOptions
     /// Maximum total number of mesh vertices written to the viewer (each mesh counts the vertices it draws).
     /// When the model exceeds it, meshes are written in order while they fit, the rest are left out, and the
     /// viewer shows that the model was truncated. Meshes that only family types place come after the model's: a type
-    /// whose meshes do not all fit is listed without geometry. Defaults to <see cref="int.MaxValue"/> (no limit).
+    /// whose meshes do not all fit is listed without geometry. A type computed in the browser has the same limit
+    /// applied to its own meshes. Defaults to <see cref="int.MaxValue"/> (no limit).
     /// </summary>
     public int MaxMeshVertices { get; set; } = int.MaxValue;
 }

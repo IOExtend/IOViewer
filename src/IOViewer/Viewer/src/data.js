@@ -105,6 +105,7 @@ function familyTypes(value, count) {
 function familyProgram(meta) {
   const { saved, types, program } = meta.familyTypes;
   return program == null || (object(program) && object(program.materials) && program.materials[0] !== undefined
+    && (program.maxVertices === undefined || (Number.isSafeInteger(program.maxVertices) && program.maxVertices >= 0))
     && Object.values(program.materials).every((i) => Number.isInteger(i) && i >= 0 && i < meta.materials.length)
     && vector(meta.rtcOffset) && meta.points == null && meta.lines == null // a computed type replaces the geometries
     && types.every((type, k) => k === saved || type.instances.length === 0));

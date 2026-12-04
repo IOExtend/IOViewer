@@ -33,7 +33,8 @@ The model data is the IOScene scene model, referenced by the `IOViewer` package.
 - `ViewerFamilyTypes` holds the types next to the scene, which shows the type at `SavedIndex`. Each
   `ViewerFamilyType` has its parameters (`ViewerFamilyValue`, with a null text when there is no exact one) and either
   `Instances`, placing meshes of the scene or of `ViewerFamilyTypes.Geometries`, or a `RefusalCode`. A type whose
-  meshes exceed `HtmlViewerOptions.MaxMeshVertices` is listed with the code `too-large`.
+  meshes exceed `HtmlViewerOptions.MaxMeshVertices` is listed with the code `too-large`. For a type computed
+  in the browser, the full limit applies to that type's own meshes when selected.
   `ViewpointStates` adds optional state to saved cameras. `BcfTopics` holds imported summaries and viewpoints
   with cameras already in scene coordinates. `Title` reads and writes `Scene.Title`.
 - `ViewerSectionPlane`: Cutting plane defined by axis or custom normal. `Offset` is the signed distance in metres

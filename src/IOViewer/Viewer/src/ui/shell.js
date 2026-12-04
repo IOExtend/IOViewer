@@ -8,7 +8,7 @@ const ORDER = ['familyType', 'model', 'elements', 'views', 'sections', 'clashes'
 /**
  * Left icon rail with floating panels; one panel is open at a time and its active rail icon closes it.
  * registerPanel(name, { icon, title, render(body), visible = true }): `icon` is an SVG string from icons.js,
- * `render` fills the panel body once at registration, `visible: false` leaves the rail icon out (no data),
+ * `render` fills the panel body once at registration; the returned function controls the rail icon's visibility.
  * `onClose()` runs whenever the panel closes (its icon, its ×, or another panel opening).
  */
 export function createShell(root) {
@@ -70,6 +70,10 @@ export function createShell(root) {
     root.append(panel);
     panels.set(name, { button, panel, onClose });
     render(body);
+    return (visible) => {
+      if (!visible) closePanel(name);
+      button.hidden = !visible;
+    };
   }
 
   return { rail, openPanel, closePanel, registerPanel };

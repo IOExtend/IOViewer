@@ -80,7 +80,17 @@ export function computedTypes(base, doc = document) {
       try {
         if (failure) throw failure;
         const result = program.compute(index);
-        return result.refusal ? { refusal: result.refusal } : { data: familyTypeData(base, result) };
+        if (result.refusal) return { refusal: result.refusal };
+        let remaining = base.meta.familyTypes.program.maxVertices;
+        if (remaining !== undefined) {
+          for (const { meshes } of result.elements) {
+            for (const { positions } of meshes) {
+              remaining -= positions.length / 3;
+              if (remaining < 0) return { refusal: { code: 'too-large', detail: '' } };
+            }
+          }
+        }
+        return { data: familyTypeData(base, result) };
       } catch (error) {
         console.error(error); // the page stays usable, and the type says why it has no geometry
         return { refusal: { code: 'failed', detail: error.message } };

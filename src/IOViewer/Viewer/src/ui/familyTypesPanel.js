@@ -74,7 +74,7 @@ export function mountFamilyTypes({ shell, familyTypes, scene, computed, measure,
     const refusal = showFamilyType(scene, familyTypes, index, computed);
     measure.clear();
     describe(index, refusal);
-    onChange(index);
+    onChange(index, refusal);
   };
   select.addEventListener('change', () => {
     if (!computed) return choose();

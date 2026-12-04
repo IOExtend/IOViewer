@@ -426,6 +426,35 @@ test('the selection, hidden elements, section caps and measuring carry over to c
   expect(errors).toEqual([]);
 });
 
+test('section tools become usable when a computed type supplies the first meshes', async ({ page }) => {
+  const html = readFileSync(file('family-program'), 'utf8');
+  const metaBlock = /(<script id="ioviewer-meta" type="application\/json">)([^<]*)/;
+  const emptySaved = html.replace(metaBlock, (_, open, json) => {
+    const meta = JSON.parse(json);
+    meta.familyTypes.types[0].instances = [];
+    meta.instances.count = 0;
+    for (const key of ['geometry', 'material', 'element', 'matrix']) meta.instances[key].n = 0;
+    return open + JSON.stringify(meta);
+  });
+  expect(emptySaved).not.toBe(html);
+  writeFileSync(file('family-program-empty-saved'), emptySaved);
+  const errors = await open(page, 'family-program-empty-saved');
+  const sectionRail = page.locator('.ioviewer-rail-button[data-panel="sections"]');
+  const plane = page.locator('[data-tool="plane"]');
+  await expect(sectionRail).toBeHidden();
+  await expect(plane).toBeDisabled();
+
+  await typeSelect(page).selectOption('1');
+  await expect(sectionRail).toBeVisible();
+  await expect(plane).toBeEnabled();
+  await plane.click();
+  const fill = page.getByRole('checkbox', { name: 'Заливка срезов' });
+  await expect(fill).toBeEnabled();
+  await fill.check();
+  await expect(fill).toBeChecked();
+  expect(errors).toEqual([]);
+});
+
 test('a type the program refuses or fails on shows nothing and says why', async ({ page }) => {
   const errors = await open(page, 'family-program');
   await typeSelect(page).selectOption('2');

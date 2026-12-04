@@ -1226,6 +1226,8 @@ internal sealed class ViewerPayloadWriter
         if (_familyTypes.Program is not null)
         {
             w.WriteStartObject("program");
+            if (_options.MaxMeshVertices != int.MaxValue)
+                w.WriteNumber("maxVertices", Math.Max(0, _options.MaxMeshVertices));
             w.WriteStartObject("materials");
             foreach (var (id, index) in _programMaterials) w.WriteNumber(id.ToString(CultureInfo.InvariantCulture), index);
             w.WriteEndObject();

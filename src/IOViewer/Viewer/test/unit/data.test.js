@@ -338,8 +338,10 @@ test('a family with a program names its materials, and its other types have no i
     readModelMeta({ getElementById: () => ({ textContent: JSON.stringify({ ...meta, familyTypes, ...extra }) }) });
   const valid = { saved: 0, types: [saved, other], program };
   assert.equal(read(valid).familyTypes.program.materials['4376'], 0);
+  assert.equal(read({ ...valid, program: { ...program, maxVertices: 0 } }).familyTypes.program.maxVertices, 0);
   for (const familyTypes of [
     ...[1, {}, { materials: [0] }].map((value) => ({ ...valid, program: value })),
+    ...[-1, 1.5, '3', null].map((maxVertices) => ({ ...valid, program: { ...program, maxVertices } })),
     ...[{}, { 5: 0 }, { 0: 1 }, { 0: -1 }, { 0: 0.5 }, { 0: '0' }].map((materials) => ({ ...valid, program: { materials } })),
     { ...valid, types: [saved, { ...other, instances: [0] }] },
   ]) {
