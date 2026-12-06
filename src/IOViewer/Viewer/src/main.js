@@ -47,8 +47,13 @@ try {
   const meta = readModelMeta(document, startup);
   if (meta.title) document.title = meta.title;
   const context = canvas.getContext('webgl2', { antialias: true, stencil: true });
-  if (context) start(loadModelData(document, startup, meta), context);
-  else showMessage(t('noWebGL'));
+  if (context) {
+    const data = loadModelData(document, startup, meta);
+    // Large encoded geometry can exhaust Chromium's memory when focus moves into the model tree.
+    // The data reader keeps the detached element for on-demand reads by tools.
+    document.getElementById('ioviewer-bin').remove();
+    start(data, context);
+  } else showMessage(t('noWebGL'));
 } catch (error) {
   if (!(error instanceof ModelDataError)) throw error;
   showMessage(t('badData'));

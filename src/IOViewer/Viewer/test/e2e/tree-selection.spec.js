@@ -89,6 +89,7 @@ test('Shift selects only expanded rows in a range and Space offers the same choi
 
 test('a filtered range includes matches outside the rendered rows', async ({ page }) => {
   const { row, tree, search } = await openTree(page, 'large');
+  await expect(page.locator('#ioviewer-bin')).toHaveCount(0);
   await search.fill('Pipe 1');
   await row(/^Pipe 1\b/).click({ modifiers: ['Control'] });
   await tree.evaluate((viewport) => { viewport.scrollTop = viewport.scrollHeight; });
