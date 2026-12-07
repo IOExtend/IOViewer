@@ -248,10 +248,6 @@ internal sealed class ViewerPayloadWriter
             {
                 throw new InvalidDataException($"Geometry id {geometry.Id} is used by more than one geometry.");
             }
-            if (geometry.Topology == SceneTopology.Triangles) CheckIndices(geometry.Indices, geometry.Vertices.Count, $"Geometry {geometry.Id}");
-            if (!geometry.Vertices.All(IsFinite) || geometry.Normals?.All(IsFinite) == false
-                || geometry.UVs?.All(uv => double.IsFinite(uv.X) && double.IsFinite(uv.Y)) == false)
-                throw new InvalidDataException($"Geometry {geometry.Id} has a non-finite vertex, normal or UV coordinate.");
         }
 
         // Link instances of each geometry for the bounds pass, with zero marking the end of each chain.
@@ -298,7 +294,7 @@ internal sealed class ViewerPayloadWriter
             if (!elementIndex.TryAdd(id, i)) throw new InvalidDataException($"Element id {id} is used by more than one element.");
         }
 
-        _bounds = ComputeBounds(uses, previousPlacement);
+        _bounds = ValidateAndComputeBounds(uses, previousPlacement);
         _rtcOffset = _bounds.IsEmpty ? Vector3d.Zero : _bounds.Center;
         if (!IsFinite(_rtcOffset) || !_bounds.IsEmpty && (!IsFinite(_bounds.Min - _rtcOffset) || !IsFinite(_bounds.Max - _rtcOffset)))
             throw new InvalidDataException("The scene bounds are not finite in viewer coordinates.");
@@ -365,38 +361,69 @@ internal sealed class ViewerPayloadWriter
         public double MaxScale;
     }
 
-    private BoundingBox3d ComputeBounds(Dictionary<int, GeometryUses> uses, int[] previousPlacement)
+    private BoundingBox3d ValidateAndComputeBounds(Dictionary<int, GeometryUses> uses, int[] previousPlacement)
     {
-        double minX = double.PositiveInfinity, minY = double.PositiveInfinity, minZ = double.PositiveInfinity;
-        double maxX = double.NegativeInfinity, maxY = double.NegativeInfinity, maxZ = double.NegativeInfinity;
-        // Visiting every placement of a geometry together keeps its vertices in the reader's decoded record cache.
+        var bounds = BoundingBox3d.Empty;
+        // Validate and measure one geometry at a time while the reader's decoded record is still available.
         foreach (var geometry in _scene.Geometries)
         {
-            if (!uses.TryGetValue(geometry.Id, out var use)) continue;
             var vertices = geometry.Vertices;
+            if (geometry.Topology == SceneTopology.Triangles) CheckIndices(geometry.Indices, vertices.Count, $"Geometry {geometry.Id}");
+            if (!vertices.All(IsFinite) || geometry.Normals?.All(IsFinite) == false
+                || geometry.UVs?.All(uv => double.IsFinite(uv.X) && double.IsFinite(uv.Y)) == false)
+                throw new InvalidDataException($"Geometry {geometry.Id} has a non-finite vertex, normal or UV coordinate.");
+            if (vertices.Count == 0 || !uses.TryGetValue(geometry.Id, out var use)) continue;
+
+            Transform3d? previous = null;
+            var projected = BoundingBox3d.Empty;
             for (int placement = use.LastPlacement; placement != 0; placement = previousPlacement[placement - 1])
             {
                 var transform = _scene.Instances[placement - 1].Transform ?? Transform3d.Identity;
-                foreach (var vertex in vertices)
+                if (previous is not { } last || !SameAxes(last, transform))
                 {
-                    var p = transform.Apply(vertex);
-                    minX = Math.Min(minX, p.X); minY = Math.Min(minY, p.Y); minZ = Math.Min(minZ, p.Z);
-                    maxX = Math.Max(maxX, p.X); maxY = Math.Max(maxY, p.Y); maxZ = Math.Max(maxZ, p.Z);
+                    previous = transform;
+                    projected = ProjectBounds(vertices, transform);
                 }
+                // Translation is applied last and is monotone on each axis, so it commutes with taking extrema.
+                bounds = bounds.Encapsulate(new BoundingBox3d(projected.Min + transform.Translation, projected.Max + transform.Translation));
             }
+        }
+        return bounds;
+    }
+
+    private static BoundingBox3d ProjectBounds(IReadOnlyList<Vector3d> vertices, Transform3d t)
+    {
+        double minX = double.PositiveInfinity, minY = double.PositiveInfinity, minZ = double.PositiveInfinity;
+        double maxX = double.NegativeInfinity, maxY = double.NegativeInfinity, maxZ = double.NegativeInfinity;
+        foreach (var vertex in vertices)
+        {
+            // Keep the order of operations in Transform3d.Apply, including the signs of zero.
+            var p = t.XAxis * vertex.X + t.YAxis * vertex.Y + t.ZAxis * vertex.Z;
+            minX = Math.Min(minX, p.X); minY = Math.Min(minY, p.Y); minZ = Math.Min(minZ, p.Z);
+            maxX = Math.Max(maxX, p.X); maxY = Math.Max(maxY, p.Y); maxZ = Math.Max(maxZ, p.Z);
         }
         return new BoundingBox3d(new(minX, minY, minZ), new(maxX, maxY, maxZ));
     }
 
+    private static bool SameAxes(Transform3d a, Transform3d b) =>
+        SameBits(a.XAxis, b.XAxis) && SameBits(a.YAxis, b.YAxis) && SameBits(a.ZAxis, b.ZAxis);
+
+    private static bool SameBits(Vector3d a, Vector3d b) =>
+        BitConverter.DoubleToInt64Bits(a.X) == BitConverter.DoubleToInt64Bits(b.X)
+        && BitConverter.DoubleToInt64Bits(a.Y) == BitConverter.DoubleToInt64Bits(b.Y)
+        && BitConverter.DoubleToInt64Bits(a.Z) == BitConverter.DoubleToInt64Bits(b.Z);
+
     private static void CheckIndices(IReadOnlyList<int> indices, int vertexCount, string owner)
     {
-        for (int i = 0; i < indices.Count; i++)
+        int i = 0;
+        foreach (int index in indices)
         {
-            if ((uint)indices[i] >= (uint)vertexCount)
+            if ((uint)index >= (uint)vertexCount)
             {
                 throw new InvalidDataException(
-                    $"{owner}: index {indices[i]} at position {i} is outside the {vertexCount} vertices.");
+                    $"{owner}: index {index} at position {i} is outside the {vertexCount} vertices.");
             }
+            i++;
         }
     }
 
@@ -412,12 +439,12 @@ internal sealed class ViewerPayloadWriter
         var bounds = BoundingBox3d.Empty;
         foreach (var v in vertices) bounds = bounds.Encapsulate(v);
         BoundingBox3d Local(Vector3d origin) => bounds.IsEmpty ? bounds : new BoundingBox3d(bounds.Min - origin, bounds.Max - origin);
-        if (quantize && GeometryQuantizer.TryQuantize(vertices, out var origin, out var q))
+        var min = bounds.IsEmpty ? Vector3d.Zero : bounds.Min;
+        var origin = GeometryQuantizer.Snap(min);
+        if (quantize && GeometryQuantizer.TryQuantize(vertices, origin, out var q))
         {
             return (AddGeometry(q, null, Vector3d.Zero, indices, normals, uvs, Local(origin)), origin);
         }
-        var min = bounds.IsEmpty ? Vector3d.Zero : bounds.Min;
-        origin = new Vector3d(GeometryQuantizer.Snap(min.X), GeometryQuantizer.Snap(min.Y), GeometryQuantizer.Snap(min.Z));
         return (AddGeometry(null, Floats(vertices, origin), null, indices, normals, uvs, Local(origin)), origin);
     }
 
@@ -459,7 +486,8 @@ internal sealed class ViewerPayloadWriter
         int geometry;
         Vector3d translation;
         var box = shape.Box;
-        if (GeometryQuantizer.TryQuantize(shape.Rtc, out var origin, out var q))
+        var origin = GeometryQuantizer.Snap(shape.Min);
+        if (GeometryQuantizer.TryQuantize(shape.Rtc, origin, out var q))
         {
             var local = box.IsEmpty ? box : new BoundingBox3d(box.Min - origin, box.Max - origin);
             (geometry, translation) = (AddGeometry(q, null, Vector3d.Zero, shape.Indices, shape.Normals, shape.Uvs, local), origin);
@@ -480,17 +508,19 @@ internal sealed class ViewerPayloadWriter
         var vertices = mesh.Vertices;
         var rtc = new Vector3d[vertices.Count];
         var box = BoundingBox3d.Empty;
-        for (int i = 0; i < rtc.Length; i++)
+        int vertexIndex = 0;
+        foreach (var vertex in vertices)
         {
-            rtc[i] = transform.Apply(vertices[i]) - _rtcOffset;
-            box = box.Encapsulate(rtc[i]);
+            var point = transform.Apply(vertex) - _rtcOffset;
+            rtc[vertexIndex++] = point;
+            box = box.Encapsulate(point);
         }
         var min = box.IsEmpty ? Vector3d.Zero : box.Min;
 
         short[]? normals = null;
         if (mesh.Normals is { } n && n.Count == vertices.Count)
         {
-            normals = GeometryQuantizer.OctEncode(placement is null ? n : [.. n.Select(v => TransformNormal(transform, v))]);
+            normals = GeometryQuantizer.OctEncode(n, placement);
         }
 
         // A mirroring transform (det < 0, as in TransformNormal) turns the triangles inside out unless their winding is
@@ -505,22 +535,15 @@ internal sealed class ViewerPayloadWriter
         return new OwnShape(rtc, box, min, Floats(rtc, min), indices, normals, Uvs(mesh.UVs, vertices.Count));
     }
 
-    // Multiplies by the inverse transpose of the linear part, so normals stay perpendicular under any affine map.
-    private static Vector3d TransformNormal(Transform3d t, Vector3d n)
-    {
-        var bc = Vector3d.Cross(t.YAxis, t.ZAxis);
-        var r = bc * n.X + Vector3d.Cross(t.ZAxis, t.XAxis) * n.Y + Vector3d.Cross(t.XAxis, t.YAxis) * n.Z;
-        return (Vector3d.Dot(t.XAxis, bc) < 0 ? -r : r).Normalized();
-    }
-
     private static float[]? Uvs(IReadOnlyList<Vector2d>? uvs, int vertexCount)
     {
         if (uvs is null || uvs.Count != vertexCount) return null;
         var result = new float[uvs.Count * 2];
-        for (int i = 0; i < uvs.Count; i++)
+        int i = 0;
+        foreach (var uv in uvs)
         {
-            result[i * 2] = (float)uvs[i].X;
-            result[i * 2 + 1] = (float)uvs[i].Y;
+            result[i++] = (float)uv.X;
+            result[i++] = (float)uv.Y;
         }
         return result;
     }
@@ -547,12 +570,14 @@ internal sealed class ViewerPayloadWriter
         if (vertexCount <= ushort.MaxValue)
         {
             indices16 = new ushort[indices.Count];
-            for (int i = 0; i < indices.Count; i++) indices16[i] = (ushort)indices[i];
+            int i = 0;
+            foreach (int index in indices) indices16[i++] = (ushort)index;
         }
         else
         {
             indices32 = new uint[indices.Count];
-            for (int i = 0; i < indices.Count; i++) indices32[i] = (uint)indices[i];
+            int i = 0;
+            foreach (int index in indices) indices32[i++] = (uint)index;
         }
 
         var hasher = new HashCode();

@@ -14,22 +14,16 @@ internal static class GeometryQuantizer
     /// <summary>The grid point at or below <paramref name="v"/>.</summary>
     public static double Snap(double v) => Math.Floor(v / Step) * Step;
 
+    public static Vector3d Snap(Vector3d v) => new(Snap(v.X), Snap(v.Y), Snap(v.Z));
+
     /// <summary>
     /// Quantizes <paramref name="v"/> to <c>q = round((v - origin) / Step)</c> per coordinate, with
-    /// <c>origin = Snap(min)</c>, so <c>origin + q·Step</c> is within <see cref="Step"/>/2 of each input coordinate.
+    /// <paramref name="origin"/> is <c>Snap(min)</c>, so <c>origin + q·Step</c> is within <see cref="Step"/>/2 of each input coordinate.
     /// Returns false (and an empty <paramref name="q"/>) when an offset needs more than 65535 steps (about 64 m) or a
     /// coordinate is not finite.
     /// </summary>
-    public static bool TryQuantize(ReadOnlySpan<Vector3d> v, out Vector3d origin, out ushort[] q)
+    public static bool TryQuantize(ReadOnlySpan<Vector3d> v, Vector3d origin, out ushort[] q)
     {
-        double minX = double.PositiveInfinity, minY = double.PositiveInfinity, minZ = double.PositiveInfinity;
-        foreach (var p in v)
-        {
-            minX = Math.Min(minX, p.X);
-            minY = Math.Min(minY, p.Y);
-            minZ = Math.Min(minZ, p.Z);
-        }
-        origin = v.IsEmpty ? Vector3d.Zero : new Vector3d(Snap(minX), Snap(minY), Snap(minZ));
         q = [];
         var steps = new ushort[v.Length * 3];
         for (int i = 0; i < v.Length; i++)
@@ -58,18 +52,38 @@ internal static class GeometryQuantizer
     /// <c>(x, y) = ((1-|y|)·sgn x, (1-|x|)·sgn y)</c> with sgn(0) = +1; then <c>round(clamp(·, -1, 1)·32767)</c>,
     /// halves away from zero. A zero or non-finite normal has no direction and is written as (0, 0), i.e. +Z.
     /// </summary>
-    public static short[] OctEncode(IReadOnlyList<Vector3d> n)
+    public static short[] OctEncode(IReadOnlyList<Vector3d> n, Transform3d? placement = null)
     {
-        var result = new short[n.Count * 2];
-        for (int i = 0; i < n.Count; i++)
+        Vector3d xAxis = default, yAxis = default, zAxis = default;
+        bool mirrored = false;
+        if (placement is { } frame)
         {
-            var v = n[i];
+            // Cofactor columns transform normals by the inverse transpose up to a common scale. Preserve
+            // the direction and the existing normalization threshold under mirrored and singular transforms.
+            xAxis = Vector3d.Cross(frame.YAxis, frame.ZAxis);
+            yAxis = Vector3d.Cross(frame.ZAxis, frame.XAxis);
+            zAxis = Vector3d.Cross(frame.XAxis, frame.YAxis);
+            mirrored = Vector3d.Dot(frame.XAxis, xAxis) < 0;
+        }
+        var result = new short[n.Count * 2];
+        int offset = 0;
+        foreach (var normal in n)
+        {
+            var v = normal;
+            if (placement.HasValue)
+            {
+                var transformed = xAxis * v.X + yAxis * v.Y + zAxis * v.Z;
+                v = (mirrored ? -transformed : transformed).Normalized();
+            }
             double sum = Math.Abs(v.X) + Math.Abs(v.Y) + Math.Abs(v.Z);
-            if (!(sum > 0) || double.IsInfinity(sum)) continue;
-            double x = v.X / sum, y = v.Y / sum;
-            if (v.Z < 0) (x, y) = ((1 - Math.Abs(y)) * Sign(x), (1 - Math.Abs(x)) * Sign(y));
-            result[i * 2] = Snorm(x);
-            result[i * 2 + 1] = Snorm(y);
+            if (sum > 0 && !double.IsInfinity(sum))
+            {
+                double x = v.X / sum, y = v.Y / sum;
+                if (v.Z < 0) (x, y) = ((1 - Math.Abs(y)) * Sign(x), (1 - Math.Abs(x)) * Sign(y));
+                result[offset] = Snorm(x);
+                result[offset + 1] = Snorm(y);
+            }
+            offset += 2;
         }
         return result;
     }

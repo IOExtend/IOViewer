@@ -825,17 +825,20 @@ public class HtmlViewerExporterTests
         scene.Place(first);
         scene.Place(triangle);
         scene.Place(second, Transform3d.Translate(new(0, 3, -12)));
-        scene.Place(first, new Transform3d(new(1, 2, 0), new(-3, 0, 1), new(0, 0, 1), new(6, 0, 6)));
+        var shear = new Transform3d(new(1, 2, 0), new(-3, 0, 1), new(0, 0, 1), new(6, 0, 6));
+        scene.Place(first, shear);
+        scene.Place(first, shear with { Translation = new(17, -22, 3) });
         scene.Place(triangle, Transform3d.Translate(new(5, 0, 0)));
         scene.Place(second, Transform3d.Translate(new(-20, 0, 0)));
+        scene.Place(scene.Geometry([], []), Transform3d.Translate(new(1e20, 0, 0)));
         var expected = scene.ComputeBounds();
         reads.Clear();
 
         HtmlViewerExporter.Export(scene, output, new HtmlViewerOptions { BinaryScratch = binary });
         var view = ViewerHtml.Parse(Encoding.UTF8.GetString(output.ToArray()));
 
-        Assert.Equal([1, 2, 1, 1, 2, 2], reads);
-        Assert.Equal([1, 4], view.Instances("element"));
+        Assert.Equal([1, 1, 1, 2, 2], reads);
+        Assert.Equal([1, 5, 7], view.Instances("element"));
         var center = expected.Center;
         Assert.Equal([center.X, center.Y, center.Z], Vec(view.Meta.GetProperty("rtcOffset")));
         var min = expected.Min - center;
