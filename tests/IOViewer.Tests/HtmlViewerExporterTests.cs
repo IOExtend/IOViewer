@@ -810,11 +810,18 @@ public class HtmlViewerExporterTests
     {
         var scene = TestScenes.Empty();
         var reads = new List<int>();
-        var first = scene.Geometry(new TrackedVertices([new(1, 2, 3), new(3, 1, 2)], reads, 1), [0, 1],
+        using var output = new MemoryStream();
+        using var binary = new MemoryStream();
+        void Read(int id)
+        {
+            Assert.Equal(0, output.Length); // Browser OPFS can release the source geometry at the first HTML write.
+            if (id != 0) reads.Add(id);
+        }
+        var first = scene.Geometry(new TrackedVertices([new(1, 2, 3), new(3, 1, 2)], Read, 1), [0, 1],
             topology: SceneTopology.Lines);
-        var second = scene.Geometry(new TrackedVertices([new(4, 1, 3), new(6, 3, 7)], reads, 2), [0, 1],
+        var second = scene.Geometry(new TrackedVertices([new(4, 1, 3), new(6, 3, 7)], Read, 2), [0, 1],
             topology: SceneTopology.Lines);
-        var triangle = scene.Geometry(CubeVertices, CubeIndices);
+        var triangle = scene.Geometry(new TrackedVertices(CubeVertices, Read, 0), CubeIndices);
         scene.Place(first);
         scene.Place(triangle);
         scene.Place(second, Transform3d.Translate(new(0, 3, -12)));
@@ -824,7 +831,8 @@ public class HtmlViewerExporterTests
         var expected = scene.ComputeBounds();
         reads.Clear();
 
-        var view = ViewerHtml.Export(new ViewerDocument(scene));
+        HtmlViewerExporter.Export(scene, output, new HtmlViewerOptions { BinaryScratch = binary });
+        var view = ViewerHtml.Parse(Encoding.UTF8.GetString(output.ToArray()));
 
         Assert.Equal([1, 2, 1, 1, 2, 2], reads);
         Assert.Equal([1, 4], view.Instances("element"));
@@ -837,14 +845,21 @@ public class HtmlViewerExporterTests
         Assert.Equal([max.X, max.Y, max.Z], Vec(box.GetProperty("max")));
     }
 
-    private sealed class TrackedVertices(Vector3d[] vertices, List<int> reads, int id) : IReadOnlyList<Vector3d>
+    private sealed class TrackedVertices(Vector3d[] vertices, Action<int> read, int id) : IReadOnlyList<Vector3d>
     {
         public int Count => vertices.Length;
-        public Vector3d this[int index] => vertices[index];
+        public Vector3d this[int index]
+        {
+            get
+            {
+                read(id);
+                return vertices[index];
+            }
+        }
 
         public IEnumerator<Vector3d> GetEnumerator()
         {
-            reads.Add(id);
+            read(id);
             return ((IEnumerable<Vector3d>)vertices).GetEnumerator();
         }
 
