@@ -369,14 +369,17 @@ internal sealed class ViewerPayloadWriter
         {
             var vertices = geometry.Vertices;
             if (geometry.Topology == SceneTopology.Triangles) CheckIndices(geometry.Indices, vertices.Count, $"Geometry {geometry.Id}");
-            if (!vertices.All(IsFinite) || geometry.Normals?.All(IsFinite) == false
+            int placement = vertices.Count == 0 ? 0 : uses.GetValueOrDefault(geometry.Id).LastPlacement;
+            Transform3d? previous = placement == 0 ? null : _scene.Instances[placement - 1].Transform ?? Transform3d.Identity;
+            var projected = previous is { } first ? ProjectBounds(vertices, first) : BoundingBox3d.Empty;
+            // Every vertex component contributes to the projection. Non-finite inputs propagate through the
+            // extrema, and finite inputs can overflow, so check the original vertices only when needed.
+            if (((!IsFinite(projected.Min) || !IsFinite(projected.Max)) && !vertices.All(IsFinite))
+                || geometry.Normals?.All(IsFinite) == false
                 || geometry.UVs?.All(uv => double.IsFinite(uv.X) && double.IsFinite(uv.Y)) == false)
                 throw new InvalidDataException($"Geometry {geometry.Id} has a non-finite vertex, normal or UV coordinate.");
-            if (vertices.Count == 0 || !uses.TryGetValue(geometry.Id, out var use)) continue;
 
-            Transform3d? previous = null;
-            var projected = BoundingBox3d.Empty;
-            for (int placement = use.LastPlacement; placement != 0; placement = previousPlacement[placement - 1])
+            for (; placement != 0; placement = previousPlacement[placement - 1])
             {
                 var transform = _scene.Instances[placement - 1].Transform ?? Transform3d.Identity;
                 if (previous is not { } last || !SameAxes(last, transform))

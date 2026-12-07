@@ -456,6 +456,8 @@ public class HtmlViewerExporterTests
 
     [Theory]
     [InlineData("vertex", "Geometry 1")]
+    [InlineData("unused vertex", "Geometry 1")]
+    [InlineData("projection overflow", "The scene bounds")]
     [InlineData("viewpoint", "Viewpoint")]
     [InlineData("grid", "Grid line")]
     [InlineData("clash", "Clash")]
@@ -467,7 +469,15 @@ public class HtmlViewerExporterTests
         switch (field)
         {
             case "vertex":
+                doc.Scene.Geometries[0].Vertices = [new(double.PositiveInfinity, 0, 0), new(1, 0, 0), new(0, 1, 0), new(1, 1, 0)];
+                break;
+            case "unused vertex":
                 doc.Scene.Geometries[0].Vertices = [new(double.NaN, 0, 0), new(1, 0, 0), new(0, 1, 0), new(1, 1, 0)];
+                doc.Scene.Instances.Clear();
+                break;
+            case "projection overflow":
+                doc.Scene.Geometries[0].Vertices = [new(double.MaxValue, 0, 0), new(1, 0, 0), new(0, 1, 0), new(1, 1, 0)];
+                doc.Scene.Instances[0].Transform = new(Vector3d.UnitX * 2, Vector3d.UnitY, Vector3d.UnitZ, Vector3d.Zero);
                 break;
             case "viewpoint":
                 doc.Scene.Viewpoints[0].Camera.Target = new(0, double.PositiveInfinity, 0);
@@ -837,7 +847,7 @@ public class HtmlViewerExporterTests
         HtmlViewerExporter.Export(scene, output, new HtmlViewerOptions { BinaryScratch = binary });
         var view = ViewerHtml.Parse(Encoding.UTF8.GetString(output.ToArray()));
 
-        Assert.Equal([1, 1, 1, 2, 2], reads);
+        Assert.Equal([1, 1, 2], reads); // One read for each run of placements with the same axes.
         Assert.Equal([1, 5, 7], view.Instances("element"));
         var center = expected.Center;
         Assert.Equal([center.X, center.Y, center.Z], Vec(view.Meta.GetProperty("rtcOffset")));
