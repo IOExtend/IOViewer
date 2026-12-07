@@ -52,16 +52,22 @@ export function mountProperties(container, selection, data) {
     }
     const [index] = selection.values();
     const element = data.meta.elements[index];
+    const loadExternal = globalThis.IOVIEWER_LOAD_PROPERTIES;
     title.textContent = element.name || `#${element.id}`;
     body.append(fieldsOf(element));
-    if (!data.loadProperties) {
+    if (!data.loadProperties && !loadExternal) {
       appendGroups(data.props(element.id));
       return;
     }
     const controller = new AbortController();
     pending = controller;
     body.setAttribute('aria-busy', 'true');
-    data.loadProperties(index, controller.signal).then((loaded) => {
+    const read = data.loadProperties?.(index, controller.signal);
+    const details = loadExternal
+      ? Promise.all([read, loadExternal(element.id, controller.signal)])
+          .then(([loaded, properties]) => ({ ...loaded, properties }))
+      : read;
+    details.then((loaded) => {
       if (controller.signal.aborted || !loaded) return;
       title.textContent = loaded.name || element.name || `#${element.id}`;
       body.replaceChildren(fieldsOf({ ...element, ...loaded }));
