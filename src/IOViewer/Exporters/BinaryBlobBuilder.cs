@@ -24,14 +24,27 @@ internal readonly record struct BlobView(long Offset, int Count, string Type)
 /// </summary>
 internal sealed class BinaryBlobBuilder
 {
-    private readonly ArrayBufferWriter<byte> _buffer = new();
+    private const int ChunkSize = 3 * 16 * 1024;
+    private readonly ArrayBufferWriter<byte>? _buffer;
+    private readonly Stream? _scratch;
+    private byte[]? _comparison;
+    private long _length;
 
-    public BinaryBlobBuilder()
+    public BinaryBlobBuilder(Stream? scratch = null)
     {
         if (!BitConverter.IsLittleEndian)
         {
             throw new PlatformNotSupportedException("The viewer payload is written on little-endian platforms only.");
         }
+        if (scratch is null)
+        {
+            _buffer = new ArrayBufferWriter<byte>();
+        }
+        else if (!scratch.CanRead || !scratch.CanWrite || !scratch.CanSeek || scratch.Length != 0 || scratch.Position != 0)
+        {
+            throw new ArgumentException("The binary scratch stream must be empty, readable, writable, and seekable at position zero.", nameof(scratch));
+        }
+        _scratch = scratch;
     }
 
     public BlobView Add(ReadOnlySpan<float> values) => Add(values, "f32");
@@ -44,38 +57,82 @@ internal sealed class BinaryBlobBuilder
 
     public BlobView Add(ReadOnlySpan<int> values) => Add(values, "i32");
 
-    /// <summary>Returns the bytes of a previously added array.</summary>
-    public ReadOnlySpan<byte> Bytes(BlobView view)
+    /// <summary>Compares the bytes of a previously added array with the proposed replacement.</summary>
+    public bool Matches(BlobView view, ReadOnlySpan<byte> expected)
     {
         int size = view.Type is "u16" or "i16" ? 2 : 4;
-        return _buffer.WrittenSpan.Slice(checked((int)view.Offset), view.Count * size);
+        if (expected.Length != (long)view.Count * size) return false;
+        if (_scratch is null)
+            return expected.SequenceEqual(_buffer!.WrittenSpan.Slice(checked((int)view.Offset), expected.Length));
+
+        _comparison ??= new byte[ChunkSize];
+        _scratch.Position = view.Offset;
+        while (!expected.IsEmpty)
+        {
+            var part = _comparison.AsSpan(0, Math.Min(expected.Length, _comparison.Length));
+            _scratch.ReadExactly(part);
+            if (!expected[..part.Length].SequenceEqual(part)) return false;
+            expected = expected[part.Length..];
+        }
+        return true;
     }
 
     /// <summary>Writes the whole blob to <paramref name="output"/> as base64 in chunks.</summary>
     public void WriteBase64(Stream output)
     {
-        const int chunk = 3 * 16 * 1024;
-        var source = _buffer.WrittenSpan;
-        var encoded = ArrayPool<byte>.Shared.Rent(Base64.GetMaxEncodedToUtf8Length(chunk));
+        var encoded = ArrayPool<byte>.Shared.Rent(Base64.GetMaxEncodedToUtf8Length(ChunkSize));
+        byte[]? input = null;
         try
         {
-            while (!source.IsEmpty)
+            if (_scratch is not null)
             {
-                var part = source[..Math.Min(chunk, source.Length)];
-                Base64.EncodeToUtf8(part, encoded, out _, out int written, isFinalBlock: part.Length == source.Length);
+                input = ArrayPool<byte>.Shared.Rent(ChunkSize);
+                _scratch.Position = 0;
+            }
+            for (long offset = 0; offset < _length;)
+            {
+                int count = (int)Math.Min(ChunkSize, _length - offset);
+                ReadOnlySpan<byte> part;
+                if (_scratch is not null)
+                {
+                    var bytes = input.AsSpan(0, count);
+                    _scratch.ReadExactly(bytes);
+                    part = bytes;
+                }
+                else
+                {
+                    part = _buffer!.WrittenSpan.Slice((int)offset, count);
+                }
+                offset += count;
+                Base64.EncodeToUtf8(part, encoded, out _, out int written, isFinalBlock: offset == _length);
                 output.Write(encoded, 0, written);
-                source = source[part.Length..];
             }
         }
         finally
         {
             ArrayPool<byte>.Shared.Return(encoded);
+            if (input is not null) ArrayPool<byte>.Shared.Return(input);
         }
     }
 
     private BlobView Add<T>(ReadOnlySpan<T> values, string type) where T : unmanaged
     {
-        int written = _buffer.WrittenCount;
+        if (_scratch is not null)
+        {
+            long scratchOffset = checked(_length + 3) & ~3L;
+            long length = checked(scratchOffset + (long)values.Length * Unsafe.SizeOf<T>());
+            if (length > (1L << 53) - 1)
+                throw new InvalidDataException("The HTML viewer binary offsets must fit in JavaScript integers.");
+            if (_scratch.Position != _length) _scratch.Position = _length;
+            int padding = (int)(scratchOffset - _length);
+            ReadOnlySpan<byte> zeros = [0, 0, 0];
+            if (padding != 0) _scratch.Write(zeros[..padding]);
+            _scratch.Write(MemoryMarshal.AsBytes(values));
+            _length = length;
+            return new BlobView(scratchOffset, values.Length, type);
+        }
+
+        int written = _buffer!.WrittenCount;
         var (offset, end) = CheckAppend(written, values.Length, Unsafe.SizeOf<T>());
         int added = end - written;
         if (added > 0)
@@ -86,6 +143,7 @@ internal sealed class BinaryBlobBuilder
             MemoryMarshal.AsBytes(values).CopyTo(target[padding..]);
             _buffer.Advance(added);
         }
+        _length = end;
         return new BlobView(offset, values.Length, type);
     }
 

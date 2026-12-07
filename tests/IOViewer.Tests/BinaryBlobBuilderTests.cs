@@ -33,17 +33,39 @@ public class BinaryBlobBuilderTests
         Assert.Equal($"The HTML viewer binary buffer requires {required} bytes, exceeding the limit of {int.MaxValue} bytes.", error.Message);
     }
 
-    [Fact]
-    public void Add_PreservesTypedOffsetsAndZeroPadding()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Add_PreservesTypedOffsetsAndZeroPadding(bool useScratch)
     {
-        var blob = new BinaryBlobBuilder();
+        using var scratch = useScratch ? new MemoryStream() : null;
+        var blob = new BinaryBlobBuilder(scratch);
         Assert.Equal(new BlobView(0, 1, "i16"), blob.Add(new short[] { -1 }));
         Assert.Equal(new BlobView(4, 0, "u16"), blob.Add(ReadOnlySpan<ushort>.Empty));
+        Assert.True(blob.Matches(new BlobView(0, 1, "i16"), [255, 255]));
+        Assert.False(blob.Matches(new BlobView(0, 1, "i16"), [255, 254]));
         Assert.Equal(new BlobView(4, 1, "f32"), blob.Add(new float[] { 1 }));
 
         using var output = new MemoryStream();
         blob.WriteBase64(output);
         byte[] expected = [255, 255, 0, 0, 0, 0, 128, 63];
         Assert.Equal(expected, Convert.FromBase64String(Encoding.ASCII.GetString(output.ToArray())));
+    }
+
+    [Fact]
+    public void Scratch_StreamsTheSameBase64AcrossChunksAndPreservesTheCallerStream()
+    {
+        using var scratch = new MemoryStream();
+        using var actual = new MemoryStream();
+        using var expected = new MemoryStream();
+        var file = new BinaryBlobBuilder(scratch);
+        var memory = new BinaryBlobBuilder();
+        int[] data = Enumerable.Range(0, 50_000).ToArray();
+        Assert.Equal(memory.Add(data), file.Add(data));
+        Assert.Equal(memory.Add(new ushort[] { 7 }), file.Add(new ushort[] { 7 }));
+        file.WriteBase64(actual);
+        memory.WriteBase64(expected);
+        Assert.Equal(expected.ToArray(), actual.ToArray());
+        Assert.True(scratch.CanRead);
     }
 }

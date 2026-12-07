@@ -32,7 +32,7 @@ internal sealed class ViewerPayloadWriter
     private readonly HashSet<string> _hiddenModels;
     private readonly int _firstListedModel;
     private readonly HtmlViewerOptions _options;
-    private readonly BinaryBlobBuilder _blob = new();
+    private readonly BinaryBlobBuilder _blob;
     private readonly List<GeometryEntry> _geometries = [];
     private readonly Dictionary<int, List<int>> _geometriesByHash = [];
     private readonly Dictionary<int, List<OwnTwin>> _ownTwinsByHash = [];
@@ -62,6 +62,7 @@ internal sealed class ViewerPayloadWriter
         _firstListedModel = doc.ShowHostInModelList ? 0 : 1;
         _bcfTopics = doc.BcfTopics;
         _options = options;
+        _blob = new BinaryBlobBuilder(options.BinaryScratch);
     }
 
     /// <summary>Validates the scene of <paramref name="doc"/> and lays out all geometry and instance arrays.</summary>
@@ -563,7 +564,7 @@ internal sealed class ViewerPayloadWriter
         a is null ? b is null : b is not null && Bytes(a).SequenceEqual(Bytes(b));
 
     private bool Same<T>(T[]? values, BlobView? view) where T : struct =>
-        values is null ? view is null : view is { } v && Bytes(values).SequenceEqual(_blob.Bytes(v));
+        values is null ? view is null : view is { } v && _blob.Matches(v, Bytes(values));
 
     private static ReadOnlySpan<byte> Bytes<T>(T[]? values) where T : struct
     {

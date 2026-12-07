@@ -87,6 +87,8 @@ public static class HtmlViewerExporter
         ArgumentNullException.ThrowIfNull(doc.Scene);
         ArgumentNullException.ThrowIfNull(stream);
 
+        if (ReferenceEquals(stream, options?.BinaryScratch))
+            throw new ArgumentException("The binary scratch stream must be separate from the HTML output.", nameof(options));
         Write(ViewerPayloadWriter.Create(doc, options ?? new HtmlViewerOptions()), stream);
     }
 
