@@ -254,22 +254,28 @@ internal sealed class ViewerPayloadWriter
                 throw new InvalidDataException($"Geometry {geometry.Id} has a non-finite vertex, normal or UV coordinate.");
         }
 
-        // Instances per geometry, and the largest axis length of any of them: grid steps in local units grow by it.
-        var uses = new Dictionary<int, int>();
-        var maxScale = new Dictionary<int, double>();
-        foreach (var instance in _scene.Instances)
+        // Link instances of each geometry for the bounds pass, with zero marking the end of each chain.
+        // Rendering still visits instances in document order.
+        var uses = new Dictionary<int, GeometryUses>();
+        var previousPlacement = new int[_scene.Instances.Count];
+        for (int i = 0; i < _scene.Instances.Count; i++)
         {
+            var instance = _scene.Instances[i];
             if (!geometries.ContainsKey(instance.GeometryId))
             {
                 throw new InvalidDataException(
                     $"An instance of element {instance.ElementId} references geometry {instance.GeometryId}, which is not in the document.");
             }
-            uses[instance.GeometryId] = uses.GetValueOrDefault(instance.GeometryId) + 1;
+            ref var use = ref CollectionsMarshal.GetValueRefOrAddDefault(uses, instance.GeometryId, out _);
+            previousPlacement[i] = use.LastPlacement;
+            use.LastPlacement = i + 1;
+            use.Count++;
             if (instance.Transform is not { } t) continue;
             if (!IsFinite(t.XAxis) || !IsFinite(t.YAxis) || !IsFinite(t.ZAxis) || !IsFinite(t.Translation))
                 throw new InvalidDataException($"Instance of element {instance.ElementId} has a non-finite transform.");
             double scale = Math.Max(t.XAxis.Length, Math.Max(t.YAxis.Length, t.ZAxis.Length));
-            maxScale[instance.GeometryId] = Math.Max(maxScale.GetValueOrDefault(instance.GeometryId), scale);
+            // Grid steps in local units grow by the largest axis length of any placement.
+            use.MaxScale = Math.Max(use.MaxScale, scale);
         }
 
         for (int i = 0; i < _scene.Textures.Count; i++)
@@ -292,7 +298,7 @@ internal sealed class ViewerPayloadWriter
             if (!elementIndex.TryAdd(id, i)) throw new InvalidDataException($"Element id {id} is used by more than one element.");
         }
 
-        _bounds = _scene.ComputeBounds();
+        _bounds = ComputeBounds(uses, previousPlacement);
         _rtcOffset = _bounds.IsEmpty ? Vector3d.Zero : _bounds.Center;
         if (!IsFinite(_rtcOffset) || !_bounds.IsEmpty && (!IsFinite(_bounds.Min - _rtcOffset) || !IsFinite(_bounds.Max - _rtcOffset)))
             throw new InvalidDataException("The scene bounds are not finite in viewer coordinates.");
@@ -320,11 +326,12 @@ internal sealed class ViewerPayloadWriter
             var transform = instance.Transform ?? Transform3d.Identity;
             int geometryIndex;
             Vector3d translation; // in RTC
-            if (uses[geometry.Id] > 1)
+            var use = uses[geometry.Id];
+            if (use.Count > 1)
             {
                 if (!sharedOutput.TryGetValue(geometry.Id, out var written))
                 {
-                    written = AddSharedGeometry(geometry, maxScale.GetValueOrDefault(geometry.Id) <= 1 + 1e-6);
+                    written = AddSharedGeometry(geometry, use.MaxScale <= 1 + 1e-6);
                     sharedOutput.Add(geometry.Id, written);
                 }
                 geometryIndex = written.Index;
@@ -349,6 +356,36 @@ internal sealed class ViewerPayloadWriter
             _blob.Add(CollectionsMarshal.AsSpan(_instanceElement)),
             _blob.Add(CollectionsMarshal.AsSpan(_instanceMatrix)));
         return elementIndex;
+    }
+
+    private struct GeometryUses
+    {
+        public int Count;
+        public int LastPlacement;
+        public double MaxScale;
+    }
+
+    private BoundingBox3d ComputeBounds(Dictionary<int, GeometryUses> uses, int[] previousPlacement)
+    {
+        double minX = double.PositiveInfinity, minY = double.PositiveInfinity, minZ = double.PositiveInfinity;
+        double maxX = double.NegativeInfinity, maxY = double.NegativeInfinity, maxZ = double.NegativeInfinity;
+        // Visiting every placement of a geometry together keeps its vertices in the reader's decoded record cache.
+        foreach (var geometry in _scene.Geometries)
+        {
+            if (!uses.TryGetValue(geometry.Id, out var use)) continue;
+            var vertices = geometry.Vertices;
+            for (int placement = use.LastPlacement; placement != 0; placement = previousPlacement[placement - 1])
+            {
+                var transform = _scene.Instances[placement - 1].Transform ?? Transform3d.Identity;
+                foreach (var vertex in vertices)
+                {
+                    var p = transform.Apply(vertex);
+                    minX = Math.Min(minX, p.X); minY = Math.Min(minY, p.Y); minZ = Math.Min(minZ, p.Z);
+                    maxX = Math.Max(maxX, p.X); maxY = Math.Max(maxY, p.Y); maxZ = Math.Max(maxZ, p.Z);
+                }
+            }
+        }
+        return new BoundingBox3d(new(minX, minY, minZ), new(maxX, maxY, maxZ));
     }
 
     private static void CheckIndices(IReadOnlyList<int> indices, int vertexCount, string owner)

@@ -806,6 +806,52 @@ public class HtmlViewerExporterTests
     }
 
     [Fact]
+    public void Bounds_ReadRepeatedGeometryTogetherAndKeepExactTransformedExtrema()
+    {
+        var scene = TestScenes.Empty();
+        var reads = new List<int>();
+        var first = scene.Geometry(new TrackedVertices([new(1, 2, 3), new(3, 1, 2)], reads, 1), [0, 1],
+            topology: SceneTopology.Lines);
+        var second = scene.Geometry(new TrackedVertices([new(4, 1, 3), new(6, 3, 7)], reads, 2), [0, 1],
+            topology: SceneTopology.Lines);
+        var triangle = scene.Geometry(CubeVertices, CubeIndices);
+        scene.Place(first);
+        scene.Place(triangle);
+        scene.Place(second, Transform3d.Translate(new(0, 3, -12)));
+        scene.Place(first, new Transform3d(new(1, 2, 0), new(-3, 0, 1), new(0, 0, 1), new(6, 0, 6)));
+        scene.Place(triangle, Transform3d.Translate(new(5, 0, 0)));
+        scene.Place(second, Transform3d.Translate(new(-20, 0, 0)));
+        var expected = scene.ComputeBounds();
+        reads.Clear();
+
+        var view = ViewerHtml.Export(new ViewerDocument(scene));
+
+        Assert.Equal([1, 2, 1, 1, 2, 2], reads);
+        Assert.Equal([1, 4], view.Instances("element"));
+        var center = expected.Center;
+        Assert.Equal([center.X, center.Y, center.Z], Vec(view.Meta.GetProperty("rtcOffset")));
+        var min = expected.Min - center;
+        var max = expected.Max - center;
+        var box = view.Meta.GetProperty("bbox");
+        Assert.Equal([min.X, min.Y, min.Z], Vec(box.GetProperty("min")));
+        Assert.Equal([max.X, max.Y, max.Z], Vec(box.GetProperty("max")));
+    }
+
+    private sealed class TrackedVertices(Vector3d[] vertices, List<int> reads, int id) : IReadOnlyList<Vector3d>
+    {
+        public int Count => vertices.Length;
+        public Vector3d this[int index] => vertices[index];
+
+        public IEnumerator<Vector3d> GetEnumerator()
+        {
+            reads.Add(id);
+            return ((IEnumerable<Vector3d>)vertices).GetEnumerator();
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    [Fact]
     public void NonIndexedTriangles_AreIndexedInOrder()
     {
         var scene = TestScenes.Empty();
