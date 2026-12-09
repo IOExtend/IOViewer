@@ -20,7 +20,7 @@ dotnet add package IOViewer
 ## Command line usage
 
 Convert a glTF 2.0 Binary (`.glb`), Wavefront OBJ (`.obj`), IFC (`.ifc`, `.ifczip`), Revit (`.rvt`) or
-Navisworks cache (`.nwc`) into a self-contained 3D HTML viewer:
+Navisworks cache or published model (`.nwc`, `.nwd`) into a self-contained 3D HTML viewer:
 
 ```sh
 # Convert 3D model into an interactive standalone HTML viewer
@@ -31,14 +31,15 @@ ioviewer model.glb -o viewer.html
 ioviewer model.ifc
 ioviewer model.rvt
 ioviewer model.nwc --json model.viewer.json
+ioviewer published.nwd -o viewer.html
 
 # Launch local preview server and open in default browser
 ioviewer model.glb --serve
 ```
 
-The direct `.nwc` command is available in CLI builds from this repository. Published `IOViewer.Cli` 0.3.1 uses the
+Direct `.nwc` and `.nwd` input are available in CLI builds from this repository, subject to the linked NwcIO.Scene version. Published `IOViewer.Cli` 0.3.1 uses the
 [IOScene JSON handoff](#navisworks-cache) for Navisworks models.
-The CLI reports `.nwd` and `.nwf` as unsupported input formats and exits with code 3.
+NwcIO.Scene 0.20.0 adds legacy NWD compatibility and length-unit metadata support. Older adapter versions reject some NWD files. The CLI reports `.nwf` as unsupported (exit code 3); an NWF project is a reference list that must be assembled with NwcIO before exporting a scene.
 
 ### Check for clashes
 
@@ -84,10 +85,10 @@ reads viewer JSON, IOScene scene files and IOViewer 0.1/0.2 snapshots.
 Add `NwcIO.Scene` alongside `IOViewer` in your .NET project.
 
 ```sh
-dotnet add package NwcIO.Scene --version 0.13.0
+dotnet add package NwcIO.Scene --version 0.20.0
 ```
 
-Read the `.nwc` file into an IOScene document and export it to HTML.
+Read a supported `.nwc` or `.nwd` file into an IOScene document and export it to HTML.
 
 ```csharp
 using IOViewer.Exporters;
@@ -97,7 +98,7 @@ var result = NwcSceneReader.Read("Tower.nwc");
 HtmlViewerExporter.Save(result.Document, "Tower.html");
 ```
 
-Inspect `result.Diagnostics` for warnings and errors. See the [NwcIO.Scene guide](https://github.com/IOExtend/NwcIO/blob/v0.13.0/docs/scene.md)
+Inspect `result.Diagnostics` for warnings and errors. See the [NwcIO.Scene guide](https://github.com/IOExtend/NwcIO/blob/v0.20.0/docs/scene.md)
 for supported caches, diagnostics and conversion limits.
 
 The adapter is in preview. Some caches, including the IFC-derived office and terrain caches in the
