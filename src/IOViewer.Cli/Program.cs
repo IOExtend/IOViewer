@@ -19,7 +19,7 @@ namespace IOViewer.Cli;
 internal static class Program
 {
     private const string UsageText = """
-        Usage: ioviewer <input.glb|input.obj|input.json|input.ifc|input.ifczip|input.rvt|input.rfa|input.nwc|point-cloud> [output.html] [options]
+        Usage: ioviewer <input.glb|input.obj|input.json|input.ifc|input.ifczip|input.rvt|input.rfa|input.nwc|input.nwd|point-cloud> [output.html] [options]
                ioviewer --help | --version
 
         Generates standalone interactive 3D WebGL / HTML BIM & CAD model viewers
@@ -27,11 +27,11 @@ internal static class Program
         (E57, LAS/LAZ, PTG, ReCap, PLY, PCD, PTS, PTX, XYZ and more, read with PclIO). The HTML file
         has no external dependencies and works offline. JSON input is viewer JSON,
         an IOScene scene file or an IOViewer 0.1/0.2 snapshot. IFC (.ifc, .ifczip)
-        is read with IfcIO, Revit (.rvt, .rfa) with RvtIO and Navisworks caches (.nwc)
+        is read with IfcIO, Revit (.rvt, .rfa) with RvtIO and Navisworks caches and published models (.nwc, .nwd)
         with NwcIO. Conversion diagnostics are reported as warnings or errors.
 
         Arguments:
-          <input>            Path to input 3D model (.glb, .obj, .json, .ifc, .ifczip, .rvt, .rfa, .nwc) or point cloud
+          <input>            Path to input 3D model (.glb, .obj, .json, .ifc, .ifczip, .rvt, .rfa, .nwc, .nwd) or point cloud
                              (.e57, .las, .laz, .ptg, .rcs, .rcp, .ply, .pcd, .pts, .ptx, .xyz, .csv, .sbf, .fls,
                              .lgsx, .lgs, .srf, .smf, .c3db, .bin, .pnts).
           [output]           Destination path for exported file (.html, .json or .ivmesh for clustered LOD).
@@ -383,11 +383,11 @@ internal static class Program
             ".json" => JsonViewerImporter.Load(path),
             ".ifc" or ".ifczip" => FromIfc(path, out diagnostics),
             ".rvt" or ".rfa" => FromRvt(path, bakeFamilyTypes, out diagnostics),
-            ".nwc" => FromNwc(path, out diagnostics),
+            ".nwc" or ".nwd" => FromNwc(path, out diagnostics),
             ".e57" or ".las" or ".laz" or ".ptg" or ".rcs" or ".rcp" or ".ply" or ".pcd" or ".pts" or ".ptx"
                 or ".xyz" or ".csv" or ".sbf" or ".fls" or ".lgsx" or ".lgs" or ".srf" or ".smf" or ".c3db" or ".bin" or ".pnts"
                 => FromPcl(path, out diagnostics),
-            _ => throw new NotSupportedException($"Unsupported input file extension: '{ext}'. Supported: .glb, .obj, .json, .ifc, .ifczip, .rvt, .rfa, .nwc and point clouds (.e57, .las, .laz, .ptg, .rcs, .rcp, .ply, .pcd, .pts, .ptx, .xyz, .csv, .sbf, .fls, .lgsx, .lgs, .srf, .smf, .c3db, .bin, .pnts).")
+            _ => throw new NotSupportedException($"Unsupported input file extension: '{ext}'. Supported: .glb, .obj, .json, .ifc, .ifczip, .rvt, .rfa, .nwc, .nwd and point clouds (.e57, .las, .laz, .ptg, .rcs, .rcp, .ply, .pcd, .pts, .ptx, .xyz, .csv, .sbf, .fls, .lgsx, .lgs, .srf, .smf, .c3db, .bin, .pnts).")
         };
     }
 
