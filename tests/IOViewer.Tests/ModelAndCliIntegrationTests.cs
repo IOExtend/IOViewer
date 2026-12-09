@@ -521,10 +521,63 @@ public class ModelAndCliIntegrationTests
     }
 
     [Fact]
-    public void Cli_MalformedNwc_ReportsLoadFailureWithoutWritingHtml()
+    public void Cli_ConvertNwdPartitionToHtmlAndJson_PreservesGeometryAndPlacement()
     {
-        string input = Path.Combine(Path.GetTempPath(), $"test_model_{Guid.NewGuid():N}.nwc");
+        // Authored 692-byte NWD-like container from NwcIO v0.18's MIT-licensed synthetic fixture builders
+        // (SyntheticNwcFile, LcGraphWriter, SyntheticFragments and FormatVectors.R1). One class-32
+        // Partition with a class-22 Panel leaf, an R1 unit square at (10,20,30) ft and a Revit unit header.
+        // Not a renamed .nwc or third-party model. Keep this offline fixture small and deterministic.
+        const string fixture = """
+            I0xjVVN0cmVhbS1WMS4xIGJpbmFyeSBkb3VibGUgcmVsZWFzZSB1dGY4IG5hdmlzd29ya3M6NDQ4IGxpemxpYgp4nH2PPQrCQBCFv/hTKNja2FjY21hZaAqxCprCCyzJGheWBNao1/NI3iCyyQZWMb7mMcObb2YCGqVAAEhg7nojIBamVKUqcuAMrIABsFdaToAoOQo/48vyMmAKDGtWLjVwcRy/N65ZJ3ktIynsIk+9L26XZjXj8EiiQqTSxPqWqXytE50aeVclzwD67q7fem3/1VVVVXbW/p0qs+z628597liEja+cb5zvwjbX5t9hYC7meJx9js0JgDAMRl9F8CQu4QiiN+Mivfk3hqM6QkeQkigFaR+Ely8hEAesQEtKkAqoLcV+A7pv3y/qwTybcwTZgQlwwAGM5YMiJ+B/00u0Um7Lr5XG/ojhASGdCmcAAAEAeJxtzMEJgEAQQ9EneLQkQSvxtG4dFjnlCLMMCIKYQz6fQBoOnFgxY/HNtf178d06Gu7MLI+IKE7PbxF79QBqeAzJeJwFwQEBAAAAAaBcs8p8FQTFcAQcAL14nGNngAAOBgaG4MySVL2ispL/////Z9gZmgmVAgNpBgYGn2S/8mSf/MSU1KKAnNL0zDyrnOSclKLUsswSBgBfuRNdI0xjVVN0cmVhbS1WMS4xIGJpbmFyeSBkb3VibGUgcmVsZWFzZSB1dGY4IG5hdmlzd29ya3M6NDQ4IGxpemxpYgp4nPv///9/FgYGBlkGBobkxOSM1BifZP8Cv/IUn/z0zOTEHI/M1KLEouSMSgYGBkYGBgZHBgjYBKVhQAxdv1tRYnpual5JMUTfZ6i6GDR9ouj63FPzc1NLimD2+YMIBgaGWKh6kFvFGRgYuBkYGEA6XJycQbrBakFgDZThjGYPALviKBw=
+            """;
+        string input = Path.Combine(Path.GetTempPath(), $"test_partition_{Guid.NewGuid():N}.NWD");
         string html = Path.ChangeExtension(input, ".html");
+        string json = Path.ChangeExtension(input, ".json");
+        try
+        {
+            File.WriteAllBytes(input, Convert.FromBase64String(fixture));
+            Assert.Equal(0, Program.Main([input, "--json", json]));
+            var scene = JsonViewerImporter.Load(json).Scene;
+            Assert.Empty(scene.Validate());
+            var model = Assert.Single(scene.Models);
+            Assert.Equal(Path.GetFileName(input), model.Key);
+            var partition = Assert.Single(scene.Elements, e => e.Name == "Partition");
+            Assert.Equal(SceneNodeKind.Group, partition.Kind);
+            var panel = Assert.Single(scene.Elements, e => e.Name == "Panel");
+            Assert.Equal(partition.Id, panel.ParentId);
+            Assert.Equal(panel.Id, Assert.Single(scene.Instances).ElementId);
+            Assert.NotEmpty(Assert.Single(scene.Geometries).Vertices);
+
+            // 1ft = 0.3048m. The instance must be placed, not merely exported as local geometry.
+            var bounds = scene.ComputeBounds();
+            Assert.Equal(3.048, bounds.Min.X, 6);
+            Assert.Equal(6.096, bounds.Min.Y, 6);
+            Assert.Equal(9.144, bounds.Min.Z, 6);
+            Assert.Equal(3.3528, bounds.Max.X, 6);
+            Assert.Equal(6.4008, bounds.Max.Y, 6);
+            Assert.Equal(9.144, bounds.Max.Z, 6);
+
+            var view = ViewerHtml.Parse(File.ReadAllText(html));
+            Assert.Equal(1, view.InstanceCount);
+            Assert.Contains(view.Meta.GetProperty("elements").EnumerateArray(),
+                e => e.GetProperty("name").GetString() == "Panel");
+        }
+        finally
+        {
+            File.Delete(input);
+            File.Delete(html);
+            File.Delete(json);
+        }
+    }
+
+    [Theory]
+    [InlineData(".nwc")]
+    [InlineData(".nwd")]
+    public void Cli_MalformedNavisworks_ReportsLoadFailureWithoutWritingOutputs(string extension)
+    {
+        string input = Path.Combine(Path.GetTempPath(), $"test_model_{Guid.NewGuid():N}{extension}");
+        string html = Path.ChangeExtension(input, ".html");
+        string json = Path.ChangeExtension(input, ".json");
         using var errors = new StringWriter();
         var originalError = Console.Error;
         try
@@ -532,21 +585,22 @@ public class ModelAndCliIntegrationTests
             File.WriteAllText(input, "invalid Navisworks input");
             Console.SetError(errors);
 
-            Assert.Equal(3, Program.Main([input]));
+            Assert.Equal(3, Program.Main([input, "--json", json]));
             Assert.Contains("Error: Failed to load", errors.ToString());
             Assert.DoesNotContain("Unsupported input file extension", errors.ToString());
             Assert.False(File.Exists(html));
+            Assert.False(File.Exists(json));
         }
         finally
         {
             Console.SetError(originalError);
             File.Delete(input);
             File.Delete(html);
+            File.Delete(json);
         }
     }
 
     [Theory]
-    [InlineData(".nwd")]
     [InlineData(".nwf")]
     public void Cli_UnsupportedNavisworksExtension_ReportsLoadFailureWithoutWritingOutputs(string extension)
     {
