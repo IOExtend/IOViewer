@@ -8,6 +8,111 @@ namespace IOViewer.Tests;
 
 public class ClusterSourceTests
 {
+    // A list that is only enumerated, and one that also copies, stand for the lists a browser scene keeps in scratch.
+    private sealed class EnumeratedList<T>(IReadOnlyList<T> items) : IReadOnlyList<T>
+    {
+        public int Count => items.Count;
+        public T this[int index] => items[index];
+        public IEnumerator<T> GetEnumerator() => items.GetEnumerator();
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    private sealed class CopiedList<T>(IReadOnlyList<T> items) : IReadOnlyList<T>, ICollection<T>
+    {
+        public int Count => items.Count;
+        public bool IsReadOnly => true;
+        public T this[int index] => items[index];
+        public IEnumerator<T> GetEnumerator() => items.GetEnumerator();
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+        public void CopyTo(T[] array, int arrayIndex)
+        {
+            for (int i = 0; i < items.Count; i++) array[arrayIndex + i] = items[i];
+        }
+        public void Add(T item) => throw new NotSupportedException();
+        public void Clear() => throw new NotSupportedException();
+        public bool Contains(T item) => throw new NotSupportedException();
+        public bool Remove(T item) => throw new NotSupportedException();
+    }
+
+    private static SceneDocument SceneWithRepeatedMeshes(Func<object, object> wrap)
+    {
+        IReadOnlyList<T> Wrapped<T>(IReadOnlyList<T> list) => (IReadOnlyList<T>)wrap(list);
+        SceneGeometry Mesh(int id, Vector3d[] points, int[] indices, bool normals = true, bool uvs = true) => new()
+        {
+            Id = id, Vertices = Wrapped<Vector3d>(points), Indices = Wrapped<int>(indices),
+            Normals = normals ? Wrapped<Vector3d>([.. points.Select(_ => Vector3d.UnitZ)]) : null,
+            UVs = uvs ? Wrapped<Vector2d>([.. points.Select((point, i) => new Vector2d(i % 2, i / 2))]) : null,
+        };
+        Vector3d[] triangle = [Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY];
+        Vector3d[] box = [Vector3d.Zero, Vector3d.UnitX, new(1, 1, 0), Vector3d.UnitY,
+            new(0, 0, 1), new(1, 0, 1), new(1, 1, 1), new(0, 1, 1)];
+        int[] boxIndices = [0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5, 2, 3, 7, 2, 7, 6, 3, 0, 4, 3, 4, 7];
+        var scene = new SceneDocument();
+        scene.Geometries.AddRange([
+            Mesh(1, triangle, [0, 1, 2]), Mesh(2, triangle, [0, 1, 2]), Mesh(3, triangle, [0, 2, 1]),
+            Mesh(4, box, boxIndices), Mesh(5, box, boxIndices), Mesh(6, box, boxIndices, normals: false),
+            Mesh(7, [.. box.Select(point => point + new Vector3d(5, 0, 0))], boxIndices),
+        ]);
+        int[] geometryIds = [1, 2, 3, 4, 5, 6, 7, 4, 1, 99, 5];
+        for (int i = 0; i < geometryIds.Length; i++)
+        {
+            if (geometryIds[i] == 99) continue;
+            long id = 200 + i;
+            scene.Elements.Add(new SceneElement { Id = id, ModelId = 1 });
+            var transform = Transform3d.Identity with { Translation = new Vector3d(i * 3, -i, i % 3) };
+            if (i % 4 == 1) transform = transform with { XAxis = new Vector3d(0.6, 0.8, 0), YAxis = new Vector3d(-0.8, 0.6, 0) };
+            scene.Instances.Add(new SceneInstance { GeometryId = geometryIds[i], ElementId = id, Transform = transform });
+        }
+        return scene;
+    }
+
+    [Fact]
+    public void WritesTheSameBytesWhateverKindOfListHoldsTheGeometry()
+    {
+        byte[] Export(Func<object, object> wrap)
+        {
+            using var stream = new MemoryStream();
+            ClusterSourceWriter.Export(new ViewerDocument(SceneWithRepeatedMeshes(wrap)), stream);
+            return stream.ToArray();
+        }
+        var arrays = Export(list => list is IReadOnlyList<int> ints ? ints.ToArray() : list is IReadOnlyList<Vector3d> vectors
+            ? vectors.ToArray() : ((IReadOnlyList<Vector2d>)list).ToArray());
+        Assert.Equal(arrays, Export(list => list is IReadOnlyList<int> ints ? new EnumeratedList<int>(ints)
+            : list is IReadOnlyList<Vector3d> vectors ? new EnumeratedList<Vector3d>(vectors) : new EnumeratedList<Vector2d>((IReadOnlyList<Vector2d>)list)));
+        Assert.Equal(arrays, Export(list => list is IReadOnlyList<int> ints ? new CopiedList<int>(ints)
+            : list is IReadOnlyList<Vector3d> vectors ? new CopiedList<Vector3d>(vectors) : new CopiedList<Vector2d>((IReadOnlyList<Vector2d>)list)));
+        Assert.Equal(arrays, Export(list => list));
+    }
+
+    [Fact]
+    public void RebasesTheMeshesOnTheCenterOfTheBoundsOfTheScene()
+    {
+        foreach (bool copied in new[] { false, true })
+        {
+            var scene = SceneWithRepeatedMeshes(list => copied
+                ? list is IReadOnlyList<int> ints ? new CopiedList<int>(ints) : list is IReadOnlyList<Vector3d> vectors
+                    ? new CopiedList<Vector3d>(vectors) : new CopiedList<Vector2d>((IReadOnlyList<Vector2d>)list)
+                : list);
+            using var stream = new MemoryStream();
+            ClusterSourceWriter.Export(new ViewerDocument(scene), stream);
+            var origin = scene.ComputeBounds().Center;
+            using var reader = new BinaryReader(new MemoryStream(stream.ToArray()));
+            reader.ReadInt32();
+            Assert.Equal(origin, new Vector3d(reader.ReadDouble(), reader.ReadDouble(), reader.ReadDouble()));
+        }
+    }
+
+    [Fact]
+    public void KeepsTheOriginOfAnEmptyPlacementOutOfTheBounds()
+    {
+        var scene = SceneWithRepeatedMeshes(list => list);
+        scene.Instances.Add(new SceneInstance { GeometryId = 4, ElementId = 200, Transform = null });
+        using var stream = new MemoryStream();
+        ClusterSourceWriter.Export(new ViewerDocument(scene), stream);
+        using var reader = new BinaryReader(new MemoryStream(stream.ToArray()));
+        reader.ReadInt32();
+        Assert.Equal(scene.ComputeBounds().Center, new Vector3d(reader.ReadDouble(), reader.ReadDouble(), reader.ReadDouble()));
+    }
     [Fact]
     public void KeepsWorldCoordinatesWhenAReusableTemplateWouldLoseDetail()
     {

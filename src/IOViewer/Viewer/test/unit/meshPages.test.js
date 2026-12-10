@@ -4,9 +4,10 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { buildMeshPages, focusBounds } from '../../build-mesh-pages.js';
-import { buildMeshPagesFromSource } from '../../src/stream/meshBuilder.js';
+import { buildMeshPagesFromSource, buildOverviewPage } from '../../src/stream/meshBuilder.js';
 import { INSTANCE_BYTES, MESH_FORMAT, pageBytes, readPlacements, validateMeshPages, viewsOfPage } from '../../src/stream/meshPages.js';
 import { openMeshPackage } from '../../src/stream/meshSource.js';
+import { buildLocalMeshPackageFromHandle } from '../../src/stream/meshStorage.js';
 
 const bounds = { min: [0, 0, 0], max: [1, 1, 0] };
 const fixtureRoot = resolve(tmpdir());
@@ -57,6 +58,65 @@ test('the initial focus ignores a remote record with less than one percent of th
   assert.deepEqual(focus, { min: [0.5, 0.5, 0], max: [1.5, 1.5, 0] });
 });
 
+test('concurrent overview pages are written in the same order and bytes as sequential pages', async () => {
+  const records = 221, recordBytes = 124, end = 36 + records * recordBytes;
+  const review = Buffer.from('{"elements":[]}');
+  const sourceBytes = Buffer.alloc(end + 4 + review.length);
+  sourceBytes.write('IMS4');
+  sourceBytes.writeBigInt64LE(BigInt(end), 28);
+  sourceBytes.writeUInt32LE(review.length, end);
+  review.copy(sourceBytes, end + 4);
+  for (let i = 0; i < records; i++) {
+    const at = 36 + i * recordBytes;
+    sourceBytes.writeFloatLE(i, at);
+    sourceBytes.writeFloatLE(i + 1, at + 12);
+    sourceBytes.writeFloatLE(1, at + 16);
+    sourceBytes.writeUInt32LE(3, at + 24);
+    sourceBytes.writeUInt32LE(3, at + 28);
+    sourceBytes.writeUInt32LE(0xFFFFFFFF, at + 32);
+    sourceBytes.writeInt32LE(-1, at + 48);
+    sourceBytes.writeBigInt64LE(BigInt(at), at + 56);
+    sourceBytes.writeFloatLE(i, at + 64);
+    sourceBytes.writeFloatLE(1, at + 76 + 3 * 4);
+    sourceBytes.writeFloatLE(1, at + 76 + 7 * 4);
+    sourceBytes.writeUInt32LE(1, at + recordBytes - 8);
+    sourceBytes.writeUInt32LE(2, at + recordBytes - 4);
+  }
+  function copy(bytes, target, offset) {
+    const part = bytes.subarray(offset, offset + target.length);
+    target.set(part);
+    return part.length;
+  }
+  const input = { length: sourceBytes.length, read: (target, offset) => copy(sourceBytes, target, offset) };
+  async function build(workers) {
+    const files = new Map();
+    const manifest = await buildMeshPagesFromSource(input, name => {
+      let bytes = Buffer.alloc(0);
+      return {
+        read: (target, offset) => copy(bytes, target, offset),
+        write: data => { bytes = Buffer.concat([bytes, data]); },
+        close: () => { files.set(name, bytes); },
+      };
+    }, false, undefined, workers);
+    return { manifest, files };
+  }
+  const completed = [];
+  const workers = {
+    size: 3,
+    async build(slot, assemble, bounds) {
+      if (slot === 0) await new Promise(resolve => setImmediate(resolve));
+      completed.push(slot);
+      return buildOverviewPage(assemble(), bounds);
+    },
+  };
+  const sequential = await build();
+  const concurrent = await build(workers);
+  assert.ok(sequential.manifest.pages.length > records);
+  // Slot 1 takes the next group while slot 0 is still busy with its first, and the pages are committed in order anyway.
+  assert.deepEqual(completed.slice(0, 3), [1, 2, 1]);
+  assert.deepEqual(concurrent, sequential);
+});
+
 test('a native geometry record produces the same indexed triangle and preserves alpha', async () => {
   const folder = await mkdtemp(join(fixtureRoot, 'ioviewer-mesh-pages-'));
   const output = join(folder, 'output'), source = join(folder, 'one.ivmesh');
@@ -81,6 +141,41 @@ test('a native geometry record produces the same indexed triangle and preserves 
     assert.deepEqual([...mesh.position], [0, 0, 0, 1, 0, 0, 0, 1, 0]);
     assert.deepEqual([...mesh.normal], [0, 0, 32767, 0, 0, 32767, 0, 0, 32767]);
     assert.deepEqual([...mesh.color], [255, 0, 0, 128, 255, 0, 0, 128, 255, 0, 0, 128]);
+  } finally {
+    await removeFixture(folder);
+  }
+});
+
+test('a mixed-opacity page keeps its element tags in index order', async () => {
+  const folder = await mkdtemp(join(fixtureRoot, 'ioviewer-bim-pages-'));
+  try {
+    const colors = [0x800000FF, 0xFF00FF00, 0xFFFF0000];
+    const bytes = Buffer.alloc(36 + colors.length * 96);
+    bytes.write('IMS2');
+    bytes.writeBigInt64LE(BigInt(bytes.length), 28);
+    for (const [index, color] of colors.entries()) {
+      const at = 36 + index * 96;
+      bytes.writeFloatLE(1, at + 12);
+      bytes.writeFloatLE(1, at + 16);
+      bytes.writeUInt32LE(3, at + 24);
+      bytes.writeUInt32LE(3, at + 28);
+      bytes.writeUInt32LE(color, at + 32);
+      bytes.writeBigInt64LE(BigInt(index + 1), at + 40);
+      bytes.writeFloatLE(1, at + 60);
+      bytes.writeFloatLE(1, at + 76);
+      bytes.writeUInt32LE(1, at + 88);
+      bytes.writeUInt32LE(2, at + 92);
+    }
+    const source = join(folder, 'mixed.ivmesh'), output = join(folder, 'mesh');
+    await writeFile(source, bytes);
+    const manifest = await buildMeshPages(source, output);
+    assert.equal(manifest.pages.length, 1);
+    const [page] = manifest.pages;
+    const mesh = viewsOfPage(new Uint8Array(await readFile(join(output, 'meshes.bin'))).buffer, page);
+    assert.equal(page.opaque, 6);
+    assert.deepEqual([...mesh.tags], [1, 2, 0]);
+    assert.deepEqual([0, 3, 6].map(index => [...mesh.color.subarray(mesh.index[index] * 4, mesh.index[index] * 4 + 4)]),
+      [[0, 255, 0, 255], [0, 0, 255, 255], [255, 0, 0, 128]]);
   } finally {
     await removeFixture(folder);
   }
@@ -116,17 +211,35 @@ test('IMS2 preserves exact IDs and property ranges and also packs geometry alone
       target.set(part);
       return part.length;
     }
-    const fromRanges = await buildMeshPagesFromSource({
-      length: input.length,
-      read: (target, offset) => copy(input, target, offset, 7),
-    }, (name) => {
-      let bytes = Buffer.alloc(0);
-      return {
-        read: (target, offset) => copy(bytes, target, offset),
-        write: (part) => { bytes = Buffer.concat([bytes, part]); },
-        close: () => { browserFiles.set(name, bytes); },
-      };
-    }, true, update => progress.push(update));
+    let inputClosed = 0;
+    const sourceHandle = {
+      async createSyncAccessHandle() {
+        return {
+          getSize: () => input.length,
+          read: (target, { at }) => copy(input, target, at, 7),
+          close: () => { inputClosed++; },
+        };
+      },
+    };
+    const outputDirectory = {
+      async getFileHandle(name) {
+        return { async createSyncAccessHandle() {
+          let bytes = Buffer.alloc(0);
+          return {
+            getSize: () => bytes.length,
+            read: (target, { at }) => copy(bytes, target, at),
+            write(part, { at }) {
+              assert.equal(at, bytes.length);
+              bytes = Buffer.concat([bytes, part]);
+              return part.length;
+            },
+            close() { if (bytes.length) browserFiles.set(name, bytes); },
+          };
+        } };
+      },
+    };
+    const fromRanges = await buildLocalMeshPackageFromHandle(sourceHandle, outputDirectory, true, update => progress.push(update));
+    assert.equal(inputClosed, 1);
     assert.deepEqual(fromRanges, annotated);
     assert.deepEqual(progress, [
       { phase: 'triangles', completed: 0, total: 1 },
@@ -152,6 +265,9 @@ test('IMS2 preserves exact IDs and property ranges and also packs geometry alone
     assert.deepEqual([...detailed.tags], [0]);
     assert.deepEqual(detailed.position, bare.position);
     assert.deepEqual(detailed.index, bare.index);
+    input[0] = 0;
+    await assert.rejects(buildLocalMeshPackageFromHandle(sourceHandle, outputDirectory), /Expected an IOViewer \.ivmesh source/);
+    assert.equal(inputClosed, 2);
   } finally {
     await removeFixture(folder);
   }

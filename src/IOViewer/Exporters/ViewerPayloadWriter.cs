@@ -364,19 +364,23 @@ internal sealed class ViewerPayloadWriter
     private BoundingBox3d ValidateAndComputeBounds(Dictionary<int, GeometryUses> uses, int[] previousPlacement)
     {
         var bounds = BoundingBox3d.Empty;
+        Vector3d[] vertexBuffer = [], normalBuffer = [];
+        int[] indexBuffer = [];
+        Vector2d[] uvBuffer = [];
         // Validate and measure one geometry at a time while the reader's decoded record is still available.
         foreach (var geometry in _scene.Geometries)
         {
-            var vertices = geometry.Vertices;
-            if (geometry.Topology == SceneTopology.Triangles) CheckIndices(geometry.Indices, vertices.Count, $"Geometry {geometry.Id}");
-            int placement = vertices.Count == 0 ? 0 : uses.GetValueOrDefault(geometry.Id).LastPlacement;
+            var vertices = GeometryLists.Read(geometry.Vertices, ref vertexBuffer);
+            if (geometry.Topology == SceneTopology.Triangles)
+                CheckIndices(GeometryLists.Read(geometry.Indices, ref indexBuffer), vertices.Length, $"Geometry {geometry.Id}");
+            int placement = vertices.Length == 0 ? 0 : uses.GetValueOrDefault(geometry.Id).LastPlacement;
             Transform3d? previous = placement == 0 ? null : _scene.Instances[placement - 1].Transform ?? Transform3d.Identity;
             var projected = previous is { } first ? ProjectBounds(vertices, first) : BoundingBox3d.Empty;
             // Every vertex component contributes to the projection. Non-finite inputs propagate through the
             // extrema, and finite inputs can overflow, so check the original vertices only when needed.
-            if (((!IsFinite(projected.Min) || !IsFinite(projected.Max)) && !vertices.All(IsFinite))
-                || geometry.Normals?.All(IsFinite) == false
-                || geometry.UVs?.All(uv => double.IsFinite(uv.X) && double.IsFinite(uv.Y)) == false)
+            if (((!IsFinite(projected.Min) || !IsFinite(projected.Max)) && !AllFinite(vertices))
+                || geometry.Normals is { } normals && !AllFinite(GeometryLists.Read(normals, ref normalBuffer))
+                || geometry.UVs is { } uvs && !AllFinite(GeometryLists.Read(uvs, ref uvBuffer)))
                 throw new InvalidDataException($"Geometry {geometry.Id} has a non-finite vertex, normal or UV coordinate.");
 
             for (; placement != 0; placement = previousPlacement[placement - 1])
@@ -394,7 +398,21 @@ internal sealed class ViewerPayloadWriter
         return bounds;
     }
 
-    private static BoundingBox3d ProjectBounds(IReadOnlyList<Vector3d> vertices, Transform3d t)
+    private static bool AllFinite(ReadOnlySpan<Vector3d> values)
+    {
+        foreach (var value in values)
+            if (!IsFinite(value)) return false;
+        return true;
+    }
+
+    private static bool AllFinite(ReadOnlySpan<Vector2d> values)
+    {
+        foreach (var value in values)
+            if (!double.IsFinite(value.X) || !double.IsFinite(value.Y)) return false;
+        return true;
+    }
+
+    private static BoundingBox3d ProjectBounds(ReadOnlySpan<Vector3d> vertices, Transform3d t)
     {
         double minX = double.PositiveInfinity, minY = double.PositiveInfinity, minZ = double.PositiveInfinity;
         double maxX = double.NegativeInfinity, maxY = double.NegativeInfinity, maxZ = double.NegativeInfinity;
@@ -416,17 +434,16 @@ internal sealed class ViewerPayloadWriter
         && BitConverter.DoubleToInt64Bits(a.Y) == BitConverter.DoubleToInt64Bits(b.Y)
         && BitConverter.DoubleToInt64Bits(a.Z) == BitConverter.DoubleToInt64Bits(b.Z);
 
-    private static void CheckIndices(IReadOnlyList<int> indices, int vertexCount, string owner)
+    private static void CheckIndices(ReadOnlySpan<int> indices, int vertexCount, string owner)
     {
-        int i = 0;
-        foreach (int index in indices)
+        for (int i = 0; i < indices.Length; i++)
         {
+            int index = indices[i];
             if ((uint)index >= (uint)vertexCount)
             {
                 throw new InvalidDataException(
                     $"{owner}: index {index} at position {i} is outside the {vertexCount} vertices.");
             }
-            i++;
         }
     }
 
@@ -435,9 +452,9 @@ internal sealed class ViewerPayloadWriter
     // Geometry in world coordinates thus never reaches f32 or the viewer's GPU decode as large numbers.
     private (int Index, Vector3d Origin) AddSharedGeometry(SceneGeometry geometry, bool quantize)
     {
-        var vertices = geometry.Vertices.ToArray();
+        var vertices = GeometryLists.Resident(geometry.Vertices);
         var indices = TriangleIndices(geometry);
-        var normals = geometry.Normals is { } n && n.Count == vertices.Length ? GeometryQuantizer.OctEncode(n) : null;
+        var normals = geometry.Normals is { } n && n.Count == vertices.Length ? GeometryQuantizer.OctEncode(GeometryLists.Resident(n)) : null;
         var uvs = Uvs(geometry.UVs, vertices.Length);
         var bounds = BoundingBox3d.Empty;
         foreach (var v in vertices) bounds = bounds.Encapsulate(v);
@@ -452,8 +469,9 @@ internal sealed class ViewerPayloadWriter
     }
 
     // Empty indices mean non-indexed: every three vertices are a triangle.
-    private static IReadOnlyList<int> TriangleIndices(SceneGeometry geometry) =>
-        geometry.Indices.Count > 0 ? geometry.Indices : [.. Enumerable.Range(0, geometry.Vertices.Count - geometry.Vertices.Count % 3)];
+    private static int[] TriangleIndices(SceneGeometry geometry) =>
+        geometry.Indices.Count > 0 ? GeometryLists.Resident(geometry.Indices)
+            : [.. Enumerable.Range(0, geometry.Vertices.Count - geometry.Vertices.Count % 3)];
 
     // Returns the geometry of a geometry placed by one instance (an "own mesh") and the instance translation (RTC).
     // A translated twin of an earlier own mesh (format 2's dedupe: equal float32 positions relative to the exact minimum
@@ -479,7 +497,7 @@ internal sealed class ViewerPayloadWriter
         foreach (var twin in twins)
         {
             var other = Bake(twin.Mesh, twin.Transform); // rebaked on a hash match instead of keeping every mesh's floats in memory
-            if (SameBytes(shape.Relative, other.Relative) && shape.Indices.SequenceEqual(other.Indices)
+            if (SameBytes(shape.Relative, other.Relative) && shape.Indices.AsSpan().SequenceEqual(other.Indices)
                 && SameBytes(shape.Normals, other.Normals) && SameBytes(shape.Uvs, other.Uvs))
             {
                 return (twin.Geometry, twin.Translation + (shape.Min - other.Min));
@@ -508,22 +526,21 @@ internal sealed class ViewerPayloadWriter
     private OwnShape Bake(SceneGeometry mesh, Transform3d? placement)
     {
         var transform = placement ?? Transform3d.Identity;
-        var vertices = mesh.Vertices;
-        var rtc = new Vector3d[vertices.Count];
+        var vertices = GeometryLists.Resident(mesh.Vertices);
+        var rtc = new Vector3d[vertices.Length];
         var box = BoundingBox3d.Empty;
-        int vertexIndex = 0;
-        foreach (var vertex in vertices)
+        for (int vertexIndex = 0; vertexIndex < vertices.Length; vertexIndex++)
         {
-            var point = transform.Apply(vertex) - _rtcOffset;
-            rtc[vertexIndex++] = point;
+            var point = transform.Apply(vertices[vertexIndex]) - _rtcOffset;
+            rtc[vertexIndex] = point;
             box = box.Encapsulate(point);
         }
         var min = box.IsEmpty ? Vector3d.Zero : box.Min;
 
         short[]? normals = null;
-        if (mesh.Normals is { } n && n.Count == vertices.Count)
+        if (mesh.Normals is { } n && n.Count == vertices.Length)
         {
-            normals = GeometryQuantizer.OctEncode(n, placement);
+            normals = GeometryQuantizer.OctEncode(GeometryLists.Resident(n), placement);
         }
 
         // A mirroring transform (det < 0, as in TransformNormal) turns the triangles inside out unless their winding is
@@ -535,15 +552,16 @@ internal sealed class ViewerPayloadWriter
             for (int i = 0; i + 2 < flipped.Length; i += 3) (flipped[i + 1], flipped[i + 2]) = (flipped[i + 2], flipped[i + 1]);
             indices = flipped;
         }
-        return new OwnShape(rtc, box, min, Floats(rtc, min), indices, normals, Uvs(mesh.UVs, vertices.Count));
+        return new OwnShape(rtc, box, min, Floats(rtc, min), indices, normals, Uvs(mesh.UVs, vertices.Length));
     }
 
     private static float[]? Uvs(IReadOnlyList<Vector2d>? uvs, int vertexCount)
     {
         if (uvs is null || uvs.Count != vertexCount) return null;
-        var result = new float[uvs.Count * 2];
+        var values = GeometryLists.Resident(uvs);
+        var result = new float[values.Length * 2];
         int i = 0;
-        foreach (var uv in uvs)
+        foreach (var uv in values)
         {
             result[i++] = (float)uv.X;
             result[i++] = (float)uv.Y;
@@ -565,20 +583,20 @@ internal sealed class ViewerPayloadWriter
 
     // Returns the index of an identical geometry written before (same bytes and origin), or writes this one. Positions
     // are either grid steps q from origin, or f32 positions (origin null).
-    private int AddGeometry(ushort[]? q, float[]? positions, Vector3d? origin, IReadOnlyList<int> indices, short[]? normals, float[]? uvs, BoundingBox3d bounds)
+    private int AddGeometry(ushort[]? q, float[]? positions, Vector3d? origin, int[] indices, short[]? normals, float[]? uvs, BoundingBox3d bounds)
     {
         int vertexCount = (q?.Length ?? positions!.Length) / 3;
         ushort[]? indices16 = null;
         uint[]? indices32 = null;
         if (vertexCount <= ushort.MaxValue)
         {
-            indices16 = new ushort[indices.Count];
+            indices16 = new ushort[indices.Length];
             int i = 0;
             foreach (int index in indices) indices16[i++] = (ushort)index;
         }
         else
         {
-            indices32 = new uint[indices.Count];
+            indices32 = new uint[indices.Length];
             int i = 0;
             foreach (int index in indices) indices32[i++] = (uint)index;
         }
@@ -1166,7 +1184,7 @@ internal sealed class ViewerPayloadWriter
 
     // An own-vertex mesh baked into RTC: Relative = float32 positions relative to Min, the exact minimum corner; Indices
     // with the winding reversed under a mirroring transform.
-    private sealed record OwnShape(Vector3d[] Rtc, BoundingBox3d Box, Vector3d Min, float[] Relative, IReadOnlyList<int> Indices, short[]? Normals, float[]? Uvs);
+    private sealed record OwnShape(Vector3d[] Rtc, BoundingBox3d Box, Vector3d Min, float[] Relative, int[] Indices, short[]? Normals, float[]? Uvs);
 
     // The first own mesh of a shape, the geometry written for it and its instance translation (RTC).
     private readonly record struct OwnTwin(SceneGeometry Mesh, Transform3d? Transform, int Geometry, Vector3d Translation);

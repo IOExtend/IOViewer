@@ -847,7 +847,7 @@ public class HtmlViewerExporterTests
         HtmlViewerExporter.Export(scene, output, new HtmlViewerOptions { BinaryScratch = binary });
         var view = ViewerHtml.Parse(Encoding.UTF8.GetString(output.ToArray()));
 
-        Assert.Equal([1, 1, 2], reads); // One read for each run of placements with the same axes.
+        Assert.Equal([1, 2], reads); // One read for each geometry, whatever the axes of its placements.
         Assert.Equal([1, 5, 7], view.Instances("element"));
         var center = expected.Center;
         Assert.Equal([center.X, center.Y, center.Z], Vec(view.Meta.GetProperty("rtcOffset")));

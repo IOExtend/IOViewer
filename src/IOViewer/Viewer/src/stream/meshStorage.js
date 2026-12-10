@@ -1,12 +1,14 @@
-import { buildMeshPagesFromSource } from './meshBuilder.js';
+import { buildMeshPagesFromSource, buildOverviewPage } from './meshBuilder.js';
+
+export { buildOverviewPage, overviewReady } from './meshBuilder.js';
 
 const WINDOW_BYTES = 64 * 1024;
+const overviewWorkerLimit = 12;
 
-// Called in a dedicated worker. The caller owns the empty temporary output directory.
-export async function buildLocalMeshPackage(file, directory, includeBim = true, onProgress) {
+function blobSource(file) {
   const reader = new FileReaderSync();
   let windowStart = -1, bytes;
-  const source = {
+  return {
     length: file.size,
     read(target, offset) {
       if (offset >= file.size || target.length === 0) return 0;
@@ -21,7 +23,78 @@ export async function buildLocalMeshPackage(file, directory, includeBim = true, 
       return part.length;
     },
   };
+}
 
+// Called in a dedicated worker. The caller owns the empty temporary output directory.
+export async function buildLocalMeshPackage(file, directory, includeBim = true, onProgress) {
+  return buildMeshPackage(blobSource(file), directory, includeBim, onProgress);
+}
+
+export async function buildLocalMeshPackageFromHandle(file, directory, includeBim = true, onProgress, overviewWorkerUrl) {
+  const input = await file.createSyncAccessHandle();
+  const overviewWorkers = startOverviewWorkers(overviewWorkerUrl);
+  try {
+    const source = { length: input.getSize(), read: (target, offset) => input.read(target, { at: offset }) };
+    return await buildMeshPackage(source, directory, includeBim, onProgress, overviewWorkers);
+  } finally {
+    overviewWorkers?.close();
+    input.close();
+  }
+}
+
+function startOverviewWorkers(url) {
+  const count = Math.min(overviewWorkerLimit, (globalThis.navigator?.hardwareConcurrency ?? 1) - 2);
+  if (!url || typeof Worker !== 'function' || count < 2) return undefined;
+  const workers = [];
+  function discard(slot) {
+    const worker = workers[slot];
+    workers[slot] = undefined;
+    worker?.terminate();
+  }
+  function close() {
+    for (let slot = 0; slot < workers.length; slot++) discard(slot);
+  }
+  function waitForJob(worker, slot) {
+    worker.onmessage = null;
+    worker.onerror = worker.onmessageerror = () => discard(slot);
+  }
+  try {
+    for (let slot = 0; slot < count; slot++) {
+      const worker = new Worker(url, { type: 'module' });
+      workers.push(worker);
+      waitForJob(worker, slot);
+    }
+  } catch {
+    close();
+    return undefined;
+  }
+  return {
+    size: count,
+    close,
+    async build(slot, assemble, bounds) {
+      const worker = workers[slot];
+      const mesh = assemble();
+      if (!worker) return buildOverviewPage(mesh, bounds);
+      try {
+        return await new Promise((resolve, reject) => {
+          worker.onmessage = ({ data }) => data?.page ? resolve(data.page) : reject(new Error(data?.error ?? 'Invalid overview worker response.'));
+          worker.onerror = reject;
+          worker.onmessageerror = reject;
+          worker.postMessage({ mesh, bounds }, [
+            mesh.position.buffer, mesh.normal.buffer, mesh.color.buffer, mesh.opaque.buffer, mesh.blended.buffer,
+          ]);
+        });
+      } catch {
+        discard(slot);
+        return buildOverviewPage(assemble(), bounds);
+      } finally {
+        if (workers[slot]) waitForJob(worker, slot);
+      }
+    },
+  };
+}
+
+async function buildMeshPackage(source, directory, includeBim, onProgress, overviewWorkers) {
   // OPFS acquisition is asynchronous. The mesh builder only uses synchronous reads and writes.
   const handles = new Map();
   try {
@@ -50,7 +123,7 @@ export async function buildLocalMeshPackage(file, directory, includeBim = true, 
           handles.delete(name);
         },
       };
-    }, includeBim, onProgress);
+    }, includeBim, onProgress, overviewWorkers);
   } finally {
     for (const handle of handles.values()) handle.close();
   }

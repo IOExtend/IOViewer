@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Buffers.Binary;
 using System.Globalization;
 using System.Text.Json;
 using IOScene;
@@ -12,6 +13,48 @@ public static class ClusterSourceWriter
     private const int RecordIndices = 8192 * 3;
     private const uint Signature = 0x33534d49; // IMS3
     private const uint SharedSignature = 0x34534d49; // IMS4
+
+    private sealed class GeometryArrays(SceneGeometry geometry)
+    {
+        private Vector3d[]? vertices, normals;
+        private int[]? indices;
+        private Vector2d[]? uvs;
+
+        public int Id { get; } = geometry.Id;
+        public Vector3d[] Vertices => vertices ??= GeometryLists.Resident(geometry.Vertices);
+        public int[] Indices => indices ??= GeometryLists.Resident(geometry.Indices);
+        public Vector3d[]? Normals => normals ??= geometry.Normals is { } list ? GeometryLists.Resident(list) : null;
+        public Vector2d[]? UVs => uvs ??= geometry.UVs is { } list ? GeometryLists.Resident(list) : null;
+    }
+
+    // The bounds of the placed scene, by the same arithmetic as SceneDocument.ComputeBounds.
+    private static BoundingBox3d ComputeBounds(SceneDocument scene, Dictionary<int, SceneGeometry> geometries)
+    {
+        double minX = double.PositiveInfinity, minY = double.PositiveInfinity, minZ = double.PositiveInfinity;
+        double maxX = double.NegativeInfinity, maxY = double.NegativeInfinity, maxZ = double.NegativeInfinity;
+        Vector3d[] buffer = [];
+        ReadOnlySpan<Vector3d> vertices = default;
+        int loadedId = 0;
+        bool any = false;
+        foreach (var instance in scene.Instances)
+        {
+            if (!geometries.TryGetValue(instance.GeometryId, out var geometry)) continue;
+            var transform = instance.Transform ?? Transform3d.Identity;
+            if (!any || loadedId != geometry.Id)
+            {
+                vertices = GeometryLists.Read(geometry.Vertices, ref buffer);
+                loadedId = geometry.Id;
+                any = true;
+            }
+            foreach (var vertex in vertices)
+            {
+                var p = transform.Apply(vertex);
+                minX = Math.Min(minX, p.X); minY = Math.Min(minY, p.Y); minZ = Math.Min(minZ, p.Z);
+                maxX = Math.Max(maxX, p.X); maxY = Math.Max(maxY, p.Y); maxZ = Math.Max(maxZ, p.Z);
+            }
+        }
+        return new BoundingBox3d(new(minX, minY, minZ), new(maxX, maxY, maxZ));
+    }
 
     // shortcut: share translations within each baked linear transform, until streamed draws carry full matrices.
     private readonly record struct ShapeKey(int Geometry, Vector3d X, Vector3d Y, Vector3d Z);
@@ -66,7 +109,7 @@ public static class ClusterSourceWriter
         var templates = uses.Where(entry => entry.Value > 1).ToDictionary(entry => entry.Key, _ => new List<ShapeRecord>());
         bool sharedFormat = templates.Count > 0;
         var closed = new Dictionary<int, bool>();
-        var bounds = scene.ComputeBounds();
+        var bounds = ComputeBounds(scene, geometries);
         var origin = bounds.IsEmpty ? Vector3d.Zero : bounds.Center;
         if (!double.IsFinite(origin.X) || !double.IsFinite(origin.Y) || !double.IsFinite(origin.Z))
             throw new InvalidDataException("Non-finite scene origin.");
@@ -76,17 +119,22 @@ public static class ClusterSourceWriter
         writer.Write(origin.Z);
         long directoryOffset = writer.BaseStream.Position;
         writer.Write(0L);
-        var remap = new Dictionary<int, int>();
+        // A vertex keeps its slot within one record; a stamp per vertex tells which record the slot belongs to.
+        int[] slotOf = [], stampOf = [];
+        int generation = 0;
         var vertices = new List<Vector3d>();
         var normals = new List<Vector3d>();
         var uvs = new List<Vector2d>();
         var indices = new List<int>();
+        byte[] payload = [];
+        GeometryArrays? resident = null;
         long triangles = 0;
         foreach (var instance in scene.Instances)
         {
             if (!geometries.TryGetValue(instance.GeometryId, out var geometry))
                 throw new InvalidDataException($"Missing geometry {instance.GeometryId}.");
             if (geometry.Topology != SceneTopology.Triangles) continue;
+            GeometryArrays Arrays() => resident?.Id == geometry.Id ? resident : resident = new GeometryArrays(geometry);
             var material = instance.MaterialId is int id ? materials.GetValueOrDefault(id) : null;
             var color = instance.Color ?? material?.Color ?? new RgbaColor(200, 200, 200);
             int texture = material?.TextureId is int textureId && geometry.UVs?.Count == geometry.Vertices.Count
@@ -97,7 +145,7 @@ public static class ClusterSourceWriter
             bool hasNormals = geometry.Normals?.Count == geometry.Vertices.Count;
             bool hasUvs = geometry.UVs?.Count == geometry.Vertices.Count;
             var shift = Vector3d.Zero;
-            if (template is not null && SharedTranslation(geometry, rebased) is { } translation)
+            if (template is not null && SharedTranslation(Arrays().Vertices, rebased) is { } translation)
             {
                 shift = translation;
                 if (template.Count > 0)
@@ -119,13 +167,21 @@ public static class ClusterSourceWriter
             bool hasIndices = geometry.Indices.Count != 0;
             int count = hasIndices ? geometry.Indices.Count : geometry.Vertices.Count / 3 * 3;
             if (count % 3 != 0) throw new InvalidDataException($"Invalid triangle indices in geometry {geometry.Id}.");
+            var arrays = Arrays();
+            var vertexArray = arrays.Vertices;
+            var indexArray = hasIndices ? arrays.Indices : [];
             if (!closed.TryGetValue(geometry.Id, out bool solid))
-                closed.Add(geometry.Id, solid = IsClosed(geometry, count));
+                closed.Add(geometry.Id, solid = IsClosed(arrays, count));
             for (int start = 0; start < count; )
             {
                 int length = Math.Min(RecordIndices, count - start);
                 var box = BoundingBox3d.Empty;
-                remap.Clear();
+                generation++;
+                if (stampOf.Length < vertexArray.Length)
+                {
+                    slotOf = new int[vertexArray.Length];
+                    stampOf = new int[vertexArray.Length];
+                }
                 vertices.Clear();
                 normals.Clear();
                 uvs.Clear();
@@ -133,39 +189,51 @@ public static class ClusterSourceWriter
                 for (int i = 0; i < length; i++)
                 {
                     int at = start + (mirrored && i % 3 != 0 ? i + (i % 3 == 1 ? 1 : -1) : i);
-                    int index = hasIndices ? geometry.Indices[at] : at;
-                    if ((uint)index >= (uint)geometry.Vertices.Count)
+                    int index = hasIndices ? indexArray[at] : at;
+                    if ((uint)index >= (uint)vertexArray.Length)
                         throw new InvalidDataException($"Invalid vertex index in geometry {geometry.Id}.");
-                    if (!remap.TryGetValue(index, out int slot))
+                    int slot;
+                    if (stampOf[index] == generation) slot = slotOf[index];
+                    else
                     {
                         slot = vertices.Count;
-                        remap.Add(index, slot);
-                        var p = template is null ? geometry.Vertices[index] : geometry.Vertices[index] - geometry.Vertices[0];
+                        stampOf[index] = generation;
+                        slotOf[index] = slot;
+                        var p = template is null ? vertexArray[index] : vertexArray[index] - vertexArray[0];
                         var point = RoundPoint(rebased.Apply(p));
                         vertices.Add(point);
                         box = box.Encapsulate(point);
                         if (hasNormals)
                         {
-                            var n = geometry.Normals![index];
+                            var n = arrays.Normals![index];
                             normals.Add(((nx * n.X + ny * n.Y + nz * n.Z) * (mirrored ? -1 : 1)).Normalized());
                         }
-                        if (texture >= 0 || (template is not null && hasUvs)) uvs.Add(geometry.UVs![index]);
+                        if (texture >= 0 || (template is not null && hasUvs)) uvs.Add(arrays.UVs![index]);
                     }
                     indices.Add(slot);
                 }
                 long offset = template is null ? -1 : writer.BaseStream.Position;
                 template?.Add(new ShapeRecord(offset, box, vertices.Count, length, solid));
                 WriteHeader(box, vertices.Count, length, solid, offset);
-                foreach (var p in vertices) WriteVector(writer, p);
-                foreach (var n in normals) WriteVector(writer, n);
-                foreach (int i in indices) writer.Write(i);
+                int bytes = (vertices.Count + normals.Count) * 3 * sizeof(float) + indices.Count * sizeof(int) + uvs.Count * 2 * sizeof(float);
+                if (payload.Length < bytes) payload = new byte[bytes];
+                int cursor = 0;
+                foreach (var p in vertices) cursor = Put(payload, cursor, p);
+                foreach (var n in normals) cursor = Put(payload, cursor, n);
+                foreach (int i in indices)
+                {
+                    BinaryPrimitives.WriteInt32LittleEndian(payload.AsSpan(cursor), i);
+                    cursor += sizeof(int);
+                }
                 foreach (var uv in uvs)
                 {
                     if (!float.IsFinite((float)uv.X) || !float.IsFinite((float)uv.Y))
                         throw new InvalidDataException($"Non-finite UV in geometry {geometry.Id}.");
-                    writer.Write((float)uv.X);
-                    writer.Write((float)uv.Y);
+                    BinaryPrimitives.WriteSingleLittleEndian(payload.AsSpan(cursor), (float)uv.X);
+                    BinaryPrimitives.WriteSingleLittleEndian(payload.AsSpan(cursor + sizeof(float)), (float)uv.Y);
+                    cursor += 2 * sizeof(float);
                 }
+                writer.Write(payload, 0, cursor);
                 triangles += length / 3;
                 start += length;
             }
@@ -206,18 +274,18 @@ public static class ClusterSourceWriter
         return triangles;
     }
 
-    private static Vector3d? SharedTranslation(SceneGeometry geometry, Transform3d rebased)
+    private static Vector3d? SharedTranslation(Vector3d[] vertices, Transform3d rebased)
     {
         // Two float32 values can cancel and erase detail that the original world-space vertex retains.
         const double tolerance = GeometryQuantizer.Step / 2;
         static bool Preserved(double world, double local, double shift) =>
             Math.Abs((double)(float)world - (float)((float)local + shift)) <= tolerance;
 
-        var anchor = geometry.Vertices[0];
+        var anchor = vertices[0];
         var position = rebased.Apply(anchor);
         var shift = new Vector3d((float)position.X, (float)position.Y, (float)position.Z);
         var linear = rebased with { Translation = Vector3d.Zero };
-        foreach (var vertex in geometry.Vertices)
+        foreach (var vertex in vertices)
         {
             var world = rebased.Apply(vertex);
             var local = linear.Apply(vertex - anchor);
@@ -249,44 +317,77 @@ public static class ClusterSourceWriter
 
     private static Dictionary<int, int> FindEqualMeshes(Dictionary<int, SceneGeometry> geometries, IEnumerable<SceneInstance> instances)
     {
-        var used = instances.Select(instance => instance.GeometryId).Distinct().Select(id => geometries.GetValueOrDefault(id))
-            .Where(mesh => mesh is { Topology: SceneTopology.Triangles } && mesh.Vertices.Count >= 3).Select(mesh => mesh!);
-        var canonical = new Dictionary<int, int>();
-        foreach (var group in used.GroupBy(mesh => (mesh.Vertices.Count, mesh.Indices.Count, mesh.Normals?.Count, mesh.UVs?.Count)))
+        // The meshes that have the same sizes form a group; the groups are in the order their sizes first appear.
+        var groupOf = new Dictionary<(int, int, int?, int?), List<SceneGeometry>>();
+        var groups = new List<List<SceneGeometry>>();
+        var seen = new HashSet<int>();
+        foreach (var instance in instances)
         {
-            if (!group.Skip(1).Any())
+            if (!seen.Add(instance.GeometryId)) continue;
+            if (!geometries.TryGetValue(instance.GeometryId, out var mesh)
+                || mesh is not { Topology: SceneTopology.Triangles } || mesh.Vertices.Count < 3) continue;
+            var sizes = (mesh.Vertices.Count, mesh.Indices.Count, mesh.Normals?.Count, mesh.UVs?.Count);
+            if (!groupOf.TryGetValue(sizes, out var group))
             {
-                var mesh = group.First();
-                canonical.Add(mesh.Id, mesh.Id);
+                groupOf.Add(sizes, group = []);
+                groups.Add(group);
+            }
+            group.Add(mesh);
+        }
+
+        var canonical = new Dictionary<int, int>();
+        Vector3d[] vertices = [], otherVertices = [], normals = [], otherNormals = [];
+        int[] indices = [], otherIndices = [];
+        Vector2d[] uvs = [], otherUvs = [];
+        foreach (var group in groups)
+        {
+            if (group.Count == 1)
+            {
+                canonical.Add(group[0].Id, group[0].Id);
                 continue;
             }
             var candidates = new Dictionary<int, List<SceneGeometry>>();
             foreach (var mesh in group)
             {
+                var meshVertices = GeometryLists.Read(mesh.Vertices, ref vertices);
+                var meshIndices = GeometryLists.Read(mesh.Indices, ref indices);
+                var meshNormals = mesh.Normals is { } normalList ? GeometryLists.Read(normalList, ref normals) : default;
+                var meshUvs = mesh.UVs is { } uvList ? GeometryLists.Read(uvList, ref uvs) : default;
                 var hash = new HashCode();
-                foreach (var vertex in mesh.Vertices) hash.Add(vertex);
-                foreach (var index in mesh.Indices) hash.Add(index);
-                if (mesh.Normals is { } normals) foreach (var normal in normals) hash.Add(normal);
-                if (mesh.UVs is { } uvs) foreach (var uv in uvs) hash.Add(uv);
+                foreach (var vertex in meshVertices) hash.Add(vertex);
+                foreach (var index in meshIndices) hash.Add(index);
+                foreach (var normal in meshNormals) hash.Add(normal);
+                foreach (var uv in meshUvs) hash.Add(uv);
                 var key = hash.ToHashCode();
                 if (!candidates.TryGetValue(key, out var matches)) candidates.Add(key, matches = []);
-                var equal = matches.Find(candidate => candidate.Vertices.SequenceEqual(mesh.Vertices)
-                    && candidate.Indices.SequenceEqual(mesh.Indices) && Same(candidate.Normals, mesh.Normals) && Same(candidate.UVs, mesh.UVs));
+                SceneGeometry? equal = null;
+                foreach (var candidate in matches)
+                {
+                    if (meshVertices.SequenceEqual(GeometryLists.Read(candidate.Vertices, ref otherVertices))
+                        && meshIndices.SequenceEqual(GeometryLists.Read(candidate.Indices, ref otherIndices))
+                        && Same(candidate.Normals, mesh.Normals, meshNormals, ref otherNormals)
+                        && Same(candidate.UVs, mesh.UVs, meshUvs, ref otherUvs))
+                    {
+                        equal = candidate;
+                        break;
+                    }
+                }
                 if (equal is null) matches.Add(mesh);
                 canonical.Add(mesh.Id, equal?.Id ?? mesh.Id);
             }
         }
         return canonical;
 
-        static bool Same<T>(IReadOnlyList<T>? a, IReadOnlyList<T>? b) => a is null ? b is null : b is not null && a.SequenceEqual(b);
+        static bool Same<T>(IReadOnlyList<T>? candidate, IReadOnlyList<T>? mesh, ReadOnlySpan<T> meshValues, scoped ref T[] buffer)
+            where T : IEquatable<T> =>
+            candidate is null ? mesh is null : mesh is not null && meshValues.SequenceEqual(GeometryLists.Read(candidate, ref buffer));
     }
-
     // Tessellation can duplicate vertices at normal and UV seams.
-    private static bool IsClosed(SceneGeometry geometry, int count)
+    private static bool IsClosed(GeometryArrays geometry, int count)
     {
         if (count < 12) return false;
         var welded = new Dictionary<Vector3d, int>();
-        var vertices = new int[geometry.Vertices.Count];
+        var vertices = new int[geometry.Vertices.Length];
         for (int i = 0; i < vertices.Length; i++)
         {
             var p = geometry.Vertices[i];
@@ -296,7 +397,7 @@ public static class ClusterSourceWriter
         if (welded.Count < 4) return false;
         var edges = new Dictionary<(int, int), int>();
         int open = 0;
-        int Corner(int i) => geometry.Indices.Count == 0 ? i : geometry.Indices[i];
+        int Corner(int i) => geometry.Indices.Length == 0 ? i : geometry.Indices[i];
         bool AddEdge(int a, int b)
         {
             var key = a < b ? (a, b) : (b, a);
@@ -349,5 +450,13 @@ public static class ClusterSourceWriter
         writer.Write((float)value.X);
         writer.Write((float)value.Y);
         writer.Write((float)value.Z);
+    }
+
+    private static int Put(byte[] target, int at, Vector3d value)
+    {
+        BinaryPrimitives.WriteSingleLittleEndian(target.AsSpan(at), (float)value.X);
+        BinaryPrimitives.WriteSingleLittleEndian(target.AsSpan(at + sizeof(float)), (float)value.Y);
+        BinaryPrimitives.WriteSingleLittleEndian(target.AsSpan(at + 2 * sizeof(float)), (float)value.Z);
+        return at + 3 * sizeof(float);
     }
 }

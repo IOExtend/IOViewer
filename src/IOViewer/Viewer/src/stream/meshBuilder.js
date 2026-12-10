@@ -146,15 +146,20 @@ export function focusBounds(records, bounds) {
 }
 
 function assemble(parts, tagged = false, leaf = false) {
-  const vertices = parts.reduce((sum, part) => sum + part.position.length / 3, 0);
+  let vertices = 0, opaqueCount = 0, blendedCount = 0;
+  for (const part of parts) {
+    vertices += part.position.length / 3;
+    opaqueCount += part.opaque;
+    blendedCount += part.index.length - part.opaque;
+  }
   const position = new Float32Array(vertices * 3), normal = new Int16Array(vertices * 3), color = new Uint8Array(vertices * 4);
   const uv = leaf && parts.some((part) => part.uv) ? new Float32Array(vertices * 2) : null;
   const groups = leaf && parts.some((part) => part.solid || part.texture !== undefined);
   const solidGroups = [], blendedGroups = [];
-  const opaque = [], blended = [];
-  const opaqueTags = [], blendedTags = [];
+  const opaque = new Uint32Array(opaqueCount), blended = new Uint32Array(blendedCount);
+  const tags = tagged ? new Uint32Array((opaqueCount + blendedCount) / 3) : null;
   if (groups) parts.sort((a, b) => (a.texture ?? -1) - (b.texture ?? -1) || Number(a.solid) - Number(b.solid));
-  let at = 0;
+  let at = 0, solidAt = 0, blendedAt = 0;
   for (const part of parts) {
     position.set(part.position, at * 3);
     normal.set(part.normal, at * 3);
@@ -167,16 +172,17 @@ function assemble(parts, tagged = false, leaf = false) {
       if (previous && previous.closed === closed && previous.texture === texture) previous.count += part.index.length;
       else entries.push({ count: part.index.length, closed, texture });
     }
-    for (let j = 0; j < part.index.length; j++) {
-      const solid = j < part.opaque;
-      (solid ? opaque : blended).push(at + part.index[j]);
-      if (tagged && j % 3 === 0) (solid ? opaqueTags : blendedTags).push(part.element);
+    const solidStart = solidAt, blendStart = blendedAt;
+    for (let j = 0; j < part.opaque; j++) opaque[solidAt++] = at + part.index[j];
+    for (let j = part.opaque; j < part.index.length; j++) blended[blendedAt++] = at + part.index[j];
+    if (tags) {
+      tags.fill(part.element, solidStart / 3, solidAt / 3);
+      tags.fill(part.element, (opaqueCount + blendStart) / 3, (opaqueCount + blendedAt) / 3);
     }
     at += part.position.length / 3;
   }
   return { position, normal, color, uv, groups: groups ? [...solidGroups, ...blendedGroups] : undefined,
-    opaque: Uint32Array.from(opaque), blended: Uint32Array.from(blended),
-    tags: tagged ? Uint32Array.from([...opaqueTags, ...blendedTags]) : null };
+    opaque, blended, tags };
 }
 
 function partFromRecord(source, record, local = false) {
@@ -273,7 +279,15 @@ function pack(mesh, opaque, blended, tags = null) {
     members: tags ? [...new Set(tags)].sort((a, b) => a - b) : undefined, groups: mesh.groups };
 }
 
-export async function buildMeshPagesFromSource(input, createFile, includeBim = true, onProgress) {
+export const overviewReady = MeshoptSimplifier.ready;
+
+export function buildOverviewPage(mesh, bounds) {
+  const limit = Math.min(PAGE_TRIANGLES * 3 - 3, Math.max(6, (mesh.opaque.length + mesh.blended.length) / 5));
+  const { opaque, blended, error } = reducedIndices(mesh, limit, bounds);
+  return { packed: pack(mesh, opaque, blended), error };
+}
+
+export async function buildMeshPagesFromSource(input, createFile, includeBim = true, onProgress, overviewWorkers) {
   await MeshoptSimplifier.ready;
   let output, shapeFile;
   try {
@@ -356,23 +370,41 @@ export async function buildMeshPagesFromSource(input, createFile, includeBim = t
       const fanout = instances.size && roots.length > 48 ? Math.min(4, Math.ceil(roots.length / 48)) : 4;
       const total = Math.ceil(roots.length / fanout);
       level++;
-      for (let i = 0; i < roots.length; i += fanout) {
-        onProgress?.({ phase: 'overview', completed: next.length, total, level });
-        const children = roots.slice(i, i + fanout);
-        if (children.length === 1) { next.push(children[0]); continue; }
+      function prepare(children, slot) {
+        if (children.length === 1) return { children };
         const group = children.map((id) => pages[id]);
         const bounds = aggregateBounds(group);
-        const mesh = assemble(children.flatMap((id) => {
+        const mesh = () => assemble(children.flatMap((id) => {
           const page = pages[id];
           const copies = instances.get(id);
           return copies ? copies.map((record) => partFromRecord(input, record))
             : [{ ...viewsOfPage(read(output, sizeOfPage(page), page.offset), page), opaque: page.opaque }];
         }));
-        const limit = Math.min(PAGE_TRIANGLES * 3 - 3, Math.max(6, (mesh.opaque.length + mesh.blended.length) / 5));
-        const { opaque, blended, error } = reducedIndices(mesh, limit, bounds);
-        next.push(write(pack(mesh, opaque, blended), bounds, error + Math.max(...group.map((p) => p.error)), children));
+        const result = overviewWorkers ? overviewWorkers.build(slot, mesh, bounds) : buildOverviewPage(mesh(), bounds);
+        return { children, bounds, childError: Math.max(...group.map((p) => p.error)), result };
       }
-      onProgress?.({ phase: 'overview', completed: next.length, total, level });
+      // A worker takes the next group as soon as it has finished one. The next level reads these byte ranges, so the
+      // pages are committed in the order of the groups.
+      const prepared = new Array(total);
+      let started = 0, committed = 0;
+      const commit = () => {
+        while (committed < total && prepared[committed]) {
+          const { children, bounds, childError, result } = prepared[committed];
+          prepared[committed++] = undefined;
+          next.push(result ? write(result.packed, bounds, result.error + childError, children) : children[0]);
+          onProgress?.({ phase: 'overview', completed: next.length, total, level });
+        }
+      };
+      onProgress?.({ phase: 'overview', completed: 0, total, level });
+      await Promise.all(Array.from({ length: Math.min(overviewWorkers?.size ?? 1, total) }, async (_, slot) => {
+        while (started < total) {
+          const group = started++;
+          const page = prepare(roots.slice(group * fanout, (group + 1) * fanout), slot);
+          page.result = await page.result;
+          prepared[group] = page;
+          commit();
+        }
+      }));
       roots = next;
       console.log(`${roots.length} pages at the next level`);
     }

@@ -52,7 +52,7 @@ internal static class GeometryQuantizer
     /// <c>(x, y) = ((1-|y|)·sgn x, (1-|x|)·sgn y)</c> with sgn(0) = +1; then <c>round(clamp(·, -1, 1)·32767)</c>,
     /// halves away from zero. A zero or non-finite normal has no direction and is written as (0, 0), i.e. +Z.
     /// </summary>
-    public static short[] OctEncode(IReadOnlyList<Vector3d> n, Transform3d? placement = null)
+    public static short[] OctEncode(ReadOnlySpan<Vector3d> n, Transform3d? placement = null)
     {
         Vector3d xAxis = default, yAxis = default, zAxis = default;
         bool mirrored = false;
@@ -65,7 +65,7 @@ internal static class GeometryQuantizer
             zAxis = Vector3d.Cross(frame.XAxis, frame.YAxis);
             mirrored = Vector3d.Dot(frame.XAxis, xAxis) < 0;
         }
-        var result = new short[n.Count * 2];
+        var result = new short[n.Length * 2];
         int offset = 0;
         foreach (var normal in n)
         {
