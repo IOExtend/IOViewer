@@ -328,10 +328,9 @@ internal static class Program
             EnsureParentDirectory(outputPath);
             if (meshSource)
             {
-                long triangles = ClusterSourceWriter.Save(doc, outputPath, options);
+                var (triangles, skipped) = ClusterSourceWriter.Save(doc, outputPath, options);
                 Console.WriteLine($"Exported {triangles} source triangles for clustered LOD in {sw.ElapsedMilliseconds} ms.");
-                int undrawn = ViewerPayloadWriter.UndrawnInstances(doc.Scene);
-                if (undrawn > 0) Console.Error.WriteLine($"Warning: {undrawn} non-triangle meshes were skipped.");
+                if (skipped > 0) Console.Error.WriteLine($"Warning: {skipped} non-triangle meshes were skipped.");
             }
             else if (outputPath.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
             {

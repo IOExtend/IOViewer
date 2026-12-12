@@ -177,6 +177,9 @@ public static class GlbViewerImporter
                             for (int i = 0; i < positions.Count; i++) indices.Add(i);
                         }
 
+                        int mode = prim.TryGetProperty("mode", out var modeProp) ? modeProp.GetInt32() : 4;
+                        var (topology, drawIndices) = ExpandPrimitive(mode, indices);
+
                         List<Vector3d>? normals = null;
                         if (attrs.TryGetProperty("NORMAL", out var normAccIdx))
                         {
@@ -187,8 +190,9 @@ public static class GlbViewerImporter
                         doc.Geometries.Add(new SceneGeometry
                         {
                             Id = geometryId.Value,
+                            Topology = topology,
                             Vertices = positions,
-                            Indices = indices,
+                            Indices = drawIndices,
                             Normals = normals
                         });
                     }
@@ -294,6 +298,53 @@ public static class GlbViewerImporter
         string? uniqueId = extras.TryGetProperty("uniqueId", out var unique) && unique.ValueKind == JsonValueKind.String
             ? unique.GetString() : null;
         return (value, string.IsNullOrWhiteSpace(uniqueId) ? null : uniqueId);
+    }
+
+    private static (SceneTopology Topology, List<int> Indices) ExpandPrimitive(int mode, List<int> indices)
+    {
+        // IOScene stores independent segments and triangles, not ordered strips/fans.
+        switch (mode)
+        {
+            case 0: return (SceneTopology.Points, indices);
+            case 1: return (SceneTopology.Lines, indices);
+            case 4: return (SceneTopology.Triangles, indices);
+            case 2: // LINE_LOOP
+            case 3: // LINE_STRIP
+                var lines = new List<int>();
+                for (int i = 1; i < indices.Count; i++)
+                {
+                    lines.Add(indices[i - 1]);
+                    lines.Add(indices[i]);
+                }
+                if (mode == 2 && indices.Count >= 2)
+                {
+                    lines.Add(indices[^1]);
+                    lines.Add(indices[0]);
+                }
+                return (SceneTopology.Lines, lines);
+            case 5: // TRIANGLE_STRIP
+            case 6: // TRIANGLE_FAN
+                var triangles = new List<int>();
+                for (int i = 2; i < indices.Count; i++)
+                {
+                    if (mode == 6)
+                    {
+                        triangles.Add(indices[0]);
+                        triangles.Add(indices[i - 1]);
+                    }
+                    else
+                    {
+                        // Every other strip step swaps the first two vertices to keep the front face.
+                        bool odd = (i & 1) != 0;
+                        triangles.Add(indices[odd ? i - 1 : i - 2]);
+                        triangles.Add(indices[odd ? i - 2 : i - 1]);
+                    }
+                    triangles.Add(indices[i]);
+                }
+                return (SceneTopology.Triangles, triangles);
+            default:
+                throw new NotSupportedException($"Unsupported glTF primitive mode: {mode}.");
+        }
     }
 
     // The sRGB byte of a linear channel: the standard sRGB transfer function, then the nearest byte.
