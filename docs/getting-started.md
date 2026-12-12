@@ -143,6 +143,9 @@ for (int i = 0; i < 100; i++)
 like any other; the exporter also writes exact translated copies of such geometries once. `scene.Validate()` lists
 what breaks the scene contract, such as an instance that names a missing element.
 
+GLB accessors without a base buffer view start with zero values. The importer applies any sparse replacements
+and limits the combined decoded size of these zero-filled accessors to 256 MiB per file.
+
 ## Using the viewer
 
 The model's up axis is +Z. The interface is in Russian when the browser language is Russian and in English otherwise.
