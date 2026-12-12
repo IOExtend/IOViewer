@@ -17,17 +17,17 @@ public static class ClusterSourceWriter
     private readonly record struct ShapeKey(int Geometry, Vector3d X, Vector3d Y, Vector3d Z);
     private readonly record struct ShapeRecord(long Offset, BoundingBox3d Bounds, int Vertices, int Indices, bool Closed);
 
-    internal static long Save(ViewerDocument doc, string target, HtmlViewerOptions options)
+    internal static (long Triangles, int Skipped) Save(ViewerDocument doc, string target, HtmlViewerOptions options)
     {
         string path = Path.GetFullPath(target);
         string temporary = Path.Combine(Path.GetDirectoryName(path)!, $".ioviewer-{Guid.NewGuid():N}.tmp");
         try
         {
-            long triangles;
+            (long Triangles, int Skipped) result;
             using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536))
-                triangles = Export(doc, stream, options);
+                result = ExportCore(doc, stream, options);
             File.Move(temporary, path);
-            return triangles;
+            return result;
         }
         finally
         {
@@ -38,6 +38,10 @@ public static class ClusterSourceWriter
     /// <summary>Writes an IMS mesh source and returns the number of triangles. The fresh destination must be
     /// writable and seekable. The caller retains ownership of the stream.</summary>
     public static long Export(ViewerDocument document, Stream destination, HtmlViewerOptions? options = null)
+        => ExportCore(document, destination, options).Triangles;
+
+    private static (long Triangles, int Skipped) ExportCore(
+        ViewerDocument document, Stream destination, HtmlViewerOptions? options)
     {
         ArgumentNullException.ThrowIfNull(document);
         ArgumentNullException.ThrowIfNull(destination);
@@ -48,7 +52,7 @@ public static class ClusterSourceWriter
         return Write(document, writer, options ?? new HtmlViewerOptions());
     }
 
-    private static long Write(ViewerDocument doc, BinaryWriter writer, HtmlViewerOptions options)
+    private static (long Triangles, int Skipped) Write(ViewerDocument doc, BinaryWriter writer, HtmlViewerOptions options)
     {
         var scene = doc.Scene;
         var geometries = scene.Geometries.ToDictionary(geometry => geometry.Id);
@@ -57,16 +61,26 @@ public static class ClusterSourceWriter
         var canonical = FindEqualMeshes(geometries, scene.Instances);
         ShapeKey Key(SceneInstance instance, Transform3d t) => new(canonical[instance.GeometryId], t.XAxis, t.YAxis, t.ZAxis);
         var uses = new Dictionary<ShapeKey, int>();
+        var bounds = BoundingBox3d.Empty;
+        int skipped = 0;
         foreach (var instance in scene.Instances)
         {
+            if (!geometries.TryGetValue(instance.GeometryId, out var geometry))
+                throw new InvalidDataException($"Missing geometry {instance.GeometryId}.");
+            if (geometry.Topology != SceneTopology.Triangles)
+            {
+                skipped++;
+                continue;
+            }
+            var transform = instance.Transform ?? Transform3d.Identity;
+            foreach (var vertex in geometry.Vertices) bounds = bounds.Encapsulate(transform.Apply(vertex));
             if (!canonical.ContainsKey(instance.GeometryId)) continue;
-            var key = Key(instance, instance.Transform ?? Transform3d.Identity);
+            var key = Key(instance, transform);
             uses[key] = uses.GetValueOrDefault(key) + 1;
         }
         var templates = uses.Where(entry => entry.Value > 1).ToDictionary(entry => entry.Key, _ => new List<ShapeRecord>());
         bool sharedFormat = templates.Count > 0;
         var closed = new Dictionary<int, bool>();
-        var bounds = scene.ComputeBounds();
         var origin = bounds.IsEmpty ? Vector3d.Zero : bounds.Center;
         if (!double.IsFinite(origin.X) || !double.IsFinite(origin.Y) || !double.IsFinite(origin.Z))
             throw new InvalidDataException("Non-finite scene origin.");
@@ -84,8 +98,7 @@ public static class ClusterSourceWriter
         long triangles = 0;
         foreach (var instance in scene.Instances)
         {
-            if (!geometries.TryGetValue(instance.GeometryId, out var geometry))
-                throw new InvalidDataException($"Missing geometry {instance.GeometryId}.");
+            var geometry = geometries[instance.GeometryId];
             if (geometry.Topology != SceneTopology.Triangles) continue;
             var material = instance.MaterialId is int id ? materials.GetValueOrDefault(id) : null;
             var color = instance.Color ?? material?.Color ?? new RgbaColor(200, 200, 200);
@@ -203,7 +216,7 @@ public static class ClusterSourceWriter
         writer.Write(checked((int)(reviewEnd - geometryEnd - sizeof(int))));
         writer.BaseStream.Position = reviewEnd;
         if (options.IncludeProperties) WriteElements(scene, writer);
-        return triangles;
+        return (triangles, skipped);
     }
 
     private static Vector3d? SharedTranslation(SceneGeometry geometry, Transform3d rebased)

@@ -26,7 +26,7 @@ public class ClusterSourceTests
         var path = Path.Combine(directory.FullName, "world-precision.ivmesh");
         try
         {
-            Assert.Equal(3, ClusterSourceWriter.Save(new ViewerDocument(scene), path, new HtmlViewerOptions()));
+            Assert.Equal((3L, 0), ClusterSourceWriter.Save(new ViewerDocument(scene), path, new HtmlViewerOptions()));
             using var stream = new MemoryStream();
             Assert.Equal(3, ClusterSourceWriter.Export(new ViewerDocument(scene), stream));
             Assert.True(stream.CanWrite);
@@ -82,7 +82,7 @@ public class ClusterSourceTests
         var path = Path.Combine(directory.FullName, "shared.ivmesh");
         try
         {
-            Assert.Equal(geometryIds.Length, ClusterSourceWriter.Save(new ViewerDocument(scene), path, new HtmlViewerOptions()));
+            Assert.Equal(((long)geometryIds.Length, 0), ClusterSourceWriter.Save(new ViewerDocument(scene), path, new HtmlViewerOptions()));
             using var reader = new BinaryReader(File.OpenRead(path));
             Assert.Equal("IMS4"u8.ToArray(), reader.ReadBytes(4));
             reader.BaseStream.Position = 28;
@@ -142,13 +142,18 @@ public class ClusterSourceTests
             GeometryId = 1, ElementId = elementId, Color = new RgbaColor(40, 80, 120, 160),
             Transform = new(-Vector3d.UnitX, Vector3d.UnitY, Vector3d.UnitZ, new Vector3d(1_000_000, 0, 0)),
         });
+        scene.Geometries.Add(new SceneGeometry
+        {
+            Id = 2, Topology = SceneTopology.Points, Vertices = [new(1_000_000_000, 0, 0)],
+        });
+        scene.Instances.Add(new SceneInstance { GeometryId = 2, ElementId = elementId });
         var directory = Directory.CreateTempSubdirectory();
         var path = Path.Combine(directory.FullName, "model.ivmesh");
         try
         {
             var doc = new ViewerDocument(scene);
             var options = new HtmlViewerOptions { Title = "Cluster review" };
-            Assert.Equal(1, ClusterSourceWriter.Save(doc, path, options));
+            Assert.Equal((1L, 1), ClusterSourceWriter.Save(doc, path, options));
             Assert.Throws<IOException>(() => ClusterSourceWriter.Save(doc, path, options));
             using var reader = new BinaryReader(File.OpenRead(path));
             Assert.Equal("IMS3"u8.ToArray(), reader.ReadBytes(4));
