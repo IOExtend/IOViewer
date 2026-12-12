@@ -343,76 +343,96 @@ public static class GlbViewerImporter
 
     private static List<Vector3d> ReadVec3Accessor(int accIndex, JsonElement[] accessors, JsonElement[] bufferViews, byte[] bin)
     {
-        var list = new List<Vector3d>();
-        if (accIndex < 0 || accIndex >= accessors.Length) return list;
-
-        var acc = accessors[accIndex];
-        int count = acc.GetProperty("count").GetInt32();
-        int bvIndex = acc.GetProperty("bufferView").GetInt32();
-        int accOffset = acc.TryGetProperty("byteOffset", out var ao) ? ao.GetInt32() : 0;
-
-        var bv = bufferViews[bvIndex];
-        int bvOffset = bv.TryGetProperty("byteOffset", out var bo) ? bo.GetInt32() : 0;
-        int stride = bv.TryGetProperty("byteStride", out var bs) ? bs.GetInt32() : 12;
-        if (stride < 12) stride = 12;
-
-        int start = bvOffset + accOffset;
-        for (int i = 0; i < count; i++)
-        {
-            int offset = start + i * stride;
-            if (offset + 12 > bin.Length) break;
-            float x = BinaryPrimitives.ReadSingleLittleEndian(bin.AsSpan(offset, 4));
-            float y = BinaryPrimitives.ReadSingleLittleEndian(bin.AsSpan(offset + 4, 4));
-            float z = BinaryPrimitives.ReadSingleLittleEndian(bin.AsSpan(offset + 8, 4));
-            list.Add(new Vector3d(x, y, z));
-        }
-
-        return list;
+        if (accIndex < 0 || accIndex >= accessors.Length) return [];
+        return ReadAccessor(accessors[accIndex], bufferViews, bin, 12, useStride: true,
+            static (data, offset) => new Vector3d(
+                BinaryPrimitives.ReadSingleLittleEndian(data.AsSpan(offset, 4)),
+                BinaryPrimitives.ReadSingleLittleEndian(data.AsSpan(offset + 4, 4)),
+                BinaryPrimitives.ReadSingleLittleEndian(data.AsSpan(offset + 8, 4))));
     }
 
     private static List<int> ReadIndicesAccessor(int accIndex, JsonElement[] accessors, JsonElement[] bufferViews, byte[] bin)
     {
-        var list = new List<int>();
-        if (accIndex < 0 || accIndex >= accessors.Length) return list;
+        if (accIndex < 0 || accIndex >= accessors.Length) return [];
+        var accessor = accessors[accIndex];
+        int width = IndexWidth(accessor.GetProperty("componentType").GetInt32());
+        if (width == 0) return [];
+        return ReadAccessor(accessor, bufferViews, bin, width, useStride: false,
+            (data, offset) => (int)ReadIndex(data, offset, width));
+    }
 
-        var acc = accessors[accIndex];
-        int count = acc.GetProperty("count").GetInt32();
-        int compType = acc.GetProperty("componentType").GetInt32();
-        int bvIndex = acc.GetProperty("bufferView").GetInt32();
-        int accOffset = acc.TryGetProperty("byteOffset", out var ao) ? ao.GetInt32() : 0;
-
-        var bv = bufferViews[bvIndex];
-        int bvOffset = bv.TryGetProperty("byteOffset", out var bo) ? bo.GetInt32() : 0;
-        int start = bvOffset + accOffset;
-
-        if (compType == 5123) // UNSIGNED_SHORT
+    private static List<T> ReadAccessor<T>(JsonElement accessor, JsonElement[] bufferViews, byte[] bin,
+        int width, bool useStride, Func<byte[], int, T> read)
+    {
+        int count = accessor.GetProperty("count").GetInt32();
+        bool hasSparse = accessor.TryGetProperty("sparse", out var sparse);
+        var list = new List<T>();
+        if (accessor.TryGetProperty("bufferView", out var viewIndex))
         {
+            var view = bufferViews[viewIndex.GetInt32()];
+            int start = ByteOffset(view) + ByteOffset(accessor);
+            int stride = useStride && view.TryGetProperty("byteStride", out var bs) ? Math.Max(width, bs.GetInt32()) : width;
             for (int i = 0; i < count; i++)
             {
-                int offset = start + i * 2;
-                if (offset + 2 > bin.Length) break;
-                list.Add(BinaryPrimitives.ReadUInt16LittleEndian(bin.AsSpan(offset, 2)));
+                int offset = start + i * stride;
+                if (offset + width > bin.Length) break;
+                list.Add(read(bin, offset));
             }
         }
-        else if (compType == 5125) // UNSIGNED_INT
+        else if (hasSparse)
         {
-            for (int i = 0; i < count; i++)
-            {
-                int offset = start + i * 4;
-                if (offset + 4 > bin.Length) break;
-                list.Add((int)BinaryPrimitives.ReadUInt32LittleEndian(bin.AsSpan(offset, 4)));
-            }
-        }
-        else if (compType == 5121) // UNSIGNED_BYTE
-        {
-            for (int i = 0; i < count; i++)
-            {
-                int offset = start + i;
-                if (offset >= bin.Length) break;
-                list.Add(bin[offset]);
-            }
+            // Without a buffer view the initial values are all zero.
+            list.Capacity = count;
+            for (int i = 0; i < count; i++) list.Add(default!);
         }
 
+        if (hasSparse) ApplySparse(sparse, bufferViews, bin, width, read, list);
         return list;
     }
+
+    private static void ApplySparse<T>(JsonElement sparse, JsonElement[] bufferViews, byte[] bin,
+        int valueWidth, Func<byte[], int, T> read, List<T> list)
+    {
+        int count = sparse.GetProperty("count").GetInt32();
+        var indices = sparse.GetProperty("indices");
+        var values = sparse.GetProperty("values");
+        int indexWidth = IndexWidth(indices.GetProperty("componentType").GetInt32());
+        if (indexWidth == 0 || count <= 0 || count > list.Count)
+            throw new InvalidDataException("Invalid glTF sparse accessor count or index component type.");
+
+        int indexStart = SparseStart(indices, bufferViews, bin.Length, count, indexWidth);
+        int valueStart = SparseStart(values, bufferViews, bin.Length, count, valueWidth);
+        int previous = -1;
+        for (int i = 0; i < count; i++)
+        {
+            uint index = ReadIndex(bin, indexStart + i * indexWidth, indexWidth);
+            if (index >= list.Count || index <= previous)
+                throw new InvalidDataException("glTF sparse accessor indices must be strictly increasing and in range.");
+            previous = (int)index;
+            list[previous] = read(bin, valueStart + i * valueWidth);
+        }
+    }
+
+    private static int SparseStart(JsonElement data, JsonElement[] bufferViews, int binLength, int count, int width)
+    {
+        var view = bufferViews[data.GetProperty("bufferView").GetInt32()];
+        int offset = ByteOffset(data);
+        long start = (long)ByteOffset(view) + offset;
+        long length = (long)count * width;
+        if (offset < 0 || start < 0 || offset + length > view.GetProperty("byteLength").GetInt32()
+            || start + length > binLength)
+            throw new InvalidDataException("glTF sparse accessor data exceeds its buffer view.");
+        return (int)start;
+    }
+
+    private static int ByteOffset(JsonElement data) => data.TryGetProperty("byteOffset", out var offset) ? offset.GetInt32() : 0;
+
+    private static int IndexWidth(int componentType) => componentType switch { 5121 => 1, 5123 => 2, 5125 => 4, _ => 0 };
+
+    private static uint ReadIndex(byte[] data, int offset, int width) => width switch
+    {
+        1 => data[offset],
+        2 => BinaryPrimitives.ReadUInt16LittleEndian(data.AsSpan(offset, 2)),
+        _ => BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(offset, 4)),
+    };
 }
