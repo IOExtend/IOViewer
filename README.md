@@ -34,6 +34,7 @@ Built clean-room under the [IOExtend](https://github.com/IOExtend) organization.
   - display modes (materials, textures, white, wireframe), viewport background color, grid lines and a global opacity slider;
   - saved viewpoints with a viewpoint tour, clash results, a 4D schedule player and linked-file visibility, each shown only when the document has that data.
 - Imports binary glTF 2.0 (`.glb`), Wavefront OBJ (`.obj`), and JSON: viewer JSON, IOScene scene files and IOViewer 0.1/0.2 snapshots.
+  GLB import preserves point, line and triangle primitives, including loops, strips and triangle fans.
 - Displays point clouds with source RGB when available and a top-down minimap. The CLI includes Leica LGSx camera panoramas, legacy Leica LGS JPEG XR panoramas on Windows, FARO FLS colour panoramas and registered sets of E57 camera images. Select a station or use **Open photo panorama…** at the bottom of the minimap.
 
 ### Mouse and keyboard
@@ -258,7 +259,7 @@ The documentation site with API references and guides is at <https://ioextend.gi
 - When some geometry of a Revit family (`.rfa`) cannot be read, the CLI prints `Warning: Family geometry is incomplete.` and the HTML page shows an **Incomplete geometry** banner. Viewer JSON keeps this mark. A clustered LOD page built from an `.ivmesh` export does not show the banner.
 - The viewer needs WebGL 2; without it the page says so. If the browser drops the graphics context, the page shows a message asking to reload it.
 - Transparent objects are sorted per chunk of merged geometry (or per cell of instanced copies), not per object, so overlapping transparent objects in the same chunk can blend in the wrong order.
-- The viewer draws triangles only. Instances of line or point geometry are skipped, and the CLI prints a warning with their number.
+- The standalone HTML viewer draws triangles, lines and points. The CLI warns about instances with unsupported topologies.
 - The OBJ importer reads geometry only; `.mtl` material files are not read.
 
 ## Build from source and tests
