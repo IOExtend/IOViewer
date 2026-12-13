@@ -59,7 +59,7 @@ test('the initial focus ignores a remote record with less than one percent of th
 });
 
 test('concurrent overview pages are written in the same order and bytes as sequential pages', async () => {
-  const records = 221, recordBytes = 124, end = 36 + records * recordBytes;
+  const records = 221, recordBytes = 124 + 76, end = 36 + records * recordBytes;
   const review = Buffer.from('{"elements":[]}');
   const sourceBytes = Buffer.alloc(end + 4 + review.length);
   sourceBytes.write('IMS4');
@@ -79,16 +79,27 @@ test('concurrent overview pages are written in the same order and bytes as seque
     sourceBytes.writeFloatLE(i, at + 64);
     sourceBytes.writeFloatLE(1, at + 76 + 3 * 4);
     sourceBytes.writeFloatLE(1, at + 76 + 7 * 4);
-    sourceBytes.writeUInt32LE(1, at + recordBytes - 8);
-    sourceBytes.writeUInt32LE(2, at + recordBytes - 4);
+    sourceBytes.writeUInt32LE(1, at + 116);
+    sourceBytes.writeUInt32LE(2, at + 120);
+    // A second placement of the same prototype has its own translation and color.
+    const second = at + 124;
+    sourceBytes.copy(sourceBytes, second, at, at + 76);
+    sourceBytes.writeFloatLE(2, second + 4);
+    sourceBytes.writeFloatLE(3, second + 16);
+    sourceBytes.writeFloatLE(2, second + 68);
+    sourceBytes.writeUInt32LE(0xFF0000FF, second + 32);
   }
   function copy(bytes, target, offset) {
     const part = bytes.subarray(offset, offset + target.length);
     target.set(part);
     return part.length;
   }
-  const input = { length: sourceBytes.length, read: (target, offset) => copy(sourceBytes, target, offset) };
   async function build(workers) {
+    let reads = 0;
+    const input = { length: sourceBytes.length, read(target, offset) {
+      if ((offset - 36) % recordBytes === 76) reads++;
+      return copy(sourceBytes, target, offset);
+    } };
     const files = new Map();
     const manifest = await buildMeshPagesFromSource(input, name => {
       let bytes = Buffer.alloc(0);
@@ -98,6 +109,8 @@ test('concurrent overview pages are written in the same order and bytes as seque
         close: () => { files.set(name, bytes); },
       };
     }, false, undefined, workers);
+    // Each prototype is read once for the shape file and once for the overview.
+    assert.equal(reads, records * 2);
     return { manifest, files };
   }
   const completed = [];
@@ -105,8 +118,20 @@ test('concurrent overview pages are written in the same order and bytes as seque
     size: 3,
     async build(slot, assemble, bounds) {
       if (slot === 0) await new Promise(resolve => setImmediate(resolve));
+      const mesh = assemble();
+      if (!completed.length) {
+        // Each pair contains one white and one red triangle, in either spatial order.
+        for (let i = 0; i < mesh.position.length / 3; i += 3) {
+          const shifted = mesh.position[i * 3 + 1] === 2;
+          assert.equal(mesh.position[i * 3 + 7], shifted ? 3 : 1);
+          const rgba = shifted ? [255, 0, 0, 255] : [255, 255, 255, 255];
+          assert.deepEqual([...mesh.color.subarray(i * 4, i * 4 + 12)], [...rgba, ...rgba, ...rgba]);
+        }
+        assert.ok(mesh.position.some((y, i) => i % 3 === 1 && y === 3));
+        assert.ok(mesh.position.some((y, i) => i % 3 === 1 && y === 0));
+      }
       completed.push(slot);
-      return buildOverviewPage(assemble(), bounds);
+      return buildOverviewPage(mesh, bounds);
     },
   };
   const sequential = await build();
@@ -115,6 +140,28 @@ test('concurrent overview pages are written in the same order and bytes as seque
   // Slot 1 takes the next group while slot 0 is still busy with its first, and the pages are committed in order anyway.
   assert.deepEqual(completed.slice(0, 3), [1, 2, 1]);
   assert.deepEqual(concurrent, sequential);
+});
+
+test('mesh pages reject invalid indices, positions and supplied normals', async () => {
+  const bytes = Buffer.alloc(152);
+  bytes.write('IMS1');
+  bytes.writeUInt32LE(3, 52);
+  bytes.writeUInt32LE(3, 56);
+  bytes.writeUInt32LE(1, 64);
+  const source = { length: bytes.length, read(target, offset) {
+    return bytes.copy(target, 0, offset, offset + target.length);
+  } };
+  function build() {
+    return buildMeshPagesFromSource(source, () => ({ close() {} }));
+  }
+  bytes.writeUInt32LE(3, 148);
+  await assert.rejects(build(), /Invalid mesh positions or indices/);
+  bytes.writeUInt32LE(2, 148);
+  bytes.writeFloatLE(Infinity, 100);
+  await assert.rejects(build(), /Invalid mesh positions or indices/);
+  bytes.writeFloatLE(1, 100);
+  bytes.writeFloatLE(NaN, 136);
+  await assert.rejects(build(), /Invalid mesh normal/);
 });
 
 test('a native geometry record produces the same indexed triangle and preserves alpha', async () => {

@@ -153,6 +153,7 @@ function assemble(parts, tagged = false, leaf = false) {
     blendedCount += part.index.length - part.opaque;
   }
   const position = new Float32Array(vertices * 3), normal = new Int16Array(vertices * 3), color = new Uint8Array(vertices * 4);
+  const pixels = new Uint32Array(color.buffer);
   const uv = leaf && parts.some((part) => part.uv) ? new Float32Array(vertices * 2) : null;
   const groups = leaf && parts.some((part) => part.solid || part.texture !== undefined);
   const solidGroups = [], blendedGroups = [];
@@ -161,9 +162,21 @@ function assemble(parts, tagged = false, leaf = false) {
   if (groups) parts.sort((a, b) => (a.texture ?? -1) - (b.texture ?? -1) || Number(a.solid) - Number(b.solid));
   let at = 0, solidAt = 0, blendedAt = 0;
   for (const part of parts) {
-    position.set(part.position, at * 3);
+    if (part.shift) {
+      const [x, y, z] = part.shift;
+      for (let i = 0, j = at * 3; i < part.position.length; i += 3, j += 3) {
+        position[j] = part.position[i] + x;
+        position[j + 1] = part.position[i + 1] + y;
+        position[j + 2] = part.position[i + 2] + z;
+      }
+    } else position.set(part.position, at * 3);
     normal.set(part.normal, at * 3);
-    color.set(part.color, at * 4);
+    if (part.color) color.set(part.color, at * 4);
+    else {
+      // Repeat the first RGBA pixel in native byte order.
+      color.set(linearColor(part.rgba), at * 4);
+      pixels.fill(pixels[at], at + 1, at + part.position.length / 3);
+    }
     if (part.uv && uv) uv.set(part.uv, at * 2);
     if (groups) {
       const entries = part.opaque ? solidGroups : blendedGroups;
@@ -189,20 +202,25 @@ function partFromRecord(source, record, local = false) {
   const buffer = read(source, record.bytes, record.offset), n = record.vertices * 3;
   const position = new Float32Array(buffer, 0, n);
   const index = new Uint32Array(buffer, n * 4 * (1 + record.normals), record.indices);
-  if (index.some((i) => i >= record.vertices) || position.some((n) => !Number.isFinite(n))) throw new Error('Invalid mesh positions or indices.');
+  for (let i = 0; i < index.length; i++) {
+    if (index[i] >= record.vertices) throw new Error('Invalid mesh positions or indices.');
+  }
+  for (let i = 0; i < n; i++) {
+    if (!Number.isFinite(position[i])) throw new Error('Invalid mesh positions or indices.');
+  }
   const normals = record.normals ? new Float32Array(buffer, n * 4, n) : unitNormals({ positions: position, indices: index });
-  if (normals.some((n) => !Number.isFinite(n))) throw new Error('Invalid mesh normal.');
-  const normal = Int16Array.from(normals, (x) => Math.round(Math.max(-1, Math.min(1, x)) * 32767));
-  const color = new Uint8Array(record.vertices * 4), a = record.rgba >>> 24;
-  const rgba = linearColor(record.rgba);
-  for (let i = 0; i < color.length; i += 4) color.set(rgba, i);
+  const normal = new Int16Array(n);
+  for (let i = 0; i < n; i++) {
+    const x = normals[i];
+    if (!Number.isFinite(x)) throw new Error('Invalid mesh normal.');
+    normal[i] = Math.round(Math.max(-1, Math.min(1, x)) * 32767);
+  }
   const texture = record.includeBim && record.texture >= 0 ? record.texture : undefined;
   const uv = record.uv && (texture !== undefined || local)
     ? new Float32Array(buffer, index.byteOffset + index.byteLength, record.vertices * 2) : null;
   if (uv?.some((value) => !Number.isFinite(value))) throw new Error('Invalid mesh UV.');
-  if (!local && record.shift) for (let i = 0; i < position.length; i++) position[i] += record.shift[i % 3];
-  return { position, normal, color, index, uv, texture, solid: record.solid,
-    opaque: a === 255 ? index.length : 0, element: record.element };
+  return { position, normal, rgba: record.rgba, index, uv, texture, solid: record.solid,
+    opaque: record.rgba >>> 24 === 255 ? index.length : 0, element: record.element };
 }
 
 function reducedIndices(mesh, target, bounds) {
@@ -332,7 +350,7 @@ export async function buildMeshPagesFromSource(input, createFile, includeBim = t
       let shape = shared.get(record.shape);
       if (shape === undefined) {
         const part = partFromRecord(input, record, true);
-        const mesh = { ...part, color: new Uint8Array(part.color.length).fill(255) };
+        const mesh = { ...part, color: new Uint8Array(record.vertices * 4).fill(255) };
         const { buffer, vertices, indices, uv } = pack(mesh, part.index, []);
         shapeFile ??= createFile('shapes.bin');
         shapeFile.write(new Uint8Array(buffer));
@@ -377,8 +395,11 @@ export async function buildMeshPagesFromSource(input, createFile, includeBim = t
         const mesh = () => assemble(children.flatMap((id) => {
           const page = pages[id];
           const copies = instances.get(id);
-          return copies ? copies.map((record) => partFromRecord(input, record))
-            : [{ ...viewsOfPage(read(output, sizeOfPage(page), page.offset), page), opaque: page.opaque }];
+          if (!copies) return [{ ...viewsOfPage(read(output, sizeOfPage(page), page.offset), page), opaque: page.opaque }];
+          // A batch shares its original vertex order, texture and opacity class.
+          // Apply each placement only when writing the combined overview mesh.
+          const part = partFromRecord(input, copies[0]);
+          return copies.map(({ shift, rgba, element }) => ({ ...part, shift, rgba, element }));
         }));
         const result = overviewWorkers ? overviewWorkers.build(slot, mesh, bounds) : buildOverviewPage(mesh(), bounds);
         return { children, bounds, childError: Math.max(...group.map((p) => p.error)), result };
