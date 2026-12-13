@@ -28,6 +28,20 @@ public static class ClusterSourceWriter
         public Vector2d[]? UVs => uvs ??= geometry.UVs is { } list ? GeometryLists.Resident(list) : null;
     }
 
+    // Keep Transform3d.Apply's operation order without constructing intermediate vectors in the WASM vertex loops.
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    private static Vector3d Apply(in Transform3d transform, Vector3d p)
+    {
+        var x = transform.XAxis;
+        var y = transform.YAxis;
+        var z = transform.ZAxis;
+        var offset = transform.Translation;
+        return new(
+            x.X * p.X + y.X * p.Y + z.X * p.Z + offset.X,
+            x.Y * p.X + y.Y * p.Y + z.Y * p.Z + offset.Y,
+            x.Z * p.X + y.Z * p.Y + z.Z * p.Z + offset.Z);
+    }
+
     // The bounds of the placed scene, by the same arithmetic as SceneDocument.ComputeBounds.
     private static BoundingBox3d ComputeBounds(SceneDocument scene, Dictionary<int, SceneGeometry> geometries)
     {
@@ -49,7 +63,7 @@ public static class ClusterSourceWriter
             }
             foreach (var vertex in vertices)
             {
-                var p = transform.Apply(vertex);
+                var p = Apply(transform, vertex);
                 minX = Math.Min(minX, p.X); minY = Math.Min(minY, p.Y); minZ = Math.Min(minZ, p.Z);
                 maxX = Math.Max(maxX, p.X); maxY = Math.Max(maxY, p.Y); maxZ = Math.Max(maxZ, p.Z);
             }
@@ -201,7 +215,7 @@ public static class ClusterSourceWriter
                         stampOf[index] = generation;
                         slotOf[index] = slot;
                         var p = template is null ? vertexArray[index] : vertexArray[index] - vertexArray[0];
-                        var point = RoundPoint(rebased.Apply(p));
+                        var point = RoundPoint(Apply(rebased, p));
                         vertices.Add(point);
                         box = box.Encapsulate(point);
                         if (hasNormals)
@@ -283,13 +297,13 @@ public static class ClusterSourceWriter
             Math.Abs((double)(float)world - (float)((float)local + shift)) <= tolerance;
 
         var anchor = vertices[0];
-        var position = rebased.Apply(anchor);
+        var position = Apply(rebased, anchor);
         var shift = new Vector3d((float)position.X, (float)position.Y, (float)position.Z);
         var linear = rebased with { Translation = Vector3d.Zero };
         foreach (var vertex in vertices)
         {
-            var world = rebased.Apply(vertex);
-            var local = linear.Apply(vertex - anchor);
+            var world = Apply(rebased, vertex);
+            var local = Apply(linear, vertex - anchor);
             if (!Preserved(world.X, local.X, shift.X) || !Preserved(world.Y, local.Y, shift.Y)
                 || !Preserved(world.Z, local.Z, shift.Z)) return null;
         }

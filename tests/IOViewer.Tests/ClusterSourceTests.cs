@@ -119,6 +119,34 @@ public class ClusterSourceTests
     }
 
     [Fact]
+    public void TransformsBoundsAndRebasedVerticesInSceneOrder()
+    {
+        var transform = new Transform3d(new(1.25, 0.3, -0.2), new(-0.7, 1.1, 0.5),
+            new(0.2, -0.1, 0.9), new(1e12, -1e11, 1e10));
+        Vector3d[] points = [new(4.1, 12.9, -0.002), new(-8.4, 5.3, 3.7), new(7, -11, 0.456)];
+        var scene = new SceneDocument();
+        scene.Geometries.Add(new SceneGeometry { Id = 1, Vertices = points, Indices = [0, 1, 2] });
+        scene.Instances.Add(new SceneInstance { GeometryId = 1, ElementId = 1, Transform = transform });
+
+        using var stream = new MemoryStream();
+        ClusterSourceWriter.Export(new ViewerDocument(scene), stream);
+        using var reader = new BinaryReader(stream);
+        stream.Position = 0;
+        Assert.Equal("IMS3"u8.ToArray(), reader.ReadBytes(4));
+        var origin = scene.ComputeBounds().Center;
+        Assert.Equal(origin, new Vector3d(reader.ReadDouble(), reader.ReadDouble(), reader.ReadDouble()));
+        var rebased = transform with { Translation = transform.Translation - origin };
+        stream.Position = 36 + 56; // IMS3 header and first record header.
+        foreach (var vertex in points)
+        {
+            var expected = rebased.Apply(vertex);
+            Assert.Equal((float)expected.X, reader.ReadSingle());
+            Assert.Equal((float)expected.Y, reader.ReadSingle());
+            Assert.Equal((float)expected.Z, reader.ReadSingle());
+        }
+    }
+
+    [Fact]
     public void RebasesTheMeshesOnTheCenterOfTheBoundsOfTheScene()
     {
         foreach (bool copied in new[] { false, true })
