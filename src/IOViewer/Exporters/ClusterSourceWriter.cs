@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Buffers.Binary;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using IOScene;
 using IOViewer.Model;
@@ -391,7 +392,8 @@ public static class ClusterSourceWriter
         for (int i = 0; i < vertices.Length; i++)
         {
             var p = geometry.Vertices[i];
-            if (!welded.TryGetValue(p, out int id)) welded.Add(p, id = welded.Count);
+            ref int id = ref CollectionsMarshal.GetValueRefOrAddDefault(welded, p, out bool found);
+            if (!found) id = welded.Count - 1;
             vertices[i] = id;
         }
         if (welded.Count < 4) return false;
@@ -402,9 +404,11 @@ public static class ClusterSourceWriter
         {
             var key = a < b ? (a, b) : (b, a);
             int direction = a < b ? 1 : -1;
-            if (edges.TryAdd(key, direction)) { open++; return true; }
-            if (edges[key] != -direction) return false;
-            edges[key] = 0;
+            ref int previous = ref CollectionsMarshal.GetValueRefOrAddDefault(edges, key, out bool found);
+            if (!found) { previous = direction; open++; return true; }
+            // Keep a paired edge at zero so a third use still rejects the shell.
+            if (previous != -direction) return false;
+            previous = 0;
             open--;
             return true;
         }

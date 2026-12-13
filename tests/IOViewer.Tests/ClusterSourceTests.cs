@@ -84,6 +84,40 @@ public class ClusterSourceTests
         Assert.Equal(arrays, Export(list => list));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ClosedFlagRequiresOppositeEdgePairsAfterWeldingSeams(bool indexed)
+    {
+        Vector3d[] corners = [Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY, Vector3d.UnitZ];
+        int[] tetrahedron = [0, 2, 1, 0, 1, 3, 1, 2, 3, 2, 0, 3];
+
+        bool Closed(int[] faces)
+        {
+            var scene = new SceneDocument();
+            scene.Geometries.Add(new SceneGeometry
+            {
+                Id = 1, Vertices = indexed ? corners : faces.Select(i => corners[i]).ToArray(),
+                Indices = indexed ? faces : [],
+            });
+            scene.Instances.Add(new SceneInstance { GeometryId = 1, ElementId = 1 });
+            using var stream = new MemoryStream();
+            ClusterSourceWriter.Export(new ViewerDocument(scene), stream);
+            using var reader = new BinaryReader(stream);
+            stream.Position = 0;
+            Assert.Equal("IMS3"u8.ToArray(), reader.ReadBytes(4));
+            // IMS3 header, then bounds through texture index in the first record.
+            stream.Position = 36 + 52;
+            return (reader.ReadInt32() & 1) != 0;
+        }
+
+        Assert.True(Closed(tetrahedron));
+        Assert.True(Closed([.. tetrahedron, 0, 0, 1]));
+        Assert.False(Closed([.. tetrahedron[..9], 0, 0, 1])); // Open shell.
+        Assert.False(Closed([.. tetrahedron[..9], 0, 2, 3])); // Reversed face.
+        Assert.False(Closed([.. tetrahedron, 0, 2, 1, 0, 1, 2])); // Extra pair on closed edges.
+    }
+
     [Fact]
     public void RebasesTheMeshesOnTheCenterOfTheBoundsOfTheScene()
     {
