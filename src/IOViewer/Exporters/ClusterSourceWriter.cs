@@ -15,17 +15,19 @@ public static class ClusterSourceWriter
     private const uint Signature = 0x33534d49; // IMS3
     private const uint SharedSignature = 0x34534d49; // IMS4
 
-    private sealed class GeometryArrays(SceneGeometry geometry)
+    // Each attribute keeps its own last paged list. Resident arrays never become a copy destination.
+    private sealed class GeometryBuffer<T>
     {
-        private Vector3d[]? vertices, normals;
-        private int[]? indices;
-        private Vector2d[]? uvs;
+        private T[] buffer = [];
+        private IReadOnlyList<T>? loaded;
 
-        public int Id { get; } = geometry.Id;
-        public Vector3d[] Vertices => vertices ??= GeometryLists.Resident(geometry.Vertices);
-        public int[] Indices => indices ??= GeometryLists.Resident(geometry.Indices);
-        public Vector3d[]? Normals => normals ??= geometry.Normals is { } list ? GeometryLists.Resident(list) : null;
-        public Vector2d[]? UVs => uvs ??= geometry.UVs is { } list ? GeometryLists.Resident(list) : null;
+        public ReadOnlySpan<T> Read(IReadOnlyList<T> list)
+        {
+            if (list is T[] array) return array;
+            if (ReferenceEquals(list, loaded)) return buffer.AsSpan(0, list.Count);
+            loaded = list;
+            return GeometryLists.Read(list, ref buffer);
+        }
     }
 
     // Keep Transform3d.Apply's operation order without constructing intermediate vectors in the WASM vertex loops.
@@ -139,14 +141,16 @@ public static class ClusterSourceWriter
         int generation = 0;
         int[] sourceOf = [], indices = [];
         byte[] payload = [];
-        GeometryArrays? resident = null;
+        var vertices = new GeometryBuffer<Vector3d>();
+        var normals = new GeometryBuffer<Vector3d>();
+        var sourceIndices = new GeometryBuffer<int>();
+        var uvs = new GeometryBuffer<Vector2d>();
         long triangles = 0;
         foreach (var instance in scene.Instances)
         {
             if (!geometries.TryGetValue(instance.GeometryId, out var geometry))
                 throw new InvalidDataException($"Missing geometry {instance.GeometryId}.");
             if (geometry.Topology != SceneTopology.Triangles) continue;
-            GeometryArrays Arrays() => resident?.Id == geometry.Id ? resident : resident = new GeometryArrays(geometry);
             var material = instance.MaterialId is int id ? materials.GetValueOrDefault(id) : null;
             var color = instance.Color ?? material?.Color ?? new RgbaColor(200, 200, 200);
             int texture = material?.TextureId is int textureId && geometry.UVs?.Count == geometry.Vertices.Count
@@ -157,7 +161,7 @@ public static class ClusterSourceWriter
             bool hasNormals = geometry.Normals?.Count == geometry.Vertices.Count;
             bool hasUvs = geometry.UVs?.Count == geometry.Vertices.Count;
             var shift = Vector3d.Zero;
-            if (template is not null && SharedTranslation(Arrays().Vertices, rebased) is { } translation)
+            if (template is not null && SharedTranslation(vertices.Read(geometry.Vertices), rebased) is { } translation)
             {
                 shift = translation;
                 if (template.Count > 0)
@@ -179,11 +183,18 @@ public static class ClusterSourceWriter
             bool hasIndices = geometry.Indices.Count != 0;
             int count = hasIndices ? geometry.Indices.Count : geometry.Vertices.Count / 3 * 3;
             if (count % 3 != 0) throw new InvalidDataException($"Invalid triangle indices in geometry {geometry.Id}.");
-            var arrays = Arrays();
-            var vertexArray = arrays.Vertices;
-            var indexArray = hasIndices ? arrays.Indices : [];
-            if (!closed.TryGetValue(geometry.Id, out bool solid))
-                closed.Add(geometry.Id, solid = IsClosed(arrays, count));
+            var vertexArray = vertices.Read(geometry.Vertices);
+            var indexArray = hasIndices ? sourceIndices.Read(geometry.Indices) : default;
+            // FindEqualMeshes compares the complete local mesh. Rotation and translation do not change edge pairing.
+            int meshId = canonical.GetValueOrDefault(geometry.Id, geometry.Id);
+            // Welding finishes before the first record assigns slots for this placement.
+            if ((hasIndices || count >= 12) && slotOf.Length < vertexArray.Length)
+                slotOf = new int[vertexArray.Length];
+            if (!closed.TryGetValue(meshId, out bool solid))
+                closed.Add(meshId, solid = count >= 12 && IsClosed(vertexArray, indexArray, count, slotOf.AsSpan(0, vertexArray.Length)));
+            bool useUvs = texture >= 0 || (template is not null && hasUvs);
+            var normalArray = hasNormals ? normals.Read(geometry.Normals!) : default;
+            var uvArray = useUvs ? uvs.Read(geometry.UVs!) : default;
             for (int start = 0; start < count; )
             {
                 int length = Math.Min(RecordIndices, count - start);
@@ -193,10 +204,7 @@ public static class ClusterSourceWriter
                 {
                     generation++;
                     if (stampOf.Length < vertexArray.Length)
-                    {
-                        slotOf = new int[vertexArray.Length];
                         stampOf = new int[vertexArray.Length];
-                    }
                     // Number vertices in first-use order so each attribute can go straight to its final offset.
                     if (indices.Length < length)
                     {
@@ -222,13 +230,11 @@ public static class ClusterSourceWriter
                 else if (start + length > vertexArray.Length)
                     throw new InvalidDataException($"Invalid vertex index in geometry {geometry.Id}.");
 
-                var normals = hasNormals ? arrays.Normals : null;
-                var uvs = texture >= 0 || (template is not null && hasUvs) ? arrays.UVs : null;
                 int positionAt = 0;
                 int normalAt = vertexCount * 3 * sizeof(float);
                 int indexAt = hasNormals ? 2 * normalAt : normalAt;
                 int uvAt = indexAt + length * sizeof(int);
-                int bytes = uvAt + (uvs is null ? 0 : vertexCount * 2 * sizeof(float));
+                int bytes = uvAt + (useUvs ? vertexCount * 2 * sizeof(float) : 0);
                 if (payload.Length < bytes) payload = new byte[bytes];
                 for (int i = 0; i < vertexCount; i++)
                 {
@@ -237,15 +243,15 @@ public static class ClusterSourceWriter
                     var point = RoundPoint(Apply(rebased, p));
                     box = box.Encapsulate(point);
                     positionAt = Put(payload, positionAt, point);
-                    if (normals is not null)
+                    if (hasNormals)
                     {
-                        var n = normals[index];
+                        var n = normalArray[index];
                         var normal = ((nx * n.X + ny * n.Y + nz * n.Z) * (mirrored ? -1 : 1)).Normalized();
                         normalAt = Put(payload, normalAt, normal);
                     }
-                    if (uvs is not null)
+                    if (useUvs)
                     {
-                        var uv = uvs[index];
+                        var uv = uvArray[index];
                         if (!float.IsFinite((float)uv.X) || !float.IsFinite((float)uv.Y))
                             throw new InvalidDataException($"Non-finite UV in geometry {geometry.Id}.");
                         BinaryPrimitives.WriteSingleLittleEndian(payload.AsSpan(uvAt), (float)uv.X);
@@ -309,7 +315,7 @@ public static class ClusterSourceWriter
         return triangles;
     }
 
-    private static Vector3d? SharedTranslation(Vector3d[] vertices, Transform3d rebased)
+    private static Vector3d? SharedTranslation(ReadOnlySpan<Vector3d> vertices, Transform3d rebased)
     {
         // Two float32 values can cancel and erase detail that the original world-space vertex retains.
         const double tolerance = GeometryQuantizer.Step / 2;
@@ -418,14 +424,12 @@ public static class ClusterSourceWriter
             candidate is null ? mesh is null : mesh is not null && meshValues.SequenceEqual(GeometryLists.Read(candidate, ref buffer));
     }
     // Tessellation can duplicate vertices at normal and UV seams.
-    private static bool IsClosed(GeometryArrays geometry, int count)
+    private static bool IsClosed(ReadOnlySpan<Vector3d> points, ReadOnlySpan<int> indices, int count, Span<int> vertices)
     {
-        if (count < 12) return false;
         var welded = new Dictionary<Vector3d, int>();
-        var vertices = new int[geometry.Vertices.Length];
         for (int i = 0; i < vertices.Length; i++)
         {
-            var p = geometry.Vertices[i];
+            var p = points[i];
             ref int id = ref CollectionsMarshal.GetValueRefOrAddDefault(welded, p, out bool found);
             if (!found) id = welded.Count - 1;
             vertices[i] = id;
@@ -433,7 +437,6 @@ public static class ClusterSourceWriter
         if (welded.Count < 4) return false;
         var edges = new Dictionary<(int, int), int>();
         int open = 0;
-        int Corner(int i) => geometry.Indices.Length == 0 ? i : geometry.Indices[i];
         bool AddEdge(int a, int b)
         {
             var key = a < b ? (a, b) : (b, a);
@@ -448,7 +451,8 @@ public static class ClusterSourceWriter
         }
         for (int i = 0; i < count; i += 3)
         {
-            int a = Corner(i), b = Corner(i + 1), c = Corner(i + 2);
+            int a = i, b = i + 1, c = i + 2;
+            if (!indices.IsEmpty) (a, b, c) = (indices[a], indices[b], indices[c]);
             if ((uint)a >= vertices.Length || (uint)b >= vertices.Length || (uint)c >= vertices.Length) return false;
             (a, b, c) = (vertices[a], vertices[b], vertices[c]);
             if (a != b && b != c && c != a && (!AddEdge(a, b) || !AddEdge(b, c) || !AddEdge(c, a))) return false;

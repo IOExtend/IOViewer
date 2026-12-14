@@ -24,8 +24,10 @@ public class ClusterSourceTests
         public T this[int index] => items[index];
         public IEnumerator<T> GetEnumerator() => items.GetEnumerator();
         System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+        public T[]? LastTarget { get; private set; }
         public void CopyTo(T[] array, int arrayIndex)
         {
+            LastTarget = array;
             for (int i = 0; i < items.Count; i++) array[arrayIndex + i] = items[i];
         }
         public void Add(T item) => throw new NotSupportedException();
@@ -82,6 +84,68 @@ public class ClusterSourceTests
         Assert.Equal(arrays, Export(list => list is IReadOnlyList<int> ints ? new CopiedList<int>(ints)
             : list is IReadOnlyList<Vector3d> vectors ? new CopiedList<Vector3d>(vectors) : new CopiedList<Vector2d>((IReadOnlyList<Vector2d>)list)));
         Assert.Equal(arrays, Export(list => list));
+    }
+
+    [Fact]
+    public void ReusesPagedAttributeBuffersWithoutOverwritingResidentArrays()
+    {
+        Vector3d[] points = [Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY, Vector3d.UnitZ];
+        int[] faces = [0, 2, 1, 0, 1, 3, 1, 2, 3, 2, 0, 3];
+        Vector3d[] normals = [Vector3d.UnitZ, Vector3d.UnitZ, Vector3d.UnitZ, Vector3d.UnitZ];
+        Vector2d[] uvs = [new(0, 0), new(1, 0), new(0, 1), new(1, 1)];
+        var scene = new SceneDocument();
+        scene.Textures.Add(new SceneTexture { Id = 3, Data = [1] });
+        scene.Materials.Add(new SceneMaterial { Id = 2, TextureId = 3 });
+        var first = new SceneGeometry
+        {
+            Id = 1, Vertices = new CopiedList<Vector3d>(points), Indices = new CopiedList<int>(faces),
+            Normals = new CopiedList<Vector3d>(normals), UVs = new CopiedList<Vector2d>(uvs),
+        };
+        var resident = new SceneGeometry
+        {
+            Id = 2, Vertices = points.ToArray(), Indices = faces.ToArray(), Normals = normals.ToArray(), UVs = uvs.ToArray(),
+        };
+        var last = new SceneGeometry
+        {
+            Id = 3, Vertices = new CopiedList<Vector3d>(points[1..]), Indices = new CopiedList<int>([0, 1, 2]),
+            Normals = new CopiedList<Vector3d>([Vector3d.UnitX, Vector3d.UnitX, Vector3d.UnitX]),
+            UVs = new CopiedList<Vector2d>(uvs[1..]),
+        };
+        scene.Geometries.AddRange([first, resident, last]);
+        foreach (var mesh in scene.Geometries)
+            scene.Instances.Add(new SceneInstance { GeometryId = mesh.Id, ElementId = mesh.Id, MaterialId = 2,
+                Transform = mesh == resident ? Transform3d.Identity with { XAxis = -Vector3d.UnitX } : Transform3d.Identity });
+
+        using var stream = new MemoryStream();
+        Assert.Equal(9, ClusterSourceWriter.Export(new ViewerDocument(scene), stream));
+        static T[] Target<T>(IReadOnlyList<T> list) =>
+            Assert.IsType<T[]>(Assert.IsType<CopiedList<T>>(list).LastTarget);
+        Assert.Same(Target(first.Vertices), Target(last.Vertices));
+        Assert.Same(Target(first.Indices), Target(last.Indices));
+        Assert.Same(Target(first.Normals!), Target(last.Normals!));
+        Assert.NotSame(Target(last.Vertices), Target(last.Normals!));
+        Assert.Same(Target(first.UVs!), Target(last.UVs!));
+        Assert.Equal<Vector3d>(points, resident.Vertices);
+        Assert.Equal<int>(faces, resident.Indices);
+        Assert.Equal<Vector3d>(normals, resident.Normals!);
+        Assert.Equal<Vector2d>(uvs, resident.UVs!);
+    }
+
+    [Fact]
+    public void RejectsVertexIndexIntoUnusedTailOfAPreviousMesh()
+    {
+        var scene = new SceneDocument();
+        scene.Geometries.Add(new SceneGeometry { Id = 1,
+            Vertices = new CopiedList<Vector3d>([Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY, Vector3d.UnitZ]),
+            Indices = new CopiedList<int>([0, 1, 2]) });
+        scene.Geometries.Add(new SceneGeometry { Id = 2,
+            Vertices = new CopiedList<Vector3d>([Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY]),
+            Indices = new CopiedList<int>([0, 1, 3]) });
+        scene.Instances.Add(new SceneInstance { GeometryId = 1, ElementId = 1 });
+        scene.Instances.Add(new SceneInstance { GeometryId = 2, ElementId = 2 });
+
+        using var stream = new MemoryStream();
+        Assert.Throws<InvalidDataException>(() => ClusterSourceWriter.Export(new ViewerDocument(scene), stream));
     }
 
     [Theory]
