@@ -106,19 +106,37 @@ async function buildMeshPackage(source, directory, includeBim, onProgress, overv
     }
     return await buildMeshPagesFromSource(source, (name) => {
       const handle = handles.get(name);
-      let end = 0;
+      // Property records are appended once and only read after closing. Mesh
+      // pages need immediate read-back while building the next overview level.
+      const buffer = name === 'elements.bin' ? new Uint8Array(WINDOW_BYTES) : null;
+      let end = 0, used = 0;
+      function append(data) {
+        for (let at = 0; at < data.length;) {
+          const count = handle.write(data.subarray(at), { at: end });
+          if (!Number.isInteger(count) || count <= 0 || count > data.length - at) {
+            throw new Error('Could not write the local mesh package.');
+          }
+          at += count;
+          end += count;
+        }
+      }
+      function flush() {
+        if (!used) return;
+        const pending = buffer.subarray(0, used);
+        used = 0; // close() runs even after a failed partial write. Never retry it.
+        append(pending);
+      }
       return {
         read: (target, offset) => handle.read(target, { at: offset }),
         write(data) {
-          let written = 0;
-          while (written < data.length) {
-            const count = handle.write(data.subarray(written), { at: end + written });
-            if (count <= 0) throw new Error('Could not write the local mesh package.');
-            written += count;
-          }
-          end += written;
+          if (!buffer) return append(data);
+          if (data.length > buffer.length - used) flush();
+          if (data.length >= buffer.length) return append(data);
+          buffer.set(data, used);
+          used += data.length;
         },
         close() {
+          flush();
           handle.close();
           handles.delete(name);
         },

@@ -228,6 +228,99 @@ test('a mixed-opacity page keeps its element tags in index order', async () => {
   }
 });
 
+function propertyPackage(sizes, write = bytes => bytes.length) {
+  const records = Buffer.alloc(36 + sizes.length * 96);
+  records.write('IMS2');
+  records.writeBigInt64LE(BigInt(records.length), 28);
+  const properties = sizes.map((size, i) => {
+    const at = 36 + i * 96;
+    records.writeFloatLE(1, at + 12);
+    records.writeFloatLE(1, at + 16);
+    records.writeUInt32LE(3, at + 24);
+    records.writeUInt32LE(3, at + 28);
+    records.writeUInt32LE(0xFFFFFFFF, at + 32);
+    records.writeBigInt64LE(BigInt(i), at + 40);
+    records.writeFloatLE(1, at + 60);
+    records.writeFloatLE(1, at + 76);
+    records.writeUInt32LE(1, at + 88);
+    records.writeUInt32LE(2, at + 92);
+    return Buffer.from(JSON.stringify({ id: String(i) }).padEnd(size));
+  });
+  const metadata = properties.map((data, i) => {
+    const header = Buffer.alloc(12);
+    header.writeBigInt64LE(BigInt(i));
+    header.writeUInt32LE(data.length, 8);
+    return Buffer.concat([header, data]);
+  });
+  // The file's property order need not match the manifest's element order.
+  const input = Buffer.concat([records, ...metadata.reverse()]);
+  const files = new Map(), calls = [];
+  const source = { async createSyncAccessHandle() {
+    return {
+      getSize: () => input.length,
+      read: (target, { at }) => input.copy(target, 0, at, at + target.length),
+      close: () => files.set('source', null),
+    };
+  } };
+  const directory = { async getFileHandle(name) {
+    return { async createSyncAccessHandle() {
+      let output = Buffer.alloc(0);
+      return {
+        getSize: () => output.length,
+        write(bytes, { at }) {
+          assert.equal(at, output.length);
+          if (name === 'elements.bin') calls.push(bytes.length);
+          const count = name === 'elements.bin' ? write(bytes) : bytes.length;
+          output = Buffer.concat([output, bytes.subarray(0, count)]);
+          return count;
+        },
+        close() {
+          assert.ok(!files.has(name));
+          files.set(name, output);
+        },
+      };
+    } };
+  } };
+  return { files, calls, properties, build: () => buildLocalMeshPackageFromHandle(source, directory) };
+}
+
+test('OPFS batches small properties and preserves byte ranges across direct writes and the final flush', async () => {
+  const sizes = [42, 75, 65536, 65537, 55000, 11000, 113];
+  for (const limit of [Infinity, 8192]) {
+    const { files, calls, properties, build } = propertyPackage(sizes, bytes => Math.min(limit, bytes.length));
+    const manifest = await build();
+    const data = files.get('elements.bin');
+    assert.deepEqual(data, Buffer.concat(properties));
+    assert.equal(manifest.propertyBytes, data.length);
+    for (const [i, { offset, size }] of manifest.elements.entries()) {
+      assert.deepEqual(data.subarray(offset, offset + size), properties[i]);
+    }
+    if (limit === Infinity) assert.deepEqual(calls, [117, 65536, 65537, 55000, 11113]);
+    assert.ok(files.get('manifest.json').length > 0);
+  }
+});
+
+test('OPFS never retries a failed property batch or publishes an incomplete package', async () => {
+  for (const invalid of [0, -1, 1.5, NaN, undefined, 1000]) {
+    let first = true;
+    const { files, calls, build } = propertyPackage([42, 75, 65537], () => {
+      if (!first) return invalid;
+      first = false;
+      return 7;
+    });
+    await assert.rejects(build(), /Could not write the local mesh package/);
+    assert.deepEqual(calls, [117, 110]);
+    assert.equal(files.get('manifest.json').length, 0);
+    assert.equal(files.size, 5);
+  }
+  const failure = new Error('quota exceeded');
+  const { files, calls, build } = propertyPackage([42, 75], () => { throw failure; });
+  await assert.rejects(build(), error => error === failure);
+  assert.deepEqual(calls, [117]);
+  assert.equal(files.get('manifest.json').length, 0);
+  assert.equal(files.size, 5);
+});
+
 test('IMS2 preserves exact IDs and property ranges and also packs geometry alone', async () => {
   const folder = await mkdtemp(join(fixtureRoot, 'ioviewer-bim-pages-'));
   const source = join(folder, 'one.ivmesh'), review = join(folder, 'review'), geometry = join(folder, 'geometry');
