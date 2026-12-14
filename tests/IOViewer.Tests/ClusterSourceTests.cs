@@ -24,9 +24,11 @@ public class ClusterSourceTests
         public T this[int index] => items[index];
         public IEnumerator<T> GetEnumerator() => items.GetEnumerator();
         System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+        public int Copies { get; private set; }
         public T[]? LastTarget { get; private set; }
         public void CopyTo(T[] array, int arrayIndex)
         {
+            Copies++;
             LastTarget = array;
             for (int i = 0; i < items.Count; i++) array[arrayIndex + i] = items[i];
         }
@@ -254,6 +256,77 @@ public class ClusterSourceTests
         scene.Instances.Add(new SceneInstance { GeometryId = 1, ElementId = 1, MaterialId = 2 });
         using var stream = new MemoryStream();
         Assert.Throws<InvalidDataException>(() => ClusterSourceWriter.Export(new ViewerDocument(scene), stream));
+    }
+
+    private static void AssertExactOrigin(SceneDocument scene)
+    {
+        var expected = scene.ComputeBounds().Center;
+        using var stream = new MemoryStream();
+        ClusterSourceWriter.Export(new ViewerDocument(scene), stream);
+        using var reader = new BinaryReader(stream);
+        stream.Position = 4;
+        Assert.Equal(BitConverter.DoubleToInt64Bits(expected.X), reader.ReadInt64());
+        Assert.Equal(BitConverter.DoubleToInt64Bits(expected.Y), reader.ReadInt64());
+        Assert.Equal(BitConverter.DoubleToInt64Bits(expected.Z), reader.ReadInt64());
+    }
+
+    [Fact]
+    public void ReadsEachPlacedLineOnceForBoundsAcrossInterleavedMeshes()
+    {
+        // Lines affect the origin but have no triangle records, so all copies are from the bounds pass.
+        var points = new CopiedList<Vector3d>([new(4.1, 12.9, -0.002), new(-8.4, 5.3, 3.7)]);
+        var unused = new CopiedList<Vector3d>([new(double.NaN, 0, 0), Vector3d.Zero]);
+        var rotated = new Transform3d(new(0.6, 0.8, 0), new(-0.8, 0.6, 0), Vector3d.UnitZ, new(1e12, 1, -40));
+        var scene = new SceneDocument();
+        scene.Geometries.AddRange([
+            new SceneGeometry { Id = 1, Vertices = points, Indices = [], Topology = SceneTopology.Lines },
+            new SceneGeometry { Id = 2, Vertices = [Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY], Indices = [0, 1, 2] },
+            new SceneGeometry { Id = 3, Vertices = [], Indices = [], Topology = SceneTopology.Lines },
+            new SceneGeometry { Id = 4, Vertices = unused, Indices = [], Topology = SceneTopology.Lines },
+        ]);
+        scene.Instances.AddRange([
+            new SceneInstance { GeometryId = 1, ElementId = 1, Transform = rotated },
+            new SceneInstance { GeometryId = 2, ElementId = 2 },
+            new SceneInstance { GeometryId = 1, ElementId = 3, Transform = rotated with { Translation = new(-1e11, 2, 100) } },
+            new SceneInstance { GeometryId = 3, ElementId = 4, Transform = rotated with { Translation = new(1e15, 0, 0) } },
+            new SceneInstance { GeometryId = 1, ElementId = 5 },
+        ]);
+
+        AssertExactOrigin(scene);
+        Assert.Equal(1, points.Copies);
+        Assert.Equal(0, unused.Copies);
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void KeepsTheSignOfZeroWhenReusingProjectedBounds(bool firstNegative, bool secondNegative)
+    {
+        var scene = new SceneDocument();
+        scene.Geometries.Add(new SceneGeometry { Id = 1, Vertices = [new(1, 1, 1), new(1, 2, 1), new(1, 1, 2)], Indices = [0, 1, 2] });
+        foreach (bool negative in new[] { firstNegative, secondNegative })
+        {
+            double zero = negative ? -0.0 : 0.0;
+            var transform = new Transform3d(new(zero, 0, 0), new(zero, 1, 0), new(zero, 0, 1), new(-0.0, 0, 0));
+            scene.Instances.Add(new SceneInstance { GeometryId = 1, ElementId = 1, Transform = transform });
+        }
+
+        AssertExactOrigin(scene);
+    }
+
+    [Fact]
+    public void RejectsNonFiniteBoundsEvenOnRepeatedNonTriangleGeometry()
+    {
+        var scene = SceneWithRepeatedMeshes(list => list);
+        scene.Geometries.Add(new SceneGeometry { Id = 8, Topology = SceneTopology.Lines,
+            Vertices = [Vector3d.Zero, new(double.NaN, 1, 2), Vector3d.UnitX, Vector3d.UnitY], Indices = [] });
+        scene.Instances.Add(new SceneInstance { GeometryId = 8, ElementId = 200 });
+        scene.Instances.Add(new SceneInstance { GeometryId = 8, ElementId = 201, Transform = Transform3d.Identity });
+
+        using var stream = new MemoryStream();
+        var error = Assert.Throws<InvalidDataException>(() => ClusterSourceWriter.Export(new ViewerDocument(scene), stream));
+        Assert.Equal("Non-finite scene origin.", error.Message);
     }
 
     [Fact]

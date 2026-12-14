@@ -412,7 +412,7 @@ internal sealed class ViewerPayloadWriter
         return true;
     }
 
-    private static BoundingBox3d ProjectBounds(ReadOnlySpan<Vector3d> vertices, Transform3d t)
+    internal static BoundingBox3d ProjectBounds(ReadOnlySpan<Vector3d> vertices, Transform3d t)
     {
         double minX = double.PositiveInfinity, minY = double.PositiveInfinity, minZ = double.PositiveInfinity;
         double maxX = double.NegativeInfinity, maxY = double.NegativeInfinity, maxZ = double.NegativeInfinity;
@@ -426,7 +426,7 @@ internal sealed class ViewerPayloadWriter
         return new BoundingBox3d(new(minX, minY, minZ), new(maxX, maxY, maxZ));
     }
 
-    private static bool SameAxes(Transform3d a, Transform3d b) =>
+    internal static bool SameAxes(Transform3d a, Transform3d b) =>
         SameBits(a.XAxis, b.XAxis) && SameBits(a.YAxis, b.YAxis) && SameBits(a.ZAxis, b.ZAxis);
 
     private static bool SameBits(Vector3d a, Vector3d b) =>

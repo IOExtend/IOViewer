@@ -47,27 +47,39 @@ public static class ClusterSourceWriter
     // The bounds of the placed scene, by the same arithmetic as SceneDocument.ComputeBounds.
     private static BoundingBox3d ComputeBounds(SceneDocument scene, Dictionary<int, SceneGeometry> geometries)
     {
+        // Link placements for this pass only. Writing still follows document order.
+        var lastPlacement = new Dictionary<int, int>();
+        var previousPlacement = new int[scene.Instances.Count];
+        for (int i = 0; i < scene.Instances.Count; i++)
+        {
+            ref int last = ref CollectionsMarshal.GetValueRefOrAddDefault(lastPlacement, scene.Instances[i].GeometryId, out _);
+            previousPlacement[i] = last;
+            last = i + 1;
+        }
+
         double minX = double.PositiveInfinity, minY = double.PositiveInfinity, minZ = double.PositiveInfinity;
         double maxX = double.NegativeInfinity, maxY = double.NegativeInfinity, maxZ = double.NegativeInfinity;
         Vector3d[] buffer = [];
-        ReadOnlySpan<Vector3d> vertices = default;
-        int loadedId = 0;
-        bool any = false;
-        foreach (var instance in scene.Instances)
+        foreach (var (id, placement) in lastPlacement)
         {
-            if (!geometries.TryGetValue(instance.GeometryId, out var geometry)) continue;
-            var transform = instance.Transform ?? Transform3d.Identity;
-            if (!any || loadedId != geometry.Id)
+            if (!geometries.TryGetValue(id, out var geometry)) continue;
+            var vertices = GeometryLists.Read(geometry.Vertices, ref buffer);
+            if (vertices.IsEmpty) continue;
+            Transform3d? previous = null;
+            var projected = BoundingBox3d.Empty;
+            for (int at = placement; at != 0; at = previousPlacement[at - 1])
             {
-                vertices = GeometryLists.Read(geometry.Vertices, ref buffer);
-                loadedId = geometry.Id;
-                any = true;
-            }
-            foreach (var vertex in vertices)
-            {
-                var p = Apply(transform, vertex);
-                minX = Math.Min(minX, p.X); minY = Math.Min(minY, p.Y); minZ = Math.Min(minZ, p.Z);
-                maxX = Math.Max(maxX, p.X); maxY = Math.Max(maxY, p.Y); maxZ = Math.Max(maxZ, p.Z);
+                var transform = scene.Instances[at - 1].Transform ?? Transform3d.Identity;
+                if (previous is not { } last || !ViewerPayloadWriter.SameAxes(last, transform))
+                {
+                    previous = transform;
+                    projected = ViewerPayloadWriter.ProjectBounds(vertices, transform);
+                }
+                // Translation is the last operation in Apply and preserves the order of each axis.
+                var min = projected.Min + transform.Translation;
+                var max = projected.Max + transform.Translation;
+                minX = Math.Min(minX, min.X); minY = Math.Min(minY, min.Y); minZ = Math.Min(minZ, min.Z);
+                maxX = Math.Max(maxX, max.X); maxY = Math.Max(maxY, max.Y); maxZ = Math.Max(maxZ, max.Z);
             }
         }
         return new BoundingBox3d(new(minX, minY, minZ), new(maxX, maxY, maxZ));
