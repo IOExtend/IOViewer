@@ -137,10 +137,7 @@ public static class ClusterSourceWriter
         // A vertex keeps its slot within one record; a stamp per vertex tells which record the slot belongs to.
         int[] slotOf = [], stampOf = [];
         int generation = 0;
-        var vertices = new List<Vector3d>();
-        var normals = new List<Vector3d>();
-        var uvs = new List<Vector2d>();
-        var indices = new List<int>();
+        int[] sourceOf = [], indices = [];
         byte[] payload = [];
         GeometryArrays? resident = null;
         long triangles = 0;
@@ -191,67 +188,90 @@ public static class ClusterSourceWriter
             {
                 int length = Math.Min(RecordIndices, count - start);
                 var box = BoundingBox3d.Empty;
-                generation++;
-                if (stampOf.Length < vertexArray.Length)
+                int vertexCount = length;
+                if (hasIndices)
                 {
-                    slotOf = new int[vertexArray.Length];
-                    stampOf = new int[vertexArray.Length];
-                }
-                vertices.Clear();
-                normals.Clear();
-                uvs.Clear();
-                indices.Clear();
-                for (int i = 0; i < length; i++)
-                {
-                    int at = start + (mirrored && i % 3 != 0 ? i + (i % 3 == 1 ? 1 : -1) : i);
-                    int index = hasIndices ? indexArray[at] : at;
-                    if ((uint)index >= (uint)vertexArray.Length)
-                        throw new InvalidDataException($"Invalid vertex index in geometry {geometry.Id}.");
-                    int slot;
-                    if (stampOf[index] == generation) slot = slotOf[index];
-                    else
+                    generation++;
+                    if (stampOf.Length < vertexArray.Length)
                     {
-                        slot = vertices.Count;
-                        stampOf[index] = generation;
-                        slotOf[index] = slot;
-                        var p = template is null ? vertexArray[index] : vertexArray[index] - vertexArray[0];
-                        var point = RoundPoint(Apply(rebased, p));
-                        vertices.Add(point);
-                        box = box.Encapsulate(point);
-                        if (hasNormals)
-                        {
-                            var n = arrays.Normals![index];
-                            normals.Add(((nx * n.X + ny * n.Y + nz * n.Z) * (mirrored ? -1 : 1)).Normalized());
-                        }
-                        if (texture >= 0 || (template is not null && hasUvs)) uvs.Add(arrays.UVs![index]);
+                        slotOf = new int[vertexArray.Length];
+                        stampOf = new int[vertexArray.Length];
                     }
-                    indices.Add(slot);
+                    // Number vertices in first-use order so each attribute can go straight to its final offset.
+                    if (indices.Length < length)
+                    {
+                        int capacity = Math.Min(RecordIndices, Math.Max(length, 2 * indices.Length));
+                        sourceOf = new int[capacity];
+                        indices = new int[capacity];
+                    }
+                    vertexCount = 0;
+                    for (int i = 0; i < length; i++)
+                    {
+                        int index = indexArray[start + Corner(i, mirrored)];
+                        if ((uint)index >= (uint)vertexArray.Length)
+                            throw new InvalidDataException($"Invalid vertex index in geometry {geometry.Id}.");
+                        if (stampOf[index] != generation)
+                        {
+                            stampOf[index] = generation;
+                            slotOf[index] = vertexCount;
+                            sourceOf[vertexCount++] = index;
+                        }
+                        indices[i] = slotOf[index];
+                    }
+                }
+                else if (start + length > vertexArray.Length)
+                    throw new InvalidDataException($"Invalid vertex index in geometry {geometry.Id}.");
+
+                var normals = hasNormals ? arrays.Normals : null;
+                var uvs = texture >= 0 || (template is not null && hasUvs) ? arrays.UVs : null;
+                int positionAt = 0;
+                int normalAt = vertexCount * 3 * sizeof(float);
+                int indexAt = hasNormals ? 2 * normalAt : normalAt;
+                int uvAt = indexAt + length * sizeof(int);
+                int bytes = uvAt + (uvs is null ? 0 : vertexCount * 2 * sizeof(float));
+                if (payload.Length < bytes) payload = new byte[bytes];
+                for (int i = 0; i < vertexCount; i++)
+                {
+                    int index = hasIndices ? sourceOf[i] : start + Corner(i, mirrored);
+                    var p = template is null ? vertexArray[index] : vertexArray[index] - vertexArray[0];
+                    var point = RoundPoint(Apply(rebased, p));
+                    box = box.Encapsulate(point);
+                    positionAt = Put(payload, positionAt, point);
+                    if (normals is not null)
+                    {
+                        var n = normals[index];
+                        var normal = ((nx * n.X + ny * n.Y + nz * n.Z) * (mirrored ? -1 : 1)).Normalized();
+                        normalAt = Put(payload, normalAt, normal);
+                    }
+                    if (uvs is not null)
+                    {
+                        var uv = uvs[index];
+                        if (!float.IsFinite((float)uv.X) || !float.IsFinite((float)uv.Y))
+                            throw new InvalidDataException($"Non-finite UV in geometry {geometry.Id}.");
+                        BinaryPrimitives.WriteSingleLittleEndian(payload.AsSpan(uvAt), (float)uv.X);
+                        BinaryPrimitives.WriteSingleLittleEndian(payload.AsSpan(uvAt + sizeof(float)), (float)uv.Y);
+                        uvAt += 2 * sizeof(float);
+                    }
+                }
+                if (hasIndices && BitConverter.IsLittleEndian)
+                    MemoryMarshal.AsBytes(indices.AsSpan(0, length)).CopyTo(payload.AsSpan(indexAt));
+                else
+                {
+                    for (int i = 0; i < length; i++)
+                    {
+                        BinaryPrimitives.WriteInt32LittleEndian(payload.AsSpan(indexAt), hasIndices ? indices[i] : i);
+                        indexAt += sizeof(int);
+                    }
                 }
                 long offset = template is null ? -1 : writer.BaseStream.Position;
-                template?.Add(new ShapeRecord(offset, box, vertices.Count, length, solid));
-                WriteHeader(box, vertices.Count, length, solid, offset);
-                int bytes = (vertices.Count + normals.Count) * 3 * sizeof(float) + indices.Count * sizeof(int) + uvs.Count * 2 * sizeof(float);
-                if (payload.Length < bytes) payload = new byte[bytes];
-                int cursor = 0;
-                foreach (var p in vertices) cursor = Put(payload, cursor, p);
-                foreach (var n in normals) cursor = Put(payload, cursor, n);
-                foreach (int i in indices)
-                {
-                    BinaryPrimitives.WriteInt32LittleEndian(payload.AsSpan(cursor), i);
-                    cursor += sizeof(int);
-                }
-                foreach (var uv in uvs)
-                {
-                    if (!float.IsFinite((float)uv.X) || !float.IsFinite((float)uv.Y))
-                        throw new InvalidDataException($"Non-finite UV in geometry {geometry.Id}.");
-                    BinaryPrimitives.WriteSingleLittleEndian(payload.AsSpan(cursor), (float)uv.X);
-                    BinaryPrimitives.WriteSingleLittleEndian(payload.AsSpan(cursor + sizeof(float)), (float)uv.Y);
-                    cursor += 2 * sizeof(float);
-                }
-                writer.Write(payload, 0, cursor);
+                template?.Add(new ShapeRecord(offset, box, vertexCount, length, solid));
+                WriteHeader(box, vertexCount, length, solid, offset);
+                writer.Write(payload, 0, bytes);
                 triangles += length / 3;
                 start += length;
             }
+
+            static int Corner(int i, bool mirrored) => mirrored && i % 3 != 0 ? i + (i % 3 == 1 ? 1 : -1) : i;
 
             void WriteHeader(BoundingBox3d box, int vertexCount, int indexCount, bool isClosed, long shapeOffset)
             {

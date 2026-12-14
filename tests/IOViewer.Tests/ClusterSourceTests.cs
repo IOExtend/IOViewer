@@ -118,6 +118,80 @@ public class ClusterSourceTests
         Assert.False(Closed([.. tetrahedron, 0, 2, 1, 0, 1, 2])); // Extra pair on closed edges.
     }
 
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public void RestartsMirroredVertexAndUvSlotsAtTheRecordBoundary(bool indexed, bool shared)
+    {
+        const int first = 8192 * 3;
+        Vector3d[] points = [Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY];
+        Vector2d[] uvs = [new(0, 0), new(1, 0), new(0, 1)];
+        int[] order = [.. Enumerable.Range(0, first).Select(i => i % 3), 2, 0, 1];
+        var scene = new SceneDocument();
+        scene.Textures.Add(new SceneTexture { Id = 3, Data = [1, 2, 3] });
+        scene.Materials.Add(new SceneMaterial { Id = 2, TextureId = 3 });
+        scene.Geometries.Add(new SceneGeometry
+        {
+            Id = 1, Indices = indexed ? order : [],
+            Vertices = indexed ? points : order.Select(i => points[i]).ToArray(),
+            UVs = indexed ? uvs : order.Select(i => uvs[i]).ToArray(),
+        });
+        var mirror = Transform3d.Identity with { XAxis = -Vector3d.UnitX };
+        // A plain first instance still supplies UVs for a textured copy of the same shape.
+        scene.Instances.Add(new SceneInstance { GeometryId = 1, ElementId = 1, Transform = mirror, MaterialId = shared ? null : 2 });
+        if (shared) scene.Instances.Add(new SceneInstance { GeometryId = 1, ElementId = 2, Transform = mirror, MaterialId = 2 });
+
+        using var stream = new MemoryStream();
+        Assert.Equal(shared ? 16386 : 8193, ClusterSourceWriter.Export(new ViewerDocument(scene), stream));
+        using var reader = new BinaryReader(stream);
+        stream.Position = 0;
+        Assert.Equal(shared ? "IMS4"u8.ToArray() : "IMS3"u8.ToArray(), reader.ReadBytes(4));
+        stream.Position = 28;
+        long end = reader.ReadInt64();
+        ReadRecord(first, indexed ? 3 : first, [0, 0, 0, 1, 1, 0]);
+        ReadRecord(3, 3, [0, 1, 1, 0, 0, 0]);
+        Assert.Equal(end, stream.Position + (shared ? 2 * 76 : 0));
+
+        void ReadRecord(int count, int vertices, float[] firstUvs)
+        {
+            stream.Position += 24;
+            Assert.Equal(vertices, reader.ReadInt32());
+            Assert.Equal(count, reader.ReadInt32());
+            stream.Position += 16;
+            Assert.Equal(shared ? -1 : 0, reader.ReadInt32());
+            Assert.Equal(shared ? 2 : 0, reader.ReadInt32());
+            if (shared) stream.Position += 20;
+            stream.Position += vertices * 12;
+            Assert.Equal(0, reader.ReadInt32());
+            Assert.Equal(1, reader.ReadInt32());
+            Assert.Equal(2, reader.ReadInt32());
+            stream.Position += (count - 3) * 4;
+            Assert.Equal(firstUvs, Enumerable.Range(0, 6).Select(_ => reader.ReadSingle()));
+            stream.Position += (vertices - 3) * 8;
+        }
+    }
+
+    [Theory]
+    [InlineData(2, double.PositiveInfinity)]
+    [InlineData(3, 0d)]
+    [InlineData(-1, 0d)]
+    public void RejectsInvalidSlotsAndTextureCoordinates(int index, double u)
+    {
+        var scene = new SceneDocument();
+        scene.Textures.Add(new SceneTexture { Id = 3, Data = [1] });
+        scene.Materials.Add(new SceneMaterial { Id = 2, TextureId = 3 });
+        scene.Geometries.Add(new SceneGeometry
+        {
+            Id = 1, Vertices = [Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY], Indices = [0, 1, index],
+            UVs = [new(0, 0), new(1, 0), new(u, 1)],
+        });
+        scene.Instances.Add(new SceneInstance { GeometryId = 1, ElementId = 1, MaterialId = 2 });
+        using var stream = new MemoryStream();
+        Assert.Throws<InvalidDataException>(() => ClusterSourceWriter.Export(new ViewerDocument(scene), stream));
+    }
+
     [Fact]
     public void TransformsBoundsAndRebasedVerticesInSceneOrder()
     {
