@@ -25,6 +25,11 @@ API between minor releases.
   Revit's pictures of a family, and a part with no material is grey 127. Highlight, tint and white mode look as on
   other pages. Other pages are written and drawn as before.
 
+### Fixed
+
+- OBJ import reads tokens separated by tabs as well as spaces. A tab after `v`, `f`, `o` or `g` no longer drops the
+  vertex, face or object, which shifted the face indices after it, and an indented `o`/`g` line keeps its name.
+
 ## [0.4.4] - 2026-12-03
 
 ### Fixed

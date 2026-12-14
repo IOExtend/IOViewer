@@ -403,6 +403,35 @@ public class JsonAndImportTests
     }
 
     [Fact]
+    public void ObjViewerImporter_TabsSeparateTokensLikeSpaces()
+    {
+        // OBJ separates tokens by any whitespace; a tab must not drop a vertex and shift the face indices after it.
+        string withTabs = TwoBoxesObj.Replace(' ', '\t');
+        Assert.Contains("v\t10\t0\t0", withTabs, StringComparison.Ordinal);
+
+        using var spaces = new MemoryStream(Encoding.UTF8.GetBytes(TwoBoxesObj));
+        using var tabs = new MemoryStream(Encoding.UTF8.GetBytes(withTabs));
+        var expected = ObjViewerImporter.Load(spaces).Scene;
+        var scene = ObjViewerImporter.Load(tabs).Scene;
+
+        Assert.Empty(scene.Validate());
+        Assert.Equal(["Box1", "Box2"], scene.Elements.Select(e => e.Name));
+        Assert.Equal(expected.Geometries.Select(g => g.Vertices), scene.Geometries.Select(g => g.Vertices));
+        Assert.Equal(expected.Geometries.Select(g => g.Indices), scene.Geometries.Select(g => g.Indices));
+    }
+
+    [Fact]
+    public void ObjViewerImporter_IndentedObjectNameIsTrimmed()
+    {
+        const string objData = "  o  Wall 1 \nv 0 0 0\nv 1 0 0\nv 0 1 0\n\tf 1 2 3\n";
+
+        using var ms = new MemoryStream(Encoding.UTF8.GetBytes(objData));
+        var element = Assert.Single(ObjViewerImporter.Load(ms).Scene.Elements);
+
+        Assert.Equal("Wall 1", element.Name);
+    }
+
+    [Fact]
     public void ObjViewerImporter_FacesBeforeAnyObjectGetDefaultElement()
     {
         const string objData = """

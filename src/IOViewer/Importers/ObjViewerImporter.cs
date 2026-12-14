@@ -40,57 +40,43 @@ public static class ObjViewerImporter
         string? line;
         while ((line = reader.ReadLine()) is not null)
         {
-            var span = line.AsSpan().Trim();
-            if (span.IsEmpty || span[0] == '#') continue;
+            // Tokens are separated by any run of spaces or tabs.
+            string trimmed = line.Trim();
+            if (trimmed.Length == 0 || trimmed[0] == '#') continue;
 
-            if (span.StartsWith("v ") || span.StartsWith("v\t"))
+            var parts = trimmed.Split(Separators, StringSplitOptions.RemoveEmptyEntries);
+            switch (parts[0])
             {
-                var parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-                if (parts.Length >= 4 &&
-                    double.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out double x) &&
-                    double.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out double y) &&
-                    double.TryParse(parts[3], NumberStyles.Float, CultureInfo.InvariantCulture, out double z))
-                {
-                    vertices.Add(new Vector3d(x, y, z));
-                }
-            }
-            else if (span.StartsWith("vn ") || span.StartsWith("vn\t"))
-            {
-                var parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-                if (parts.Length >= 4 &&
-                    double.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out double x) &&
-                    double.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out double y) &&
-                    double.TryParse(parts[3], NumberStyles.Float, CultureInfo.InvariantCulture, out double z))
-                {
-                    normals.Add(new Vector3d(x, y, z));
-                }
-            }
-            else if (span.StartsWith("f ") || span.StartsWith("f\t"))
-            {
-                var parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-                if (parts.Length >= 4)
-                {
-                    // Triangle or fan triangulation
-                    int v0 = ParseFaceVertex(parts[1], vertices.Count);
-                    int v1 = ParseFaceVertex(parts[2], vertices.Count);
-
-                    for (int i = 3; i < parts.Length; i++)
+                case "v":
+                    if (TryParseVector(parts, out var vertex)) vertices.Add(vertex);
+                    break;
+                case "vn":
+                    if (TryParseVector(parts, out var normal)) normals.Add(normal);
+                    break;
+                case "f":
+                    if (parts.Length >= 4)
                     {
-                        int v2 = ParseFaceVertex(parts[i], vertices.Count);
-                        if (v0 >= 0 && v1 >= 0 && v2 >= 0)
+                        // Triangle or fan triangulation
+                        int v0 = ParseFaceVertex(parts[1], vertices.Count);
+                        int v1 = ParseFaceVertex(parts[2], vertices.Count);
+
+                        for (int i = 3; i < parts.Length; i++)
                         {
-                            meshIndices.Add(v0);
-                            meshIndices.Add(v1);
-                            meshIndices.Add(v2);
+                            int v2 = ParseFaceVertex(parts[i], vertices.Count);
+                            if (v0 >= 0 && v1 >= 0 && v2 >= 0)
+                            {
+                                meshIndices.Add(v0);
+                                meshIndices.Add(v1);
+                                meshIndices.Add(v2);
+                            }
+                            v1 = v2;
                         }
-                        v1 = v2;
                     }
-                }
-            }
-            else if (span.StartsWith("o ") || span.StartsWith("g "))
-            {
-                AddMesh();
-                currentMeshName = line.Substring(2).Trim();
+                    break;
+                case "o" or "g" when parts.Length >= 2:
+                    AddMesh();
+                    currentMeshName = trimmed.Substring(parts[0].Length).Trim();
+                    break;
             }
         }
 
@@ -131,6 +117,23 @@ public static class ObjViewerImporter
             doc.Instances.Add(new SceneInstance { ElementId = id, GeometryId = id, Color = new RgbaColor(180, 180, 180), Name = currentMeshName });
             meshIndices.Clear();
         }
+    }
+
+    private static readonly char[] Separators = [' ', '\t'];
+
+    private static bool TryParseVector(string[] parts, out Vector3d vector)
+    {
+        if (parts.Length >= 4 &&
+            double.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out double x) &&
+            double.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out double y) &&
+            double.TryParse(parts[3], NumberStyles.Float, CultureInfo.InvariantCulture, out double z))
+        {
+            vector = new Vector3d(x, y, z);
+            return true;
+        }
+
+        vector = default;
+        return false;
     }
 
     private static int ParseFaceVertex(string token, int totalVerts)
