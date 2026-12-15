@@ -89,6 +89,35 @@ public class ClusterSourceTests
     }
 
     [Fact]
+    public void DistinctPositionsOfTheSameSizeNeedNoAdditionalAttributeReads()
+    {
+        var scene = new SceneDocument();
+        for (int id = 1; id <= 2; id++)
+        {
+            scene.Geometries.Add(new SceneGeometry
+            {
+                Id = id, Vertices = new CopiedList<Vector3d>([Vector3d.Zero, Vector3d.UnitX, new(0, id, 0)]),
+                Indices = new CopiedList<int>([0, 1, 2]),
+                Normals = new CopiedList<Vector3d>([Vector3d.UnitZ, Vector3d.UnitZ, Vector3d.UnitZ]),
+                UVs = new CopiedList<Vector2d>([new(0, 0), new(1, 0), new(0, 1)]),
+            });
+            scene.Instances.Add(new SceneInstance { GeometryId = id, ElementId = id });
+        }
+
+        using var stream = new MemoryStream();
+        Assert.Equal(2, ClusterSourceWriter.Export(new ViewerDocument(scene), stream));
+        Assert.Equal("IMS3"u8.ToArray(), stream.ToArray()[..4]);
+        foreach (var mesh in scene.Geometries)
+        {
+            // Positions for bounds and output, other attributes for output only. No texture needs UVs.
+            Assert.Equal(2, Assert.IsType<CopiedList<Vector3d>>(mesh.Vertices).Copies);
+            Assert.Equal(1, Assert.IsType<CopiedList<int>>(mesh.Indices).Copies);
+            Assert.Equal(1, Assert.IsType<CopiedList<Vector3d>>(mesh.Normals).Copies);
+            Assert.Equal(0, Assert.IsType<CopiedList<Vector2d>>(mesh.UVs).Copies);
+        }
+    }
+
+    [Fact]
     public void ReusesPagedAttributeBuffersWithoutOverwritingResidentArrays()
     {
         Vector3d[] points = [Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY, Vector3d.UnitZ];
@@ -442,7 +471,8 @@ public class ClusterSourceTests
             UVs = uvs is null ? [.. mesh.UVs!] : [.. uvs],
         };
         scene.Geometries.AddRange([
-            mesh, Copy(2), Copy(3, points: [Vector3d.Zero, new(Math.BitIncrement(1d), 0, 0), Vector3d.UnitY]),
+            mesh, Copy(2, points: [new(-0.0, 0, 0), Vector3d.UnitX, Vector3d.UnitY]),
+            Copy(3, points: [Vector3d.Zero, new(Math.BitIncrement(1d), 0, 0), Vector3d.UnitY]),
             Copy(4, indices: [0, 2, 1]), Copy(5, normals: [Vector3d.UnitX, Vector3d.UnitZ, Vector3d.UnitZ]),
             Copy(6, uvs: [new(0, 0), new(Math.BitIncrement(1d), 0), new(0, 1)]),
         ]);

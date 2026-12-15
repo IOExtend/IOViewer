@@ -44,27 +44,61 @@ public static class ClusterSourceWriter
             x.Z * p.X + y.Z * p.Y + z.Z * p.Z + offset.Z);
     }
 
-    // The bounds of the placed scene, by the same arithmetic as SceneDocument.ComputeBounds.
-    private static BoundingBox3d ComputeBounds(SceneDocument scene, Dictionary<int, SceneGeometry> geometries)
+    private readonly record struct MeshSize(int Vertices, int Indices, int? Normals, int? UVs);
+
+    // Find possible copies while the positions are resident for the bounds calculation.
+    private static (BoundingBox3d Bounds, Dictionary<int, int> Canonical) InspectGeometry(
+        SceneDocument scene, Dictionary<int, SceneGeometry> geometries)
     {
+        static MeshSize Size(SceneGeometry mesh) =>
+            new(mesh.Vertices.Count, mesh.Indices.Count, mesh.Normals?.Count, mesh.UVs?.Count);
+
         // Link placements for this pass only. Writing still follows document order.
         var lastPlacement = new Dictionary<int, int>();
+        var sizeCounts = new Dictionary<MeshSize, int>();
+        var canonical = new Dictionary<int, int>();
         var previousPlacement = new int[scene.Instances.Count];
         for (int i = 0; i < scene.Instances.Count; i++)
         {
-            ref int last = ref CollectionsMarshal.GetValueRefOrAddDefault(lastPlacement, scene.Instances[i].GeometryId, out _);
+            int id = scene.Instances[i].GeometryId;
+            ref int last = ref CollectionsMarshal.GetValueRefOrAddDefault(lastPlacement, id, out bool placed);
             previousPlacement[i] = last;
             last = i + 1;
+            if (!placed && geometries.TryGetValue(id, out var mesh)
+                && mesh.Topology == SceneTopology.Triangles && mesh.Vertices.Count >= 3)
+            {
+                canonical.Add(id, id);
+                CollectionsMarshal.GetValueRefOrAddDefault(sizeCounts, Size(mesh), out _)++;
+            }
         }
 
         double minX = double.PositiveInfinity, minY = double.PositiveInfinity, minZ = double.PositiveInfinity;
         double maxX = double.NegativeInfinity, maxY = double.NegativeInfinity, maxZ = double.NegativeInfinity;
+        var firstByPosition = new Dictionary<(MeshSize, int), SceneGeometry>();
+        var groups = new Dictionary<int, List<SceneGeometry>>();
         Vector3d[] buffer = [];
         foreach (var (id, placement) in lastPlacement)
         {
             if (!geometries.TryGetValue(id, out var geometry)) continue;
             var vertices = GeometryLists.Read(geometry.Vertices, ref buffer);
             if (vertices.IsEmpty) continue;
+            if (canonical.ContainsKey(id))
+            {
+                var size = Size(geometry);
+                if (sizeCounts[size] > 1)
+                {
+                    var hash = new HashCode();
+                    foreach (var vertex in vertices) hash.Add(vertex);
+                    var key = (size, hash.ToHashCode());
+                    if (firstByPosition.TryGetValue(key, out var first))
+                    {
+                        if (!groups.TryGetValue(first.Id, out var group)) groups.Add(first.Id, group = [first]);
+                        group.Add(geometry);
+                    }
+                    else firstByPosition.Add(key, geometry);
+                }
+            }
+
             Transform3d? previous = null;
             var projected = BoundingBox3d.Empty;
             for (int at = placement; at != 0; at = previousPlacement[at - 1])
@@ -82,7 +116,8 @@ public static class ClusterSourceWriter
                 maxX = Math.Max(maxX, max.X); maxY = Math.Max(maxY, max.Y); maxZ = Math.Max(maxZ, max.Z);
             }
         }
-        return new BoundingBox3d(new(minX, minY, minZ), new(maxX, maxY, maxZ));
+        FindEqualMeshes(groups, canonical);
+        return (new BoundingBox3d(new(minX, minY, minZ), new(maxX, maxY, maxZ)), canonical);
     }
 
     // shortcut: share translations within each baked linear transform, until streamed draws carry full matrices.
@@ -126,7 +161,7 @@ public static class ClusterSourceWriter
         var geometries = scene.Geometries.ToDictionary(geometry => geometry.Id);
         var materials = scene.Materials.ToDictionary(material => material.Id);
         var textures = scene.Textures.Select((texture, index) => (texture.Id, index)).ToDictionary(texture => texture.Id, texture => texture.index);
-        var canonical = FindEqualMeshes(geometries, scene.Instances);
+        var (bounds, canonical) = InspectGeometry(scene, geometries);
         ShapeKey Key(SceneInstance instance, Transform3d t) => new(canonical[instance.GeometryId], t.XAxis, t.YAxis, t.ZAxis);
         var uses = new Dictionary<ShapeKey, int>();
         foreach (var instance in scene.Instances)
@@ -138,7 +173,6 @@ public static class ClusterSourceWriter
         var templates = uses.Where(entry => entry.Value > 1).ToDictionary(entry => entry.Key, _ => new List<ShapeRecord>());
         bool sharedFormat = templates.Count > 0;
         var closed = new Dictionary<int, bool>();
-        var bounds = ComputeBounds(scene, geometries);
         var origin = bounds.IsEmpty ? Vector3d.Zero : bounds.Center;
         if (!double.IsFinite(origin.X) || !double.IsFinite(origin.Y) || !double.IsFinite(origin.Z))
             throw new InvalidDataException("Non-finite scene origin.");
@@ -368,51 +402,32 @@ public static class ClusterSourceWriter
         return new(Outward(p.X, upper), Outward(p.Y, upper), Outward(p.Z, upper));
     }
 
-    private static Dictionary<int, int> FindEqualMeshes(Dictionary<int, SceneGeometry> geometries, IEnumerable<SceneInstance> instances)
+    // Load the remaining attributes only for meshes with matching sizes and position hashes.
+    // Both hashes are filters. Only a complete comparison can share a shape.
+    private static void FindEqualMeshes(Dictionary<int, List<SceneGeometry>> groups, Dictionary<int, int> canonical)
     {
-        // The meshes that have the same sizes form a group; the groups are in the order their sizes first appear.
-        var groupOf = new Dictionary<(int, int, int?, int?), List<SceneGeometry>>();
-        var groups = new List<List<SceneGeometry>>();
-        var seen = new HashSet<int>();
-        foreach (var instance in instances)
-        {
-            if (!seen.Add(instance.GeometryId)) continue;
-            if (!geometries.TryGetValue(instance.GeometryId, out var mesh)
-                || mesh is not { Topology: SceneTopology.Triangles } || mesh.Vertices.Count < 3) continue;
-            var sizes = (mesh.Vertices.Count, mesh.Indices.Count, mesh.Normals?.Count, mesh.UVs?.Count);
-            if (!groupOf.TryGetValue(sizes, out var group))
-            {
-                groupOf.Add(sizes, group = []);
-                groups.Add(group);
-            }
-            group.Add(mesh);
-        }
-
-        var canonical = new Dictionary<int, int>();
         Vector3d[] vertices = [], otherVertices = [], normals = [], otherNormals = [];
         int[] indices = [], otherIndices = [];
         Vector2d[] uvs = [], otherUvs = [];
-        foreach (var group in groups)
+        foreach (var group in groups.Values)
         {
-            if (group.Count == 1)
-            {
-                canonical.Add(group[0].Id, group[0].Id);
-                continue;
-            }
             var candidates = new Dictionary<int, List<SceneGeometry>>();
             foreach (var mesh in group)
             {
-                var meshVertices = GeometryLists.Read(mesh.Vertices, ref vertices);
                 var meshIndices = GeometryLists.Read(mesh.Indices, ref indices);
                 var meshNormals = mesh.Normals is { } normalList ? GeometryLists.Read(normalList, ref normals) : default;
                 var meshUvs = mesh.UVs is { } uvList ? GeometryLists.Read(uvList, ref uvs) : default;
                 var hash = new HashCode();
-                foreach (var vertex in meshVertices) hash.Add(vertex);
                 foreach (var index in meshIndices) hash.Add(index);
                 foreach (var normal in meshNormals) hash.Add(normal);
                 foreach (var uv in meshUvs) hash.Add(uv);
                 var key = hash.ToHashCode();
-                if (!candidates.TryGetValue(key, out var matches)) candidates.Add(key, matches = []);
+                if (!candidates.TryGetValue(key, out var matches))
+                {
+                    candidates.Add(key, [mesh]);
+                    continue;
+                }
+                var meshVertices = GeometryLists.Read(mesh.Vertices, ref vertices);
                 SceneGeometry? equal = null;
                 foreach (var candidate in matches)
                 {
@@ -426,10 +441,9 @@ public static class ClusterSourceWriter
                     }
                 }
                 if (equal is null) matches.Add(mesh);
-                canonical.Add(mesh.Id, equal?.Id ?? mesh.Id);
+                else canonical[mesh.Id] = equal.Id;
             }
         }
-        return canonical;
 
         static bool Same<T>(IReadOnlyList<T>? candidate, IReadOnlyList<T>? mesh, ReadOnlySpan<T> meshValues, scoped ref T[] buffer)
             where T : IEquatable<T> =>
