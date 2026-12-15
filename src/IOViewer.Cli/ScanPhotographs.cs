@@ -39,7 +39,7 @@ internal static class ScanPhotographs
             {
                 LgsxDocument leica => ReadLeica(leica, viewer, diagnostics),
                 FaroFlsDocument faro => ReadFaro(faro),
-                E57Document e57 => ReadE57(e57),
+                E57Document e57 => ReadE57(e57, diagnostics),
                 _ => [],
             };
             foreach (var photo in photos) viewer.Panoramas.Add(photo);
@@ -293,7 +293,7 @@ internal static class ScanPhotographs
         yield return new ViewerPanorama(2, new Vector3d(origin.X, origin.Y, origin.Z), Encode(pixels));
     }
 
-    private static IEnumerable<ViewerPanorama> ReadE57(E57Document cloud)
+    private static IEnumerable<ViewerPanorama> ReadE57(E57Document cloud, List<SceneDiagnostic> diagnostics)
     {
         var root = XDocument.Parse(cloud.XmlContent).Root!;
         var ns = root.Name.Namespace;
@@ -308,6 +308,22 @@ internal static class ScanPhotographs
             foreach (var entry in registered)
             {
                 var part = entry.Element(ns + "pinholeRepresentation");
+                if (part == null && entry.Element(ns + "sphericalRepresentation") is { } spherical)
+                {
+                    ViewerPanorama? panorama = null;
+                    try
+                    {
+                        panorama = ReadE57Spherical(cloud, entry, spherical, i + 2L);
+                    }
+                    catch (Exception ex) when (ex is IOException or InvalidDataException or FormatException or OverflowException)
+                    {
+                        diagnostics.Add(new SceneDiagnostic(SceneSeverity.Warning, "scan-photographs",
+                            $"E57 scan {scan.Name}: {ex.Message}"));
+                    }
+                    if (panorama != null) yield return panorama;
+                    continue;
+                }
+
                 var pose = entry.Element(ns + "pose");
                 var translation = pose?.Element(ns + "translation");
                 var rotation = pose?.Element(ns + "rotation");
@@ -344,6 +360,75 @@ internal static class ScanPhotographs
             foreach (var station in stations.Where(station => CoversHorizon(station.Frames)))
                 yield return new ViewerPanorama(i + 2L, station.Position, Project(station.Frames));
         }
+    }
+
+    private static ViewerPanorama? ReadE57Spherical(E57Document cloud, XElement entry, XElement part, long element)
+    {
+        var ns = entry.Name.Namespace;
+        var pose = entry.Element(ns + "pose");
+        var translation = pose?.Element(ns + "translation");
+        var rotation = pose?.Element(ns + "rotation");
+        var blob = part.Element(ns + "jpegImage") ?? part.Element(ns + "pngImage");
+        if (translation == null || blob == null) return null;
+        if (part.Element(ns + "imageMask") != null)
+            throw new InvalidDataException("Masked E57 spherical photographs are not supported.");
+
+        // An E57 Float without child text is zero, independent of how its tags are written.
+        double Field(XElement e, string key)
+        {
+            var field = e.Element(ns + key);
+            return field is { HasElements: false } && (string?)field.Attribute("type") == "Float" &&
+                string.IsNullOrWhiteSpace(field.Value) ? 0 : ParseDouble(field?.Value);
+        }
+
+        var position = new Vector3d(Field(translation, "x"), Field(translation, "y"), Field(translation, "z"));
+        Quaternion q = rotation is null ? Quaternion.Identity
+            : UnitQuaternion(Field(rotation, "x"), Field(rotation, "y"), Field(rotation, "z"), Field(rotation, "w"));
+        ulong offset = ulong.Parse(blob.Attribute("fileOffset")?.Value ?? "", CultureInfo.InvariantCulture);
+        int length = int.Parse(blob.Attribute("length")?.Value ?? "", CultureInfo.InvariantCulture);
+        using var image = LoadImage(cloud.ReadImageBlob(offset, length));
+        if (Field(part, "imageWidth") != image.Width || Field(part, "imageHeight") != image.Height)
+            throw new InvalidDataException("An E57 photograph differs from the dimensions in its calibration.");
+
+        return new ViewerPanorama(element, position,
+            ProjectE57Spherical(image, q, Field(part, "pixelWidth"), Field(part, "pixelHeight")))
+            { Name = entry.Element(ns + "name")?.Value };
+    }
+
+    internal static byte[] ProjectE57Spherical(SKBitmap image, Quaternion rotation, double pixelWidth, double pixelHeight)
+    {
+        if (!double.IsFinite(pixelWidth) || !double.IsFinite(pixelHeight) || pixelWidth <= 0 || pixelHeight <= 0 ||
+            image.Width * pixelWidth > Math.Tau * 1.001 || image.Height * pixelHeight > Math.PI * 1.001)
+            throw new InvalidDataException("An E57 spherical photograph has invalid angular calibration.");
+
+        const int Height = Width / 2;
+        var pixels = new SKColor[Width * Height];
+        var source = image.Pixels;
+        int sourceWidth = image.Width, sourceHeight = image.Height;
+        var xDirections = new Vector2[Width];
+        for (int x = 0; x < Width; x++)
+        {
+            double azimuth = ((x + .5) / Width - .5) * Math.Tau;
+            xDirections[x] = new Vector2((float)Math.Cos(azimuth), (float)Math.Sin(azimuth));
+        }
+
+        var inverse = Quaternion.Conjugate(rotation);
+        Parallel.For(0, Height, y =>
+        {
+            double elevation = (.5 - (y + .5) / Height) * Math.PI;
+            float radial = (float)Math.Cos(elevation), up = (float)Math.Sin(elevation);
+            for (int x = 0; x < Width; x++)
+            {
+                var horizontal = xDirections[x] * radial;
+                var ray = Vector3.Transform(new Vector3(horizontal, up), inverse);
+                // E57 rows and columns are measured from the top-left pixel corner and azimuth increases to the left.
+                double col = sourceWidth * .5 - Math.Atan2(ray.Y, ray.X) / pixelWidth;
+                double row = sourceHeight * .5 - Math.Atan2(ray.Z, Math.Sqrt(ray.X * ray.X + ray.Y * ray.Y)) / pixelHeight;
+                pixels[y * Width + x] = col >= 0 && col < sourceWidth && row >= 0 && row < sourceHeight
+                    ? source[(int)row * sourceWidth + (int)col] : SKColors.Black;
+            }
+        });
+        return Encode(pixels);
     }
 
     private static bool CoversHorizon(List<Frame> frames)

@@ -159,6 +159,10 @@ and `Panoramas`, a list with `ElementId`, XYZ `Position` in scene metres, and a 
 centre looking along +X, or set `YawDegrees` to turn the photo about +Z. Select a photo station on the minimap. Drag the image or use the
 arrow keys to look around, and use the wheel to zoom. Arrows inside the photograph move to other scan stations and retain the current
 heading. The minimap remains available while the photo panel is open. The generated HTML embeds the photographs.
+Calibrated, unmasked E57 spherical photographs linked to a scan by GUID use their own camera pose.
+A camera with a translation and no rotation keeps that position and uses the file axes.
+The CLI preserves the angular coverage in the embedded panorama; uncovered directions are black.
+Encoded E57 images over 16 MiB and photos outside the decoder pixel limits are not imported.
 
 Use **Enlarge** to expand a panorama. Pick a minimap size, drag the plan to pan it and use the wheel or the zoom buttons to change its scale.
 Use **Intensity** to view the scan points from the panorama's station, shaded by their measured laser signal.

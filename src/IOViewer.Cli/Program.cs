@@ -414,7 +414,9 @@ internal static class Program
         foreach (int geometry in withIntensity)
             viewer.PointIntensities.Add(geometry, capturedIntensities[geometry].ToArray());
         messages.RemoveAll(diagnostic => diagnostic.Code == "colours-dropped");
+        int beforePhotos = messages.Count;
         ScanPhotographs.Add(cloud, viewer, messages);
+        PrintDiagnostics(messages.Skip(beforePhotos));
         return viewer;
 
         void CaptureColor(int geometry, PclPoint point)
@@ -488,6 +490,12 @@ internal static class Program
     internal static ViewerDocument FromScene(string path, SceneDocument scene, IReadOnlyList<SceneDiagnostic> diagnostics)
     {
         if (string.IsNullOrEmpty(scene.Title)) scene.Title = Path.GetFileNameWithoutExtension(path);
+        PrintDiagnostics(diagnostics);
+        return new ViewerDocument(scene);
+    }
+
+    private static void PrintDiagnostics(IEnumerable<SceneDiagnostic> diagnostics)
+    {
         // Information entries (such as an element that has no geometry by design) are not reported; one line per kind.
         foreach (var kind in diagnostics.Where(d => d.Severity != SceneSeverity.Info).GroupBy(d => (d.Severity, d.Code)))
         {
@@ -495,7 +503,6 @@ internal static class Program
             string label = kind.Key.Severity == SceneSeverity.Error ? "Error" : "Warning";
             Console.Error.WriteLine($"{label}: {kind.Key.Code}: {Printable(kind.First().Message)}{(more > 0 ? $" ({more} more)" : "")}");
         }
-        return new ViewerDocument(scene);
     }
 
     // Messages can quote names from the model file: control characters (escape sequences, line breaks) and format
