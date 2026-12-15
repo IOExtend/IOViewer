@@ -227,6 +227,40 @@ public class PointPayloadTests
         }
     }
 
+    [Theory]
+    [InlineData(0, 128, 64)]
+    [InlineData(90, 192, 128)]
+    public void E57_Spherical_Reprojection_Uses_Camera_Yaw_And_E57_Azimuth(
+        int yawDegrees, int sourcePositiveX, int sourcePositiveY)
+    {
+        using var image = new SKBitmap(256, 128);
+        image.Erase(SKColors.Black);
+        using var canvas = new SKCanvas(image);
+        using var paint = new SKPaint { Color = SKColors.Red };
+        canvas.DrawRect(sourcePositiveX - 8, 56, 16, 16, paint);
+        paint.Color = SKColors.Lime;
+        canvas.DrawRect(sourcePositiveY - 8, 56, 16, 16, paint);
+        canvas.Flush();
+
+        var yaw = System.Numerics.Quaternion.CreateFromAxisAngle(System.Numerics.Vector3.UnitZ, yawDegrees * MathF.PI / 180);
+        using var panorama = SKBitmap.Decode(ScanPhotographs.ProjectE57Spherical(image, yaw, Math.Tau / 256, Math.PI / 128));
+        Assert.True(panorama.GetPixel(panorama.Width / 2, panorama.Height / 2).Red > 240);
+        Assert.True(panorama.GetPixel(3 * panorama.Width / 4, panorama.Height / 2).Green > 240);
+        Assert.True(panorama.GetPixel(panorama.Width / 4, panorama.Height / 2).Green < 10);
+    }
+
+    [Fact]
+    public void E57_Spherical_Reprojection_Does_Not_Stretch_Partial_Elevation_Coverage()
+    {
+        using var image = new SKBitmap(256, 64);
+        image.Erase(SKColors.White);
+        using var panorama = SKBitmap.Decode(ScanPhotographs.ProjectE57Spherical(image,
+            System.Numerics.Quaternion.Identity, Math.Tau / 256, Math.PI / 128));
+        Assert.True(panorama.GetPixel(panorama.Width / 2, panorama.Height / 2).Red > 245);
+        Assert.True(panorama.GetPixel(panorama.Width / 2, panorama.Height / 8).Red < 10);
+        Assert.True(panorama.GetPixel(panorama.Width / 2, 7 * panorama.Height / 8).Red < 10);
+    }
+
     [Fact]
     public void Leica_Point_Display_Uses_Intensity_And_Preserves_Existing_Rgb()
     {
