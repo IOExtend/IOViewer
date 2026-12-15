@@ -369,19 +369,21 @@ internal static class ScanPhotographs
         var translation = pose?.Element(ns + "translation");
         var rotation = pose?.Element(ns + "rotation");
         var blob = part.Element(ns + "jpegImage") ?? part.Element(ns + "pngImage");
-        if (translation == null || rotation == null || blob == null) return null;
+        if (translation == null || blob == null) return null;
         if (part.Element(ns + "imageMask") != null)
             throw new InvalidDataException("Masked E57 spherical photographs are not supported.");
 
-        // libE57 writes zero-valued Float nodes as empty elements; an absent node is not a zero.
+        // An E57 Float without child text is zero, independent of how its tags are written.
         double Field(XElement e, string key)
         {
             var field = e.Element(ns + key);
-            return field is { IsEmpty: true } && (string?)field.Attribute("type") == "Float" ? 0 : ParseDouble(field?.Value);
+            return field is { HasElements: false } && (string?)field.Attribute("type") == "Float" &&
+                string.IsNullOrWhiteSpace(field.Value) ? 0 : ParseDouble(field?.Value);
         }
 
         var position = new Vector3d(Field(translation, "x"), Field(translation, "y"), Field(translation, "z"));
-        Quaternion q = UnitQuaternion(Field(rotation, "x"), Field(rotation, "y"), Field(rotation, "z"), Field(rotation, "w"));
+        Quaternion q = rotation is null ? Quaternion.Identity
+            : UnitQuaternion(Field(rotation, "x"), Field(rotation, "y"), Field(rotation, "z"), Field(rotation, "w"));
         ulong offset = ulong.Parse(blob.Attribute("fileOffset")?.Value ?? "", CultureInfo.InvariantCulture);
         int length = int.Parse(blob.Attribute("length")?.Value ?? "", CultureInfo.InvariantCulture);
         using var image = LoadImage(cloud.ReadImageBlob(offset, length));

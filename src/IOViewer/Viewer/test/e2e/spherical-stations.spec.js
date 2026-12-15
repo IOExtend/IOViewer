@@ -9,31 +9,32 @@ import { viewerDir } from './global-setup.js';
 // Synthetic E57 produced with libE57Format. Two stations 6 m apart on X, image entries in reverse scan order.
 // Each panorama has four broad color sectors. West looks along +X first, and East looks along -X first.
 // East's camera has a +90 degree yaw, so West's red and cyan landmarks and East's blue landmark
-// verify both orientation and association. The fixture contains no real-world scanning data.
+// verify both orientation and association. West omits its identity rotation and East writes a
+// zero quaternion component as an explicitly closed empty Float. The fixture has no real scan data.
 const fixture =
-  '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' +
-  'vzK9mWgAIAAA';
+  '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' +
+  'IAAA';
 
 const output = path.join(viewerDir, 'test-results', 'spherical-stations');
 

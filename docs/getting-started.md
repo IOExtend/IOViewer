@@ -160,6 +160,7 @@ centre looking along +X, or set `YawDegrees` to turn the photo about +Z. Select 
 arrow keys to look around, and use the wheel to zoom. Arrows inside the photograph move to other scan stations and retain the current
 heading. The minimap remains available while the photo panel is open. The generated HTML embeds the photographs.
 Calibrated, unmasked E57 spherical photographs linked to a scan by GUID use their own camera pose.
+A camera with a translation and no rotation keeps that position and uses the file axes.
 The CLI preserves the angular coverage in the embedded panorama; uncovered directions are black.
 Encoded E57 images over 16 MiB and photos outside the decoder pixel limits are not imported.
 
