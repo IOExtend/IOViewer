@@ -38,6 +38,13 @@ try {
     if ($package.Name -notin $installed.Name) { throw "The installer did not select $($package.Name)." }
     Write-Host "Installed $($package.Name) ($($package.Length) bytes)."
 
+    if ($Rid -eq 'osx-arm64') {
+        $skia = @(Get-ChildItem -LiteralPath (Join-Path $toolPath '.store') -File -Recurse -Filter 'libSkiaSharp.dylib')
+        if ($skia.Count -ne 1) { throw 'Expected one installed libSkiaSharp.dylib.' }
+        $architectures = Invoke-Checked lipo @('-archs', $skia[0].FullName)
+        if ($architectures -cne 'arm64') { throw "Expected ARM64-only SkiaSharp, got '$architectures'." }
+    }
+
     $fixture = Join-Path $temp 'scan.lgs'
     $generator = Join-Path $PSScriptRoot '../tests/fixtures/cli/generate-lgs.cs'
     Invoke-Checked dotnet @('run', $generator, '-c', 'Release', '--', $fixture)
