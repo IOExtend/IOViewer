@@ -248,6 +248,11 @@ internal static class Program
         }
 
         outputPath ??= Path.ChangeExtension(inputPath, ".html");
+        if (OutputCollision(inputPath, additional.Select(source => source.Path), bcfPath, outputPath, explicitJsonPath) is { } collision)
+        {
+            Console.Error.WriteLine($"Error: {collision}");
+            return 1;
+        }
         bool meshSource = outputPath.EndsWith(".ivmesh", StringComparison.OrdinalIgnoreCase);
         if (meshSource && serve)
         {
@@ -579,6 +584,35 @@ internal static class Program
             return false;
         }
         return true;
+    }
+
+    /// <summary>
+    /// Describes an output that is the same file as an input or as the other output, or returns null. Checked before
+    /// anything is read or written, so a source is never replaced and one export never overwrites the other.
+    /// </summary>
+    internal static string? OutputCollision(string inputPath, IEnumerable<string> additionalPaths, string? bcfPath,
+        string outputPath, string? jsonPath)
+    {
+        var inputs = new List<string> { inputPath };
+        inputs.AddRange(additionalPaths);
+        if (bcfPath is not null) inputs.Add(bcfPath);
+
+        var outputs = new List<string> { outputPath };
+        if (!string.IsNullOrEmpty(jsonPath)) outputs.Add(jsonPath);
+
+        foreach (var output in outputs)
+        {
+            foreach (var input in inputs)
+            {
+                if (PathIdentity.IsSameFile(input, output))
+                    return $"The output '{Printable(output)}' is the same file as the input '{Printable(input)}'.";
+            }
+        }
+
+        if (outputs.Count == 2 && PathIdentity.IsSameFile(outputs[0], outputs[1]))
+            return $"The output '{Printable(outputs[0])}' and the --json output '{Printable(outputs[1])}' are the same file.";
+
+        return null;
     }
 
     private static void EnsureParentDirectory(string path)
