@@ -55,7 +55,7 @@
   </Target>
 
   <!-- The referenced project's PDB also ships in the IOViewer symbol package; keeping it here pushes the Windows
-       tool package over the 15 MiB limit. -->
+       tool package over the 16 MiB limit. -->
   <Target Name="ExcludeLibraryDebugSymbolsFromToolPayload" AfterTargets="PackTool">
     <ItemGroup>
       <TfmSpecificPackageFile Remove="@(TfmSpecificPackageFile)"

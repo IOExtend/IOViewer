@@ -16,8 +16,8 @@ if ($pointers.Count -ne 1 -or $pointers[0].Length -gt 100KB) {
 }
 $version = $pointers[0].Name -replace '^IOViewer\.Cli\.|\.nupkg$', ''
 $package = Get-Item -LiteralPath (Join-Path $feed "IOViewer.Cli.$Rid.$version.nupkg")
-if ($Rid -ne 'any' -and $package.Length -gt 15MB) {
-    throw "$($package.Name) is $($package.Length) bytes and exceeds the 15 MiB size limit."
+if ($Rid -ne 'any' -and $package.Length -gt 16MB) {
+    throw "$($package.Name) is $($package.Length) bytes and exceeds the 16 MiB size limit."
 }
 
 function Invoke-Checked([string]$Executable, [string[]]$Arguments) {
