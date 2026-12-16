@@ -230,32 +230,37 @@ public sealed class OutputCollisionCliTests : IDisposable
         Assert.False(File.Exists(page));
     }
 
-    [Fact]
-    public void Json_ShortNameOfNewPage_IsRejected()
+    [Theory]
+    [InlineData("LongNameOutput.html", "LONGNA~1.HTM")]
+    [InlineData("LongN~Output.html", "LONGN~~1.HTM")]
+    public void Json_ShortNameOfNewPage_IsRejected(string longName, string shortName)
     {
         if (!ShortNamesAreMade()) return;
         string input = Write("one.obj", Triangle);
-        string page = Path.Combine(_scratch.FullName, "LongNameOutput.html");
+        string page = Path.Combine(_scratch.FullName, longName);
 
-        var (code, error) = Run(input, "-o", page, "--json", Path.Combine(_scratch.FullName, "LONGNA~1.HTM"));
+        var (code, error) = Run(input, "-o", page, "--json", Path.Combine(_scratch.FullName, shortName));
 
         Assert.Equal(1, code);
         Assert.Contains("are the same file", error);
         Assert.False(File.Exists(page));
     }
 
-    [Fact]
-    public void Json_ShortNameOfNewFolder_IsRejected()
+    [Theory]
+    [InlineData("LongFolderName", "LONGFO~1")]
+    [InlineData("LongF~Name", "LONGF~~1")]
+    public void Json_ShortNameOfNewFolder_IsRejected(string longName, string shortName)
     {
         if (!ShortNamesAreMade()) return;
         string input = Write("one.obj", Triangle);
-        string page = Path.Combine(_scratch.FullName, "LongFolderName", "review.html");
+        string page = Path.Combine(_scratch.FullName, longName, "review.html");
 
-        var (code, error) = Run(input, "-o", page, "--json", Path.Combine(_scratch.FullName, "LONGFO~1", "review.html"));
+        var (code, error) = Run(input, "-o", page, "--json", Path.Combine(_scratch.FullName, shortName, "review.html"));
 
         Assert.Equal(1, code);
         Assert.Contains("are the same file", error);
-        Assert.False(Directory.Exists(Path.Combine(_scratch.FullName, "LongFolderName")));
+        Assert.False(File.Exists(page));
+        Assert.False(Directory.Exists(Path.Combine(_scratch.FullName, longName)));
     }
 
     [Fact]
@@ -295,6 +300,7 @@ public sealed class OutputCollisionCliTests : IDisposable
     [Theory]
     [InlineData("LONGNA~1.HTM", "LongNameOutput.html", true)]
     [InlineData("longna~2.htm", "LongNameOutput.html", true)]
+    [InlineData("LONGN~~1.HTM", "LongN~Output.html", true)]
     [InlineData("LONGFO~1", "LongFolderName", true)]
     [InlineData("LO1A2B~1.HTM", "LongNameOutput.html", true)]
     [InlineData("OTHERN~1.JSO", "LongNameOutput.html", false)]

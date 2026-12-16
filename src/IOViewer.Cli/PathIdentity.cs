@@ -74,7 +74,7 @@ internal static partial class PathIdentity
             && prefix[2..].All(Uri.IsHexDigit);
     }
 
-    [GeneratedRegex(@"^(?<base>[^.~ ]{1,6})~(?<n>[1-9][0-9]{0,5})(?:\.(?<ext>[^. ]{1,3}))?$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^(?<base>[^. ]{1,6})~(?<n>[1-9][0-9]{0,5})(?:\.(?<ext>[^. ]{1,3}))?$", RegexOptions.CultureInvariant)]
     private static partial Regex ShortNamePattern();
 
     private static bool IsValidShortName(string name)
