@@ -48,8 +48,8 @@ internal static partial class PathIdentity
     /// True when <paramref name="shortName"/> has the form of an 8.3 short name that Windows could give a file or
     /// folder created as <paramref name="longName"/> in the same folder: the first characters of the long name,
     /// <c>~</c> and a number, and the first three characters of its extension. A long name that is itself a valid
-    /// 8.3 name gets no short name. The hashed form Windows uses after four such names matches on its first two
-    /// characters.
+    /// 8.3 name gets no short name. Windows uses the hashed form immediately for stems shorter than three
+    /// characters and after four collisions for longer stems.
     /// </summary>
     internal static bool CouldBeShortName(string shortName, string longName)
     {
@@ -64,14 +64,15 @@ internal static partial class PathIdentity
 
         string prefix = match.Groups["base"].Value;
         int digits = match.Groups["n"].Value.Length;
-        if (prefix.Length == Math.Min(longBase.Length, 7 - digits)
+        if (longBase.Length >= 3 && prefix.Length == Math.Min(longBase.Length, 7 - digits)
             && longBase.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
             return true;
 
-        // Hashed form: two characters of the long name and four hexadecimal digits.
-        return prefix.Length == 6 && longBase.Length >= 2
-            && longBase.StartsWith(prefix[..2], StringComparison.OrdinalIgnoreCase)
-            && prefix[2..].All(Uri.IsHexDigit);
+        // Hashed form: up to two characters of the long name and four hexadecimal digits.
+        int kept = Math.Min(2, longBase.Length);
+        return prefix.Length == kept + 4
+            && longBase.StartsWith(prefix[..kept], StringComparison.OrdinalIgnoreCase)
+            && prefix[kept..].All(Uri.IsHexDigit);
     }
 
     [GeneratedRegex(@"^(?<base>[^. ]{1,6})~(?<n>[1-9][0-9]{0,5})(?:\.(?<ext>[^. ]{1,3}))?$", RegexOptions.CultureInvariant)]

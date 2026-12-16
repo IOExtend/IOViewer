@@ -343,6 +343,28 @@ public sealed class OutputCollisionCliTests : IDisposable
         Assert.StartsWith("{", File.ReadAllText(json).TrimStart());
     }
 
+    [Theory]
+    [InlineData("x")]
+    [InlineData("xy")]
+    public void Json_ShortStem_RejectsReportedAliasButAllowsPlainName(string stem)
+    {
+        if (!ShortNamesAreMade()) return;
+        string page = Write(stem + ".html", "");
+        string alias = ShortName(page);
+        File.Delete(page);
+        string input = Write("one.obj", Triangle);
+
+        var (code, _) = Run(input, "-o", page, "--json", Path.Combine(_scratch.FullName, alias));
+
+        Assert.Equal(1, code);
+        Assert.False(File.Exists(page));
+
+        string json = Path.Combine(_scratch.FullName, stem + "~1.HTM");
+        Assert.Equal(0, Run(input, "-o", page, "--json", json).Code);
+        Assert.Contains("<html", File.ReadAllText(page), StringComparison.OrdinalIgnoreCase);
+        Assert.StartsWith("{", File.ReadAllText(json).TrimStart());
+    }
+
     [Fact]
     public void Json_UnrelatedShortName_IsWritten()
     {
@@ -383,6 +405,8 @@ public sealed class OutputCollisionCliTests : IDisposable
     [InlineData("LONGN~~1.HTM", "LongN~Output.html", true)]
     [InlineData("LONGFO~1", "LongFolderName", true)]
     [InlineData("LO1A2B~1.HTM", "LongNameOutput.html", true)]
+    [InlineData("X1A2B~1.HTM", "x.html", true)]
+    [InlineData("X~1.HTM", "x.html", false)]
     [InlineData("OTHERN~1.JSO", "LongNameOutput.html", false)]
     [InlineData("LONGNA~1.JSO", "LongNameOutput.html", false)]
     [InlineData("LONGNA~1", "LongNameOutput.html", false)]
@@ -400,15 +424,20 @@ public sealed class OutputCollisionCliTests : IDisposable
         string probe = Write("ShortNameProbeFile.txt", "");
         try
         {
-            char[] buffer = new char[1024];
-            uint length = GetShortPathNameW(probe, buffer, (uint)buffer.Length);
-            return length is > 0 and < 1024
-                && !string.Equals(Path.GetFileName(new string(buffer, 0, (int)length)), "ShortNameProbeFile.txt", StringComparison.OrdinalIgnoreCase);
+            return !string.Equals(ShortName(probe), Path.GetFileName(probe), StringComparison.OrdinalIgnoreCase);
         }
         finally
         {
             File.Delete(probe);
         }
+    }
+
+    private static string ShortName(string path)
+    {
+        char[] buffer = new char[1024];
+        uint length = GetShortPathNameW(path, buffer, (uint)buffer.Length);
+        Assert.InRange(length, 1u, (uint)buffer.Length - 1);
+        return Path.GetFileName(new string(buffer, 0, (int)length));
     }
 
     private static bool TryHardLink(string existing, string link)
