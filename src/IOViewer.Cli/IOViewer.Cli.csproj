@@ -22,6 +22,8 @@
     <UseAppHost>false</UseAppHost>
     <!-- The pointer package has no assemblies to put in a symbol package. -->
     <IncludeSymbols Condition="'$(RuntimeIdentifier)' == ''">false</IncludeSymbols>
+    <!-- The Windows CLI package excludes its PDB to stay within the size budget. -->
+    <IncludeSymbols Condition="'$(RuntimeIdentifier)' == 'win-x64'">false</IncludeSymbols>
   </PropertyGroup>
 
   <ItemGroup>
@@ -49,6 +51,110 @@
     <ItemGroup>
       <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)"
                              Condition="'%(ResolvedFileToPublish.Filename)%(ResolvedFileToPublish.Extension)' == 'libSkiaSharp.pdb'" />
+    </ItemGroup>
+  </Target>
+
+  <!-- The referenced project's PDB also ships in the IOViewer symbol package; keeping it here pushes the Windows
+       tool package over the 15 MiB limit. -->
+  <Target Name="ExcludeLibraryDebugSymbolsFromToolPayload" AfterTargets="PackTool">
+    <ItemGroup>
+      <TfmSpecificPackageFile Remove="@(TfmSpecificPackageFile)"
+                              Condition="'%(TfmSpecificPackageFile.Filename)%(TfmSpecificPackageFile.Extension)' == 'IOViewer.pdb'" />
+    </ItemGroup>
+  </Target>
+
+  <!-- The Windows tool needs neither its PDB nor the API documentation from the library package. -->
+  <Target Name="ExcludeWindowsToolDevelopmentFiles" AfterTargets="PackTool"
+          Condition="'$(PackCliForPlatforms)' == 'true' and '$(RuntimeIdentifier)' == 'win-x64'">
+    <ItemGroup>
+      <TfmSpecificPackageFile Remove="@(TfmSpecificPackageFile)"
+                              Condition="'%(TfmSpecificPackageFile.Filename)%(TfmSpecificPackageFile.Extension)' == 'IOViewer.Cli.pdb'
+                                      or '%(TfmSpecificPackageFile.Filename)%(TfmSpecificPackageFile.Extension)' == 'IOViewer.xml'" />
+    </ItemGroup>
+  </Target>
+
+  <!-- The universal SkiaSharp dylib exceeds the CLI package budget with both architectures present. -->
+  <UsingTask TaskName="CopyArm64SkiaSharp" TaskFactory="RoslynCodeTaskFactory"
+             AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Source Required="true" />
+      <Destination Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System.IO" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        uint ReadBigEndianUInt32(BinaryReader reader)
+        {
+            return (uint)reader.ReadByte() << 24 | (uint)reader.ReadByte() << 16
+                | (uint)reader.ReadByte() << 8 | reader.ReadByte();
+        }
+
+        const uint fatMagic = 0xcafebabe;
+        const uint machO64Magic = 0xfeedfacf;
+        const uint arm64 = 0x0100000c;
+        const int fatArchSize = 20;
+
+        using (var reader = new BinaryReader(File.OpenRead(Source)))
+        {
+            uint magic = ReadBigEndianUInt32(reader);
+            if (magic == 0xcffaedfe && reader.BaseStream.Length >= 32 && reader.ReadUInt32() == arm64)
+            {
+                File.Copy(Source, Destination, overwrite: true);
+                return true;
+            }
+
+            if (magic == fatMagic)
+            {
+                uint count = ReadBigEndianUInt32(reader);
+                long tableEnd = 8L + count * (long)fatArchSize;
+                if (tableEnd <= reader.BaseStream.Length)
+                {
+                    for (uint i = 0; i < count; i++)
+                    {
+                        uint cpu = ReadBigEndianUInt32(reader);
+                        reader.ReadUInt32(); // CPU subtype
+                        uint offset = ReadBigEndianUInt32(reader);
+                        uint size = ReadBigEndianUInt32(reader);
+                        reader.ReadUInt32(); // Alignment
+                        if (cpu != arm64)
+                            continue;
+
+                        if (offset < tableEnd || size < 32 || size > int.MaxValue ||
+                            offset + (long)size > reader.BaseStream.Length)
+                            break;
+
+                        reader.BaseStream.Position = offset;
+                        if (reader.ReadUInt32() != machO64Magic || reader.ReadUInt32() != arm64)
+                            break;
+
+                        // Copy the entire slice byte for byte to preserve its code signature.
+                        reader.BaseStream.Position = offset;
+                        File.WriteAllBytes(Destination, reader.ReadBytes((int)size));
+                        return true;
+                    }
+                }
+            }
+        }
+
+        Log.LogError("No valid ARM64 Mach-O slice found in {0}.", Source);
+        Success = false;
+      ]]></Code>
+    </Task>
+  </UsingTask>
+
+  <Target Name="UseArm64SkiaSharpInCliPackage" AfterTargets="ComputeFilesToPublish"
+          Condition="'$(PackCliForPlatforms)' == 'true' and '$(RuntimeIdentifier)' == 'osx-arm64'">
+    <ItemGroup>
+      <_UniversalSkiaSharp Include="@(ResolvedFileToPublish)"
+                           Condition="'%(ResolvedFileToPublish.Filename)%(ResolvedFileToPublish.Extension)' == 'libSkiaSharp.dylib'" />
+    </ItemGroup>
+    <Error Condition="'@(_UniversalSkiaSharp->Count())' != '1'"
+           Text="Expected one libSkiaSharp.dylib in the osx-arm64 publish files." />
+    <MakeDir Directories="$(IntermediateOutputPath)arm64" />
+    <CopyArm64SkiaSharp Source="@(_UniversalSkiaSharp)" Destination="$(IntermediateOutputPath)arm64/libSkiaSharp.dylib" />
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(_UniversalSkiaSharp)" />
+      <ResolvedFileToPublish Include="@(_UniversalSkiaSharp->'$(IntermediateOutputPath)arm64/libSkiaSharp.dylib')" />
     </ItemGroup>
   </Target>
 
