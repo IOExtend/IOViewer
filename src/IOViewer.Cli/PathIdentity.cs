@@ -56,6 +56,7 @@ internal static partial class PathIdentity
         Match match = ShortNamePattern().Match(shortName);
         if (!match.Success || IsValidShortName(longName)) return false;
 
+        longName = longName.TrimStart('.');
         int dot = longName.LastIndexOf('.');
         string longBase = ToShortNameChars(dot > 0 ? longName[..dot] : longName);
         string longExtension = ToShortNameChars(dot > 0 ? longName[(dot + 1)..] : "");

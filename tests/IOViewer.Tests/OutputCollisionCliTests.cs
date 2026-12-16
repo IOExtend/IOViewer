@@ -393,12 +393,13 @@ public sealed class OutputCollisionCliTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void Json_ReportedShortNameOfAccentedComponent_IsRejectedBeforeWriting(bool folder)
+    [InlineData(false, "RésuméOutput.html")]
+    [InlineData(true, "RésuméFolder")]
+    [InlineData(false, "..abcdef")]
+    [InlineData(true, "..abcdef")]
+    public void Json_ReportedShortNameOfComponent_IsRejectedBeforeWriting(bool folder, string name)
     {
         if (!ShortNamesAreMade()) return;
-        string name = folder ? "RésuméFolder" : "RésuméOutput.html";
         string probe = Path.Combine(_scratch.FullName, name);
         if (folder) Directory.CreateDirectory(probe);
         else File.WriteAllText(probe, "");
@@ -461,6 +462,7 @@ public sealed class OutputCollisionCliTests : IDisposable
     [InlineData("X~1.HTM", "x.html", false)]
     [InlineData("RSUMOU~1.HTM", "RésuméOutput.html", true)]
     [InlineData("RSUMFO~1", "RésuméFolder", true)]
+    [InlineData("ABCDEF~1", "..abcdef", true)]
     [InlineData("OTHERN~1.JSO", "LongNameOutput.html", false)]
     [InlineData("LONGNA~1.JSO", "LongNameOutput.html", false)]
     [InlineData("LONGNA~1", "LongNameOutput.html", false)]
