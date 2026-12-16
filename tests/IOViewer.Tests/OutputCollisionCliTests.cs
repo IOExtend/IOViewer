@@ -238,6 +238,32 @@ public sealed class OutputCollisionCliTests : IDisposable
         Assert.False(File.Exists(page));
     }
 
+    [Theory]
+    [InlineData(".")]
+    [InlineData(" ")]
+    public void Json_UnnamedStreamPreservesHardLinkEnding(string ending)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        string input = Write("one.obj", Triangle);
+        byte[] original = File.ReadAllBytes(input);
+        string link = Path.Combine(_scratch.FullName, "linked" + ending);
+        string verbatim = @"\\?\" + link;
+        string page = Path.Combine(_scratch.FullName, "one.html");
+        if (!TryHardLink(input, verbatim)) return;
+        try
+        {
+            var (code, _) = Run(input, "-o", page, "--json", link + "::$DATA");
+
+            Assert.Equal(1, code);
+            Assert.Equal(original, File.ReadAllBytes(input));
+            Assert.False(File.Exists(page));
+        }
+        finally
+        {
+            File.Delete(verbatim);
+        }
+    }
+
     [Fact]
     public void Json_UnnamedStreamOfNewPage_IsRejectedBeforeWriting()
     {

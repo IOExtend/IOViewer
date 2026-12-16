@@ -21,9 +21,9 @@ internal static partial class PathIdentity
     /// </summary>
     public static bool IsSameFile(string first, string second)
     {
-        string a = Resolve(Path.GetFullPath(first));
-        string b = Resolve(Path.GetFullPath(second));
-
+        string a = Path.GetFullPath(first);
+        string b = Path.GetFullPath(second);
+        // Removing ::$DATA can expose a trailing dot or space that Win32 would then trim.
         bool aExists = File.Exists(a), bExists = File.Exists(b);
         if (aExists && bExists)
             return SameIdentity(a, b);
@@ -31,6 +31,8 @@ internal static partial class PathIdentity
             // An existing file has all its names already; a name that leads nowhere cannot be one of them.
             return string.Equals(a, b, PathComparison);
 
+        a = Resolve(a);
+        b = Resolve(b);
         var (folderA, restA) = SplitAtExistingFolder(a);
         var (folderB, restB) = SplitAtExistingFolder(b);
         if (restA.Count != restB.Count) return string.Equals(a, b, PathComparison);
