@@ -22,6 +22,27 @@ const count = (n) => Number.isSafeInteger(n) && n > 0;
 export const MAX_ELEMENT_BYTES = 16 * MIB;
 export const ELEMENT_FIELDS = ['name', 'category', 'type', 'level', 'sourceId'];
 
+// Double the local upload count only within the cost of the usual number of
+// full plain pages. Larger pages with extra attributes keep their old slots.
+export function meshUploadLimit(local, moving, interval, transferred, pageMemory) {
+  if (moving) return interval < 23 ? 3 : interval < 38 ? 2 : 1;
+  const slots = interval < 38 ? 6 : 3;
+  if (!local || transferred.length <= slots) return slots;
+  let remaining = slots * MAX_PAGE_BYTES;
+  const end = Math.min(transferred.length, 2 * slots);
+  for (let i = 0; i < end; i++) {
+    remaining -= pageMemory(transferred[i].node);
+    if (remaining < 0) return Math.max(slots, i);
+  }
+  return end;
+}
+
+// Successfully staged pages stay pending until drawn, but no longer need a
+// reader. Refill those slots while the camera is still and files are local.
+export function meshPendingLimit(local, moving, staged) {
+  return moving ? 6 : 12 + (local ? staged : 0);
+}
+
 export function validateMeshPages(manifest) {
   if (manifest?.format !== MESH_FORMAT || !isBounds(manifest) || !isPoint(manifest.origin)
     || (manifest.focus !== undefined && (!isBounds(manifest.focus) || !contains(manifest, manifest.focus)))

@@ -5,7 +5,8 @@ import { basename, dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { buildMeshPages, focusBounds } from '../../build-mesh-pages.js';
 import { buildMeshPagesFromSource, buildOverviewPage } from '../../src/stream/meshBuilder.js';
-import { INSTANCE_BYTES, MESH_FORMAT, pageBytes, readPlacements, validateMeshPages, viewsOfPage } from '../../src/stream/meshPages.js';
+import { INSTANCE_BYTES, MAX_PAGE_BYTES, MESH_FORMAT, meshPendingLimit, meshUploadLimit,
+  pageBytes, readPlacements, validateMeshPages, viewsOfPage } from '../../src/stream/meshPages.js';
 import { openMeshPackage } from '../../src/stream/meshSource.js';
 import { buildLocalMeshPackageFromHandle } from '../../src/stream/meshStorage.js';
 
@@ -17,6 +18,47 @@ async function removeFixture(folder) {
   assert.match(basename(folder), /^ioviewer-(mesh|bim)-pages-/);
   await rm(folder, { recursive: true, force: true, maxRetries: 3 });
 }
+
+test('moving and remote views keep their per-frame upload and read limits', () => {
+  const pages = Array.from({ length: 12 }, () => ({ node: {} }));
+  const unused = () => assert.fail('Unexpected local page charge');
+  for (const local of [false, true]) {
+    for (const [interval, limit] of [[16, 3], [23, 2], [38, 1]]) {
+      assert.equal(meshUploadLimit(local, true, interval, pages, unused), limit);
+      assert.equal(meshPendingLimit(local, true, limit), 6);
+    }
+  }
+  assert.equal(meshUploadLimit(false, false, 16, pages, unused), 6);
+  assert.equal(meshUploadLimit(false, false, 38, pages, unused), 3);
+  assert.equal(meshPendingLimit(false, false, 6), 12);
+});
+
+test('local uploads admit extra pages in order only within the full batch byte allowance', () => {
+  const pages = Array.from({ length: 13 }, () => ({ node: { memory: MAX_PAGE_BYTES / 2 } }));
+  const limit = (interval) => meshUploadLimit(true, false, interval, pages, (node) => node.memory);
+  assert.equal(limit(16), 12);
+  assert.equal(limit(38), 6);
+  pages[5].node.memory++;
+  assert.equal(limit(16), 11);
+  assert.equal(limit(38), 5);
+  // A page that does not fit must not be skipped to admit a smaller one.
+  for (const { node } of pages) node.memory = 1;
+  assert.equal(limit(16), 12);
+  assert.equal(limit(38), 6);
+  for (const { node } of pages.slice(0, 7)) node.memory = MAX_PAGE_BYTES;
+  assert.equal(limit(16), 6);
+  // Large tagged or textured pages retain the ordinary slots, without extras.
+  for (const { node } of pages) node.memory = MAX_PAGE_BYTES * 2;
+  assert.equal(limit(16), 6);
+  assert.equal(limit(38), 3);
+});
+
+test('a local reader slot is reused once when staging succeeds or fails', () => {
+  // Failed pages have already left pending. Successful pages remain until the draw.
+  for (const [pending, staged, free] of [[12, 0, 0], [12, 6, 6], [11, 5, 6], [12, 12, 12], [0, 0, 12]]) {
+    assert.equal(meshPendingLimit(true, false, staged) - pending, free);
+  }
+});
 
 test('a shared shape has one byte range and instance batches validate their own placement data', () => {
   const shape = { vertices: 3, indices: 3, offset: 0 };

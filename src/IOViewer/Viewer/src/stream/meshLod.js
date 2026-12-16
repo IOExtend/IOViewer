@@ -4,7 +4,8 @@ import { NavigationControls } from '../nav/controls.js';
 import { ViewCube } from '../nav/viewCube.js';
 import { el } from '../ui/dom.js';
 import { MESH_BUDGET, MIB } from './manifest.js';
-import { readPlacements, residentBytes, sizeOfPage, validateMeshPages, viewsOfPage } from './meshPages.js';
+import { meshPendingLimit, meshUploadLimit, readPlacements, residentBytes,
+  sizeOfPage, validateMeshPages, viewsOfPage } from './meshPages.js';
 import { mountMeshTools } from './meshTools.js';
 import { meshScene } from './meshScene.js';
 import { fetchMeshResource } from './meshSource.js';
@@ -314,10 +315,10 @@ async function start(manifest, context) {
     evictions++;
   }
 
-  function load(needs, protectedNodes, concurrency) {
+  function load(needs, protectedNodes, pendingLimit) {
     if (profile?.holdPages) return;
     for (const [node, request] of [...needs].sort((a, b) => b[1].priority - a[1].priority)) {
-      if (pending.size >= concurrency) break;
+      if (pending.size >= pendingLimit) break;
       if (resident.has(node) || pending.has(node) || failed.has(node)) continue;
       const cost = pageMemory(node);
       if (!request.blocking && bytes + cost > MESH_BUDGET) continue;
@@ -387,7 +388,8 @@ async function start(manifest, context) {
     frustum.setFromProjectionMatrix(matrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
     guard.setFromProjectionMatrix(matrix.premultiply(guardScale));
     const warm = [];
-    const uploads = moving ? (interval < 23 ? 3 : interval < 38 ? 2 : 1) : (interval < 38 ? 6 : 3);
+    const local = Boolean(globalThis.IOVIEWER_MESH_SOURCE);
+    const uploads = meshUploadLimit(local, moving, interval, transferred, pageMemory);
     for (const { node, view } of transferred.splice(0, uploads)) {
       try {
         const prepareAt = profile && performance.now();
@@ -477,7 +479,7 @@ async function start(manifest, context) {
     drawn = cut;
     for (const node of protectedNodes) if (resident.has(node)) resident.get(node).used = now;
     visible = cut.size;
-    load(needs, protectedNodes, moving ? 6 : 12);
+    load(needs, protectedNodes, meshPendingLimit(local, moving, warm.length));
     const drawWorld = () => {
       if (fill && !capPending) {
         caps ??= new SectionCaps(scene, tools.sections, null, renderStencils);
