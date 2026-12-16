@@ -263,6 +263,22 @@ public sealed class OutputCollisionCliTests : IDisposable
         Assert.False(Directory.Exists(Path.Combine(_scratch.FullName, longName)));
     }
 
+    [Theory]
+    [InlineData("LONGNA~1.HTM", "LongNameOutput.html")]
+    [InlineData("LONGFO~1/review.html", "LongFolderName/review.html")]
+    public void Output_LiteralShortNameFirst_WritesBothFiles(string first, string second)
+    {
+        string input = Write("one.obj", Triangle);
+        string page = Path.Combine(_scratch.FullName, first);
+        string json = Path.Combine(_scratch.FullName, second);
+
+        var (code, error) = Run(input, "-o", page, "--json", json);
+
+        Assert.True(code == 0, error);
+        Assert.Contains("<html", File.ReadAllText(page), StringComparison.OrdinalIgnoreCase);
+        Assert.StartsWith("{", File.ReadAllText(json).TrimStart());
+    }
+
     [Fact]
     public void Json_UnrelatedShortName_IsWritten()
     {

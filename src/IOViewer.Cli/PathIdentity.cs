@@ -16,8 +16,8 @@ internal static partial class PathIdentity
     /// (volume and file index on Windows, device and inode on Linux and macOS), which covers hard links, links and
     /// junctions anywhere on the path and, on Windows, the verbatim and device prefixes, administrative shares and
     /// 8.3 short names. A path that does not exist yet is compared through its nearest existing folder, by identity,
-    /// and the names below that folder; on Windows a missing name that could become the 8.3 short name of the other
-    /// counts as the same, because creating the long name would give it that short name.
+    /// and the names below that folder. On Windows creating the first output can claim the second name as an
+    /// 8.3 alias, but a literal short name created first is already taken when the long name is created.
     /// </summary>
     public static bool IsSameFile(string first, string second)
     {
@@ -102,7 +102,7 @@ internal static partial class PathIdentity
     {
         if (!OperatingSystem.IsWindows()) return string.Equals(first, second, PathComparison);
         if (string.Equals(first, second, StringComparison.OrdinalIgnoreCase)) return true;
-        return CouldBeShortName(first, second) || CouldBeShortName(second, first);
+        return CouldBeShortName(second, first);
     }
 
     /// <summary>The nearest folder of the path that exists, and the names below it that do not, in order.</summary>
