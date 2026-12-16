@@ -65,6 +65,7 @@ internal static partial class PathIdentity
 
         string prefix = match.Groups["base"].Value;
         int digits = match.Groups["n"].Value.Length;
+        if (prefix.Length + 1 + digits > 8) return false;
         if (longBase.Length >= 3 && prefix.Length == Math.Min(longBase.Length, 7 - digits)
             && longBase.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
             return true;

@@ -371,9 +371,10 @@ public sealed class OutputCollisionCliTests : IDisposable
     }
 
     [Theory]
-    [InlineData("x")]
-    [InlineData("xy")]
-    public void Json_ShortStem_RejectsReportedAliasButAllowsPlainName(string stem)
+    [InlineData("x", false)]
+    [InlineData("xy", false)]
+    [InlineData("xy", true)]
+    public void Json_ShortStem_RejectsReportedAliasButAllowsDistinctName(string stem, bool extendSuffix)
     {
         if (!ShortNamesAreMade()) return;
         string page = Write(stem + ".html", "");
@@ -386,7 +387,8 @@ public sealed class OutputCollisionCliTests : IDisposable
         Assert.Equal(1, code);
         Assert.False(File.Exists(page));
 
-        string json = Path.Combine(_scratch.FullName, stem + "~1.HTM");
+        string distinct = extendSuffix ? alias.Insert(alias.IndexOf('.'), "1") : stem + "~1.HTM";
+        string json = Path.Combine(_scratch.FullName, distinct);
         Assert.Equal(0, Run(input, "-o", page, "--json", json).Code);
         Assert.Contains("<html", File.ReadAllText(page), StringComparison.OrdinalIgnoreCase);
         Assert.StartsWith("{", File.ReadAllText(json).TrimStart());
@@ -459,6 +461,7 @@ public sealed class OutputCollisionCliTests : IDisposable
     [InlineData("LONGFO~1", "LongFolderName", true)]
     [InlineData("LO1A2B~1.HTM", "LongNameOutput.html", true)]
     [InlineData("X1A2B~1.HTM", "x.html", true)]
+    [InlineData("XY1A2B~11.HTM", "xy.html", false)]
     [InlineData("X~1.HTM", "x.html", false)]
     [InlineData("RSUMOU~1.HTM", "RésuméOutput.html", true)]
     [InlineData("RSUMFO~1", "RésuméFolder", true)]
