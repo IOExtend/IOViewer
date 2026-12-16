@@ -124,12 +124,15 @@ internal static partial class PathIdentity
     /// <summary>Returns the path with every link and junction on it (including its parent folders) followed.</summary>
     private static string Resolve(string fullPath)
     {
+        const string unnamedStream = "::$DATA";
         string path = Path.TrimEndingDirectorySeparator(fullPath);
+        if (OperatingSystem.IsWindows() && path.EndsWith(unnamedStream, StringComparison.OrdinalIgnoreCase))
+            path = path[..^unnamedStream.Length];
         string? parent = Path.GetDirectoryName(path);
         if (parent is null)
             return path; // a filesystem root is never a link
 
-        path = Path.Combine(Resolve(parent), Path.GetFileName(path));
+        path = Path.Join(Resolve(parent), Path.GetFileName(path));
 
         FileSystemInfo info = Directory.Exists(path) ? new DirectoryInfo(path) : new FileInfo(path);
         FileSystemInfo? target;

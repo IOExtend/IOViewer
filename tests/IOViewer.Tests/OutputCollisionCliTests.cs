@@ -183,6 +183,38 @@ public sealed class OutputCollisionCliTests : IDisposable
     }
 
     [Theory]
+    [InlineData("x", "::$DATA")]
+    [InlineData("linked.json", "::$data")]
+    public void Json_UnnamedStreamOfHardLink_IsRejectedBeforeWriting(string name, string suffix)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        string input = Write("one.obj", Triangle);
+        string link = Path.Combine(_scratch.FullName, name);
+        if (!TryHardLink(input, link)) return;
+        string page = Path.Combine(_scratch.FullName, "one.html");
+
+        var (code, _) = Run(input, "-o", page, "--json", link + suffix);
+
+        Assert.Equal(1, code);
+        Assert.Equal(Triangle, File.ReadAllText(input));
+        Assert.False(File.Exists(page));
+    }
+
+    [Fact]
+    public void Json_UnnamedStreamOfNewPage_IsRejectedBeforeWriting()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        string input = Write("one.obj", Triangle);
+        string page = Path.Combine(_scratch.FullName, "review.html");
+
+        var (code, _) = Run(input, "-o", page, "--json", page + "::$DATA");
+
+        Assert.Equal(1, code);
+        Assert.Equal(Triangle, File.ReadAllText(input));
+        Assert.False(File.Exists(page));
+    }
+
+    [Theory]
     [InlineData(@"\\?\")]
     [InlineData(@"\\.\")]
     public void OutputAndJson_PrefixedSpellingOfNewFile_IsRejected(string prefix)
