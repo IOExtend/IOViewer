@@ -266,6 +266,31 @@ public sealed class OutputCollisionCliTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData(".")]
+    [InlineData(" ")]
+    public void Json_UnnamedStreamPreservesNewLeafEnding(string ending)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        string input = Write("one.obj", Triangle);
+        string page = Path.Combine(_scratch.FullName, "review.html");
+        string exact = @"\\?\" + page + ending;
+        string json = page + ending + "::$DATA";
+        try
+        {
+            Assert.Equal(1, Run(input, "-o", exact, "--json", json).Code);
+            Assert.False(File.Exists(exact));
+
+            Assert.Equal(0, Run(input, "-o", page, "--json", json).Code);
+            Assert.Contains("<html", File.ReadAllText(page), StringComparison.OrdinalIgnoreCase);
+            Assert.StartsWith("{", File.ReadAllText(exact).TrimStart());
+        }
+        finally
+        {
+            File.Delete(exact);
+        }
+    }
+
     [Fact]
     public void Json_UnnamedStreamOfNewPage_IsRejectedBeforeWriting()
     {

@@ -115,8 +115,15 @@ internal static partial class PathIdentity
         while (!Directory.Exists(path) && Path.GetDirectoryName(path) is { } parent)
         {
             string name = Path.GetFileName(path);
-            // Windows drops trailing dots and spaces from a name unless the path is verbatim.
-            rest.Insert(0, OperatingSystem.IsWindows() && !verbatim ? name.TrimEnd('.', ' ') : name);
+            if (OperatingSystem.IsWindows())
+            {
+                // Dots and spaces before the stream suffix are not trailing characters.
+                if (!verbatim) name = name.TrimEnd('.', ' ');
+                const string unnamedStream = "::$DATA";
+                if (name.EndsWith(unnamedStream, StringComparison.OrdinalIgnoreCase))
+                    name = name[..^unnamedStream.Length];
+            }
+            rest.Insert(0, name);
             path = parent;
         }
         return (path, rest);
@@ -125,10 +132,7 @@ internal static partial class PathIdentity
     /// <summary>Returns the path with every link and junction on it (including its parent folders) followed.</summary>
     private static string Resolve(string fullPath)
     {
-        const string unnamedStream = "::$DATA";
         string path = Path.TrimEndingDirectorySeparator(fullPath);
-        if (OperatingSystem.IsWindows() && path.EndsWith(unnamedStream, StringComparison.OrdinalIgnoreCase))
-            path = path[..^unnamedStream.Length];
         string? parent = Path.GetDirectoryName(path);
         if (parent is null)
             return path; // a filesystem root is never a link
