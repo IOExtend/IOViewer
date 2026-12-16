@@ -24,9 +24,28 @@ API between minor releases.
 - A page with family types is shaded like Revit's shaded view, with a light fixed to the view that was fitted to
   Revit's pictures of a family, and a part with no material is grey 127. Highlight, tint and white mode look as on
   other pages. Other pages are written and drawn as before.
+- The standalone and streaming viewers have a language picker for eleven languages: English, Russian, Spanish, German,
+  French, Portuguese, Italian, Japanese, Korean, and simplified and traditional Chinese. **Auto** follows the browser's
+  language preferences, with English as the fallback (#82).
+- Clustered mesh pages can be built in and read from browser-local storage (OPFS). The cluster source writer accepts a
+  seekable stream, and the streaming viewer reads mesh, shape and property ranges from local files without network
+  requests (#81).
+- A GLB with Revit source IDs can be linked to a CSV of its elements. The viewer shows the rows in a table that can be
+  searched, filtered and grouped by category, with quantity totals, and downloads the matching rows as CSV (#98). When
+  both files give a `uniqueId`, rows whose `uniqueId` differs from the GLB element are reported and left out (#99).
+- The CLI opens Navisworks published models (`.nwd`) through `NwcIO.Scene`, as it opens `.nwc`. `.nwf` files are
+  still rejected (#108).
+- GLB import keeps all seven glTF primitive modes in the scene and the HTML page. `.ivmesh` sources hold triangles
+  only: the CLI reports the point and line placements it skips, and they no longer move the export origin or change
+  the triangle precision (#112).
+- GLB import reads positions, normals and indices from sparse accessors and from zero-filled accessors without a buffer
+  view, checks accessor ranges, limits decoded zero-filled data to 256 MiB, and reports files that require Draco
+  compression (#113).
 
 ### Fixed
 
+- A large standalone page no longer closes Chromium with an out-of-memory error when focus moves from the model search
+  to an element row: the page removes its binary geometry script once it has read it (#101).
 - OBJ import reads tokens separated by tabs as well as spaces. A tab after `v`, `f`, `o` or `g` no longer drops the
   vertex, face or object, which shifted the face indices after it, and an indented `o`/`g` line keeps its name.
 
