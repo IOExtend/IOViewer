@@ -6,7 +6,7 @@ import test from 'node:test';
 import { buildMeshPages, focusBounds } from '../../build-mesh-pages.js';
 import { buildMeshPagesFromSource, buildOverviewPage } from '../../src/stream/meshBuilder.js';
 import { INSTANCE_BYTES, MAX_PAGE_BYTES, MESH_FORMAT, meshPendingLimit, meshUploadLimit,
-  pageBytes, readPlacements, validateMeshPages, viewsOfPage } from '../../src/stream/meshPages.js';
+  pageBytes, readPlacements, trimLocalTransfers, validateMeshPages, viewsOfPage } from '../../src/stream/meshPages.js';
 import { openMeshPackage } from '../../src/stream/meshSource.js';
 import { buildLocalMeshPackageFromHandle } from '../../src/stream/meshStorage.js';
 
@@ -25,16 +25,16 @@ test('moving and remote views keep their per-frame upload and read limits', () =
   for (const local of [false, true]) {
     for (const [interval, limit] of [[16, 3], [23, 2], [38, 1]]) {
       assert.equal(meshUploadLimit(local, true, interval, pages, unused), limit);
-      assert.equal(meshPendingLimit(local, true, limit), 6);
+      assert.equal(meshPendingLimit(local, true, limit, 0), 6);
     }
   }
   assert.equal(meshUploadLimit(false, false, 16, pages, unused), 6);
   assert.equal(meshUploadLimit(false, false, 38, pages, unused), 3);
-  assert.equal(meshPendingLimit(false, false, 6), 12);
+  assert.equal(meshPendingLimit(false, false, 6, 0), 12);
 });
 
 test('local uploads admit extra pages in order only within the full batch byte allowance', () => {
-  const pages = Array.from({ length: 13 }, () => ({ node: { memory: MAX_PAGE_BYTES / 2 } }));
+  const pages = Array.from({ length: 100 }, () => ({ node: { memory: MAX_PAGE_BYTES / 2 } }));
   const limit = (interval) => meshUploadLimit(true, false, interval, pages, (node) => node.memory);
   assert.equal(limit(16), 12);
   assert.equal(limit(38), 6);
@@ -43,8 +43,14 @@ test('local uploads admit extra pages in order only within the full batch byte a
   assert.equal(limit(38), 5);
   // A page that does not fit must not be skipped to admit a smaller one.
   for (const { node } of pages) node.memory = 1;
-  assert.equal(limit(16), 12);
-  assert.equal(limit(38), 6);
+  assert.equal(limit(16), 96);
+  assert.equal(limit(38), 48);
+  for (const { node } of pages) node.memory = MAX_PAGE_BYTES / 16;
+  assert.equal(limit(16), 96);
+  assert.equal(limit(38), 48);
+  pages[0].node.memory++;
+  assert.equal(limit(16), 95);
+  assert.equal(limit(38), 47);
   for (const { node } of pages.slice(0, 7)) node.memory = MAX_PAGE_BYTES;
   assert.equal(limit(16), 6);
   // Large tagged or textured pages retain the ordinary slots, without extras.
@@ -53,10 +59,42 @@ test('local uploads admit extra pages in order only within the full batch byte a
   assert.equal(limit(38), 3);
 });
 
+test('local reads admit small pages up to the byte limit including the next page', () => {
+  const budget = 12 * MAX_PAGE_BYTES;
+  assert.equal(meshPendingLimit(true, false, 0, 1), 96);
+  assert.equal(meshPendingLimit(true, false, 0, budget), 96);
+  assert.equal(meshPendingLimit(true, false, 0, budget + 1), 12);
+  // Staging releases reader slots even though the pages are still pending for this draw.
+  assert.equal(meshPendingLimit(true, false, 7, budget), 103);
+  assert.equal(meshPendingLimit(true, false, 7, budget + 1), 19);
+});
+
+test('starting to move releases the surplus local transfers but keeps the next uploads and active reads', () => {
+  const nodes = Array.from({ length: 96 }, (_, i) => ({ memory: i + 1 }));
+  const pending = new Set(nodes);
+  const transfers = nodes.slice(0, 92).map((node) => ({ node }));
+  const released = trimLocalTransfers(transfers, pending, (node) => node.memory);
+  assert.equal(released, nodes.slice(6, 92).reduce((sum, node) => sum + node.memory, 0));
+  assert.deepEqual([...pending], [...nodes.slice(0, 6), ...nodes.slice(92)]);
+  assert.deepEqual(transfers.map(({ node }) => node), nodes.slice(0, 6));
+  assert.equal(trimLocalTransfers(transfers, pending, (node) => node.memory), 0);
+});
+
+test('motion keeps an ordinary batch and never releases a page before its read finishes', () => {
+  const transfers = Array.from({ length: 12 }, (_, id) => ({ node: { id } }));
+  const pending = new Set(transfers.map(({ node }) => node));
+  const unused = () => assert.fail('Unexpected release');
+  assert.equal(trimLocalTransfers(transfers, pending, unused), 0);
+  assert.equal(transfers.length, 12);
+  pending.add({ id: 12 });
+  assert.equal(trimLocalTransfers([], pending, unused), 0);
+  assert.equal(pending.size, 13);
+});
+
 test('a local reader slot is reused once when staging succeeds or fails', () => {
   // Failed pages have already left pending. Successful pages remain until the draw.
   for (const [pending, staged, free] of [[12, 0, 0], [12, 6, 6], [11, 5, 6], [12, 12, 12], [0, 0, 12]]) {
-    assert.equal(meshPendingLimit(true, false, staged) - pending, free);
+    assert.equal(meshPendingLimit(true, false, staged, 13 * MAX_PAGE_BYTES) - pending, free);
   }
 });
 
