@@ -163,6 +163,147 @@ public sealed class OutputCollisionCliTests : IDisposable
         Assert.Equal(Triangle, File.ReadAllText(input));
     }
 
+    [Theory]
+    [InlineData("-o")]
+    [InlineData("--json")]
+    public void Output_HardLinkToInput_KeepsTheSource(string option)
+    {
+        string input = Write("one.obj", Triangle);
+        string link = Path.Combine(_scratch.FullName, "linked.json");
+        if (!TryHardLink(input, link)) return;
+        string page = Path.Combine(_scratch.FullName, "one.html");
+
+        string[] args = option == "-o" ? [input, "-o", link] : [input, "-o", page, "--json", link];
+        var (code, error) = Run(args);
+
+        Assert.Equal(1, code);
+        Assert.Contains("is the same file as the input", error);
+        Assert.Equal(Triangle, File.ReadAllText(input));
+        Assert.False(File.Exists(page));
+    }
+
+    [Theory]
+    [InlineData(@"\\?\")]
+    [InlineData(@"\\.\")]
+    public void OutputAndJson_PrefixedSpellingOfNewFile_IsRejected(string prefix)
+    {
+        if (!OperatingSystem.IsWindows()) return; // the prefixes are Windows path syntax
+        string input = Write("one.obj", Triangle);
+        string page = Path.Combine(_scratch.FullName, "out", "review.html");
+
+        var (code, error) = Run(input, "-o", page, "--json", prefix + page);
+
+        Assert.Equal(1, code);
+        Assert.Contains("are the same file", error);
+        Assert.False(File.Exists(page));
+    }
+
+    [Fact]
+    public void Json_ShortNameOfNewPage_IsRejected()
+    {
+        if (!ShortNamesAreMade()) return;
+        string input = Write("one.obj", Triangle);
+        string page = Path.Combine(_scratch.FullName, "LongNameOutput.html");
+
+        var (code, error) = Run(input, "-o", page, "--json", Path.Combine(_scratch.FullName, "LONGNA~1.HTM"));
+
+        Assert.Equal(1, code);
+        Assert.Contains("are the same file", error);
+        Assert.False(File.Exists(page));
+    }
+
+    [Fact]
+    public void Json_ShortNameOfNewFolder_IsRejected()
+    {
+        if (!ShortNamesAreMade()) return;
+        string input = Write("one.obj", Triangle);
+        string page = Path.Combine(_scratch.FullName, "LongFolderName", "review.html");
+
+        var (code, error) = Run(input, "-o", page, "--json", Path.Combine(_scratch.FullName, "LONGFO~1", "review.html"));
+
+        Assert.Equal(1, code);
+        Assert.Contains("are the same file", error);
+        Assert.False(Directory.Exists(Path.Combine(_scratch.FullName, "LongFolderName")));
+    }
+
+    [Fact]
+    public void Json_UnrelatedShortName_IsWritten()
+    {
+        string input = Write("one.obj", Triangle);
+        string page = Path.Combine(_scratch.FullName, "LongNameOutput.html");
+        string json = Path.Combine(_scratch.FullName, "OTHERN~1.JSO");
+
+        var (code, error) = Run(input, "-o", page, "--json", json);
+
+        Assert.True(code == 0, error);
+        Assert.Contains("<html", File.ReadAllText(page), StringComparison.OrdinalIgnoreCase);
+        Assert.StartsWith("{", File.ReadAllText(json).TrimStart());
+    }
+
+    [Fact]
+    public void Output_Empty_IsAUsageError()
+    {
+        string input = Write("one.obj", Triangle);
+
+        var (code, error) = Run(input, "-o", "");
+
+        Assert.Equal(1, code);
+        Assert.Contains("output path is empty", error);
+    }
+
+    [Theory]
+    [InlineData("LONGNA~1.HTM", "LongNameOutput.html", true)]
+    [InlineData("longna~2.htm", "LongNameOutput.html", true)]
+    [InlineData("LONGFO~1", "LongFolderName", true)]
+    [InlineData("LO1A2B~1.HTM", "LongNameOutput.html", true)]
+    [InlineData("OTHERN~1.JSO", "LongNameOutput.html", false)]
+    [InlineData("LONGNA~1.JSO", "LongNameOutput.html", false)]
+    [InlineData("LONGNA~1", "LongNameOutput.html", false)]
+    [InlineData("REVIEW~1.HTM", "review.htm", false)]
+    [InlineData("LongNameOutput.html", "LongNameOutput.html", false)]
+    public void ShortNameForm_MatchesOnlyNamesItCouldStandFor(string shortName, string longName, bool expected)
+    {
+        Assert.Equal(expected, PathIdentity.CouldBeShortName(shortName, longName));
+    }
+
+    // Short names depend on a volume setting; a run on a volume that makes none skips these checks.
+    private bool ShortNamesAreMade()
+    {
+        if (!OperatingSystem.IsWindows()) return false;
+        string probe = Write("ShortNameProbeFile.txt", "");
+        try
+        {
+            char[] buffer = new char[1024];
+            uint length = GetShortPathNameW(probe, buffer, (uint)buffer.Length);
+            return length is > 0 and < 1024
+                && !string.Equals(Path.GetFileName(new string(buffer, 0, (int)length)), "ShortNameProbeFile.txt", StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            File.Delete(probe);
+        }
+    }
+
+    private static bool TryHardLink(string existing, string link)
+    {
+        bool made = OperatingSystem.IsWindows()
+            ? CreateHardLinkW(link, existing, IntPtr.Zero)
+            : UnixLink(Utf8(existing), Utf8(link)) == 0;
+        return made && File.Exists(link);
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+    private static extern uint GetShortPathNameW(string longPath, char[] shortPath, uint bufferLength);
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool CreateHardLinkW(string fileName, string existingFileName, IntPtr securityAttributes);
+
+    [System.Runtime.InteropServices.DllImport("libc", EntryPoint = "link", SetLastError = true)]
+    private static extern int UnixLink(byte[] oldPath, byte[] newPath);
+
+    private static byte[] Utf8(string path) => System.Text.Encoding.UTF8.GetBytes(path + "\0");
+
     // Making a link needs a privilege on Windows that a test run may not have; such a run skips the check.
     private static bool TryLink(Action link)
     {

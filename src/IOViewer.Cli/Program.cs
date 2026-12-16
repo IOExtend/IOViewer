@@ -248,7 +248,22 @@ internal static class Program
         }
 
         outputPath ??= Path.ChangeExtension(inputPath, ".html");
-        if (OutputCollision(inputPath, additional.Select(source => source.Path), bcfPath, outputPath, explicitJsonPath) is { } collision)
+        if (outputPath.Length == 0)
+        {
+            Console.Error.WriteLine("Error: The output path is empty.");
+            return 1;
+        }
+        string? collision;
+        try
+        {
+            collision = OutputCollision(inputPath, additional.Select(source => source.Path), bcfPath, outputPath, explicitJsonPath);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            Console.Error.WriteLine($"Error: Invalid output path: {Printable(ex.Message)}");
+            return 1;
+        }
+        if (collision is not null)
         {
             Console.Error.WriteLine($"Error: {collision}");
             return 1;
@@ -356,6 +371,13 @@ internal static class Program
 
             if (!string.IsNullOrEmpty(explicitJsonPath))
             {
+                // Writing the page can give the --json name to it: an 8.3 short name of a file or folder that the
+                // page created. The page is then kept and the JSON is not written over it.
+                if (PathIdentity.IsSameFile(outputPath, explicitJsonPath))
+                {
+                    Console.Error.WriteLine($"Error: {SameOutputs(outputPath, explicitJsonPath)}");
+                    return 1;
+                }
                 target = explicitJsonPath;
                 EnsureParentDirectory(explicitJsonPath);
                 JsonViewerExporter.Save(doc, explicitJsonPath);
@@ -610,10 +632,13 @@ internal static class Program
         }
 
         if (outputs.Count == 2 && PathIdentity.IsSameFile(outputs[0], outputs[1]))
-            return $"The output '{Printable(outputs[0])}' and the --json output '{Printable(outputs[1])}' are the same file.";
+            return SameOutputs(outputs[0], outputs[1]);
 
         return null;
     }
+
+    private static string SameOutputs(string output, string json) =>
+        $"The output '{Printable(output)}' and the --json output '{Printable(json)}' are the same file.";
 
     private static void EnsureParentDirectory(string path)
     {
