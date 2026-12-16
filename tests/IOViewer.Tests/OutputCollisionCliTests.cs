@@ -322,6 +322,32 @@ public sealed class OutputCollisionCliTests : IDisposable
     }
 
     [Theory]
+    [InlineData("review.html", "REVIEW.HTML")]
+    [InlineData("\u03c2.html", "\u03c3.html")]
+    public void OutputAndJson_NewNamesFollowWindowsFolderCaseRules(string first, string second)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        string input = Write("one.obj", Triangle);
+        string page = Write(first, "");
+        string json = Path.Combine(_scratch.FullName, second);
+        bool same = File.Exists(json);
+        File.Delete(page);
+
+        var (code, error) = Run(input, "-o", page, "--json", json);
+        if (same)
+        {
+            Assert.Equal(1, code);
+            Assert.False(File.Exists(page));
+        }
+        else
+        {
+            Assert.True(code == 0, error);
+            Assert.Contains("<html", File.ReadAllText(page), StringComparison.OrdinalIgnoreCase);
+            Assert.StartsWith("{", File.ReadAllText(json).TrimStart());
+        }
+    }
+
+    [Theory]
     [InlineData("LongNameOutput.html", "LONGNA~1.HTM")]
     [InlineData("LongN~Output.html", "LONGN~~1.HTM")]
     public void Json_ShortNameOfNewPage_IsRejected(string longName, string shortName)

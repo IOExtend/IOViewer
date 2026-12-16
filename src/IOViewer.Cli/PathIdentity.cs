@@ -9,7 +9,7 @@ namespace IOViewer.Cli;
 internal static partial class PathIdentity
 {
     private static readonly StringComparison PathComparison =
-        OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
     /// <summary>
     /// True when both paths are, or would become, the same file. Two existing files are compared by file identity
@@ -38,7 +38,7 @@ internal static partial class PathIdentity
         if (restA.Count != restB.Count) return string.Equals(a, b, PathComparison);
         for (int i = 0; i < restA.Count; i++)
         {
-            if (!SameName(restA[i], restB[i])) return false;
+            if (!SameName(folderA, restA[i], restB[i])) return false;
         }
 
         return SameIdentity(folderA, folderB);
@@ -101,11 +101,26 @@ internal static partial class PathIdentity
         return builder.ToString();
     }
 
-    private static bool SameName(string first, string second)
+    private static bool SameName(string folder, string first, string second)
     {
         if (!OperatingSystem.IsWindows()) return string.Equals(first, second, PathComparison);
-        if (string.Equals(first, second, StringComparison.OrdinalIgnoreCase)) return true;
+        if (first == second) return true;
+        // Use the Windows uppercase table rather than the runtime's Unicode case folding.
+        const int CstrEqual = 2;
+        if (CompareStringOrdinal(first, first.Length, second, second.Length, true) == CstrEqual)
+            return !IsCaseSensitive(folder);
         return CouldBeShortName(second, first);
+    }
+
+    private static bool IsCaseSensitive(string folder)
+    {
+        const int FileCaseSensitiveInfo = 23;
+        const uint FileReadAttributes = 0x80;
+        using SafeFileHandle handle = CreateFileW(folder, FileReadAttributes, FileShareAll, IntPtr.Zero,
+            OpenExisting, FileFlagBackupSemantics, IntPtr.Zero);
+        byte[] flags = new byte[4];
+        return !handle.IsInvalid && GetFileInformationByHandleEx(handle, FileCaseSensitiveInfo, flags, 4)
+            && (flags[0] & 1) != 0;
     }
 
     /// <summary>The nearest folder of the path that exists, and the names below it that do not, in order.</summary>
@@ -244,6 +259,9 @@ internal static partial class PathIdentity
     private const uint FileShareAll = 0x7;
     private const uint OpenExisting = 3;
     private const uint FileFlagBackupSemantics = 0x02000000;
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int CompareStringOrdinal(string first, int firstLength, string second, int secondLength, bool ignoreCase);
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern SafeFileHandle CreateFileW(string fileName, uint desiredAccess, uint shareMode, IntPtr securityAttributes,
