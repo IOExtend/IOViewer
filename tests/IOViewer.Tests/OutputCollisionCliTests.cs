@@ -365,6 +365,31 @@ public sealed class OutputCollisionCliTests : IDisposable
         Assert.StartsWith("{", File.ReadAllText(json).TrimStart());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Json_ReportedShortNameOfAccentedComponent_IsRejectedBeforeWriting(bool folder)
+    {
+        if (!ShortNamesAreMade()) return;
+        string name = folder ? "RésuméFolder" : "RésuméOutput.html";
+        string probe = Path.Combine(_scratch.FullName, name);
+        if (folder) Directory.CreateDirectory(probe);
+        else File.WriteAllText(probe, "");
+        string alias = Path.Combine(_scratch.FullName, ShortName(probe));
+        if (folder) Directory.Delete(probe);
+        else File.Delete(probe);
+
+        string input = Write("one.obj", Triangle);
+        string page = folder ? Path.Combine(probe, "review.html") : probe;
+        string json = folder ? Path.Combine(alias, "review.html") : alias;
+        var (code, error) = Run(input, "-o", page, "--json", json);
+
+        Assert.Equal(1, code);
+        Assert.Contains("are the same file", error);
+        Assert.False(File.Exists(page));
+        Assert.False(Directory.Exists(probe));
+    }
+
     [Fact]
     public void Json_UnrelatedShortName_IsWritten()
     {
@@ -407,6 +432,8 @@ public sealed class OutputCollisionCliTests : IDisposable
     [InlineData("LO1A2B~1.HTM", "LongNameOutput.html", true)]
     [InlineData("X1A2B~1.HTM", "x.html", true)]
     [InlineData("X~1.HTM", "x.html", false)]
+    [InlineData("RSUMOU~1.HTM", "RésuméOutput.html", true)]
+    [InlineData("RSUMFO~1", "RésuméFolder", true)]
     [InlineData("OTHERN~1.JSO", "LongNameOutput.html", false)]
     [InlineData("LONGNA~1.JSO", "LongNameOutput.html", false)]
     [InlineData("LONGNA~1", "LongNameOutput.html", false)]

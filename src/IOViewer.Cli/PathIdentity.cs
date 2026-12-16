@@ -87,14 +87,14 @@ internal static partial class PathIdentity
             && (stem + extension).All(c => c > ' ' && c < 0x7F && !"\"*+,/:;<=>?[\\]|".Contains(c));
     }
 
-    // Short names drop spaces and dots, use upper case and replace the characters 8.3 names cannot hold.
+    // NTFS omits non-ASCII characters, spaces and dots before selecting the short-name prefix.
     private static string ToShortNameChars(string part)
     {
         var builder = new StringBuilder(part.Length);
         foreach (char c in part)
         {
-            if (c is ' ' or '.') continue;
-            builder.Append(c >= 0x7F || "+,;=[]".Contains(c) ? '_' : char.ToUpperInvariant(c));
+            if (c is ' ' or '.' or >= '\u007F') continue;
+            builder.Append("+,;=[]".Contains(c) ? '_' : char.ToUpperInvariant(c));
         }
         return builder.ToString();
     }
