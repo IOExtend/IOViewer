@@ -240,15 +240,24 @@ public sealed class OutputCollisionCliTests : IDisposable
         Assert.StartsWith("{", File.ReadAllText(json).TrimStart());
     }
 
-    [Fact]
-    public void Output_Empty_IsAUsageError()
+    [Theory]
+    [InlineData("-o")]
+    [InlineData("--json")]
+    public void Output_EmptyOrBlank_CannotBeWritten(string option)
     {
         string input = Write("one.obj", Triangle);
+        string page = Path.Combine(_scratch.FullName, "one.html");
 
-        var (code, error) = Run(input, "-o", "");
+        foreach (string bad in OperatingSystem.IsWindows() ? new[] { "", "   " } : [""])
+        {
+            if (option == "--json" && bad.Length == 0) continue; // an empty --json writes no JSON
+            string[] args = option == "-o" ? [input, "-o", bad] : [input, "-o", page, "--json", bad];
+            var (code, error) = Run(args);
 
-        Assert.Equal(1, code);
-        Assert.Contains("output path is empty", error);
+            Assert.Equal(3, code);
+            Assert.Contains("Failed to export", error);
+            Assert.False(File.Exists(page));
+        }
     }
 
     [Theory]

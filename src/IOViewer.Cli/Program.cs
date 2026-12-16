@@ -248,22 +248,20 @@ internal static class Program
         }
 
         outputPath ??= Path.ChangeExtension(inputPath, ".html");
-        if (outputPath.Length == 0)
+        // An output path that cannot be a file (empty, or blank on Windows) fails as an output that cannot be written.
+        foreach (string output in string.IsNullOrEmpty(explicitJsonPath) ? [outputPath] : new[] { outputPath, explicitJsonPath })
         {
-            Console.Error.WriteLine("Error: The output path is empty.");
-            return 1;
+            try
+            {
+                Path.GetFullPath(output);
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                Console.Error.WriteLine($"Error: Failed to export '{inputPath}' to '{Printable(output)}': {Printable(ex.Message)}");
+                return 3;
+            }
         }
-        string? collision;
-        try
-        {
-            collision = OutputCollision(inputPath, additional.Select(source => source.Path), bcfPath, outputPath, explicitJsonPath);
-        }
-        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
-        {
-            Console.Error.WriteLine($"Error: Invalid output path: {Printable(ex.Message)}");
-            return 1;
-        }
-        if (collision is not null)
+        if (OutputCollision(inputPath, additional.Select(source => source.Path), bcfPath, outputPath, explicitJsonPath) is { } collision)
         {
             Console.Error.WriteLine($"Error: {collision}");
             return 1;

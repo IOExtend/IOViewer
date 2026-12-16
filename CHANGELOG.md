@@ -33,7 +33,7 @@ API between minor releases.
   input (`<input>`, `--add` or `--bcf`) or as the other output (#79). It used to replace the source model with the page,
   or write the JSON over the page it had just exported. Different spellings of a path, links on it, hard links, the
   Windows verbatim and device prefixes and Windows 8.3 short names, also of a file or folder the export would create,
-  count as the same file. An empty `-o` is a usage error.
+  count as the same file.
 
 ## [0.4.4] - 2026-12-03
 
