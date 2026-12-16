@@ -630,6 +630,14 @@ internal static class Program
 
         foreach (var output in outputs)
         {
+            if (OperatingSystem.IsWindows())
+            {
+                // A new stream can modify an existing input even though the stream itself has no file ID yet.
+                string leaf = Path.GetFileName(Path.GetFullPath(output));
+                int colon = leaf.IndexOf(':');
+                if (colon >= 0 && !leaf.AsSpan(colon).Equals("::$DATA", StringComparison.OrdinalIgnoreCase))
+                    return $"Named stream outputs are not supported: '{Printable(output)}'.";
+            }
             foreach (var input in inputs)
             {
                 if (PathIdentity.IsSameFile(input, output))

@@ -223,7 +223,8 @@ public sealed class OutputCollisionCliTests : IDisposable
     [Theory]
     [InlineData("x", "::$DATA")]
     [InlineData("linked.json", "::$data")]
-    public void Json_UnnamedStreamOfHardLink_IsRejectedBeforeWriting(string name, string suffix)
+    [InlineData("linked.json", ":metadata")]
+    public void Json_StreamOfHardLink_IsRejectedBeforeWriting(string name, string suffix)
     {
         if (!OperatingSystem.IsWindows()) return;
         string input = Write("one.obj", Triangle);
@@ -233,6 +234,7 @@ public sealed class OutputCollisionCliTests : IDisposable
 
         var (code, _) = Run(input, "-o", page, "--json", link + suffix);
 
+        Assert.False(File.Exists(input + ":metadata"));
         Assert.Equal(1, code);
         Assert.Equal(Triangle, File.ReadAllText(input));
         Assert.False(File.Exists(page));
