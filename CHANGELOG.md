@@ -48,6 +48,11 @@ API between minor releases.
   to an element row: the page removes its binary geometry script once it has read it (#101).
 - OBJ import reads tokens separated by tabs as well as spaces. A tab after `v`, `f`, `o` or `g` no longer drops the
   vertex, face or object, which shifted the face indices after it, and an indented `o`/`g` line keeps its name.
+- The CLI stops with exit code 1 before writing anything when the output or the `--json` file is the same file as an
+  input (`<input>`, `--add` or `--bcf`) or as the other output (#79). It used to replace the source model with the page,
+  or write the JSON over the page it had just exported. Different spellings of a path, links on it, hard links, the
+  Windows verbatim and device prefixes and Windows 8.3 short names, also of a file or folder the export would create,
+  count as the same file.
 
 ## [0.4.4] - 2026-12-03
 

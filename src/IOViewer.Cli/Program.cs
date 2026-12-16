@@ -248,6 +248,32 @@ internal static class Program
         }
 
         outputPath ??= Path.ChangeExtension(inputPath, ".html");
+        // An output path that cannot be a file (empty, or blank on Windows) fails as an output that cannot be written.
+        foreach (string output in string.IsNullOrEmpty(explicitJsonPath) ? [outputPath] : new[] { outputPath, explicitJsonPath })
+        {
+            try
+            {
+                Path.GetFullPath(output);
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                Console.Error.WriteLine($"Error: Failed to export '{inputPath}' to '{Printable(output)}': {Printable(ex.Message)}");
+                return 3;
+            }
+        }
+        try
+        {
+            if (OutputCollision(inputPath, additional.Select(source => source.Path), bcfPath, outputPath, explicitJsonPath) is { } collision)
+            {
+                Console.Error.WriteLine($"Error: {collision}");
+                return 1;
+            }
+        }
+        catch (IOException ex)
+        {
+            Console.Error.WriteLine($"Error: {Printable(ex.Message)}");
+            return 1;
+        }
         bool meshSource = outputPath.EndsWith(".ivmesh", StringComparison.OrdinalIgnoreCase);
         if (meshSource && serve)
         {
@@ -351,6 +377,13 @@ internal static class Program
 
             if (!string.IsNullOrEmpty(explicitJsonPath))
             {
+                // Writing the page can give the --json name to it: an 8.3 short name of a file or folder that the
+                // page created. The page is then kept and the JSON is not written over it.
+                if (PathIdentity.IsSameFile(outputPath, explicitJsonPath))
+                {
+                    Console.Error.WriteLine($"Error: {SameOutputs(outputPath, explicitJsonPath)}");
+                    return 1;
+                }
                 target = explicitJsonPath;
                 EnsureParentDirectory(explicitJsonPath);
                 JsonViewerExporter.Save(doc, explicitJsonPath);
@@ -580,6 +613,46 @@ internal static class Program
         }
         return true;
     }
+
+    /// <summary>
+    /// Describes an output that is the same file as an input or as the other output, or returns null. Checked before
+    /// anything is read or written, so a source is never replaced and one export never overwrites the other.
+    /// </summary>
+    internal static string? OutputCollision(string inputPath, IEnumerable<string> additionalPaths, string? bcfPath,
+        string outputPath, string? jsonPath)
+    {
+        var inputs = new List<string> { inputPath };
+        inputs.AddRange(additionalPaths);
+        if (bcfPath is not null) inputs.Add(bcfPath);
+
+        var outputs = new List<string> { outputPath };
+        if (!string.IsNullOrEmpty(jsonPath)) outputs.Add(jsonPath);
+
+        foreach (var output in outputs)
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                // A new stream can modify an existing input even though the stream itself has no file ID yet.
+                string leaf = Path.GetFileName(Path.GetFullPath(output));
+                int colon = leaf.IndexOf(':');
+                if (colon >= 0 && !leaf.AsSpan(colon).Equals("::$DATA", StringComparison.OrdinalIgnoreCase))
+                    return $"Named stream outputs are not supported: '{Printable(output)}'.";
+            }
+            foreach (var input in inputs)
+            {
+                if (PathIdentity.IsSameFile(input, output))
+                    return $"The output '{Printable(output)}' is the same file as the input '{Printable(input)}'.";
+            }
+        }
+
+        if (outputs.Count == 2 && PathIdentity.IsSameFile(outputs[0], outputs[1]))
+            return SameOutputs(outputs[0], outputs[1]);
+
+        return null;
+    }
+
+    private static string SameOutputs(string output, string json) =>
+        $"The output '{Printable(output)}' and the --json output '{Printable(json)}' are the same file.";
 
     private static void EnsureParentDirectory(string path)
     {
