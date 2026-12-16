@@ -261,9 +261,17 @@ internal static class Program
                 return 3;
             }
         }
-        if (OutputCollision(inputPath, additional.Select(source => source.Path), bcfPath, outputPath, explicitJsonPath) is { } collision)
+        try
         {
-            Console.Error.WriteLine($"Error: {collision}");
+            if (OutputCollision(inputPath, additional.Select(source => source.Path), bcfPath, outputPath, explicitJsonPath) is { } collision)
+            {
+                Console.Error.WriteLine($"Error: {collision}");
+                return 1;
+            }
+        }
+        catch (IOException ex)
+        {
+            Console.Error.WriteLine($"Error: {Printable(ex.Message)}");
             return 1;
         }
         bool meshSource = outputPath.EndsWith(".ivmesh", StringComparison.OrdinalIgnoreCase);

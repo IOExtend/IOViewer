@@ -183,6 +183,44 @@ public sealed class OutputCollisionCliTests : IDisposable
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Json_IdentityLookupFails_RequiresVerifiedDistinctFiles(bool retrySucceeds)
+    {
+        if (retrySucceeds && !OperatingSystem.IsWindows()) return;
+        string input = Write("one.obj", Triangle);
+        string link = Path.Combine(_scratch.FullName, "linked.json");
+        if (retrySucceeds) File.WriteAllText(link, "old json");
+        else if (!TryHardLink(input, link)) return;
+        string page = Path.Combine(_scratch.FullName, "one.html");
+
+        // Isolate the failing native resolver from other CLI tests.
+        var context = new System.Runtime.Loader.AssemblyLoadContext(null, isCollectible: true);
+        try
+        {
+            var cli = context.LoadFromAssemblyPath(typeof(Program).Assembly.Location);
+            int attempts = 0;
+            System.Runtime.InteropServices.NativeLibrary.SetDllImportResolver(cli, (_, _, _) =>
+                ++attempts > 1 && retrySucceeds ? IntPtr.Zero : throw new EntryPointNotFoundException());
+            var main = cli.EntryPoint!.CreateDelegate<Func<string[], int>>();
+
+            Assert.Equal(retrySucceeds ? 0 : 1, main([input, "-o", page, "--json", link]));
+            Assert.Equal(Triangle, File.ReadAllText(input));
+            if (retrySucceeds)
+            {
+                Assert.True(attempts > 1);
+                Assert.Contains("<html", File.ReadAllText(page), StringComparison.OrdinalIgnoreCase);
+                Assert.StartsWith("{", File.ReadAllText(link).TrimStart());
+            }
+            else Assert.False(File.Exists(page));
+        }
+        finally
+        {
+            context.Unload();
+        }
+    }
+
+    [Theory]
     [InlineData("x", "::$DATA")]
     [InlineData("linked.json", "::$data")]
     public void Json_UnnamedStreamOfHardLink_IsRejectedBeforeWriting(string name, string suffix)

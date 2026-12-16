@@ -25,8 +25,8 @@ internal static partial class PathIdentity
         string b = Resolve(Path.GetFullPath(second));
 
         bool aExists = File.Exists(a), bExists = File.Exists(b);
-        if (aExists && bExists && TryGetIdentity(a) is { } ia && TryGetIdentity(b) is { } ib)
-            return ia == ib;
+        if (aExists && bExists)
+            return SameIdentity(a, b);
         if (aExists != bExists)
             // An existing file has all its names already; a name that leads nowhere cannot be one of them.
             return string.Equals(a, b, PathComparison);
@@ -39,9 +39,7 @@ internal static partial class PathIdentity
             if (!SameName(restA[i], restB[i])) return false;
         }
 
-        if (TryGetIdentity(folderA) is { } fa && TryGetIdentity(folderB) is { } fb)
-            return fa == fb;
-        return string.Equals(folderA, folderB, PathComparison);
+        return SameIdentity(folderA, folderB);
     }
 
     /// <summary>
@@ -150,20 +148,35 @@ internal static partial class PathIdentity
         return target is null ? path : Resolve(target.FullName);
     }
 
-    /// <summary>The file or folder identity, following links; null when the platform cannot tell it.</summary>
-    private static (ulong Device, ulong Index)? TryGetIdentity(string path)
+    private static bool SameIdentity(string first, string second)
     {
-        try
+        // Retry both paths together: different APIs need not encode the device or file ID alike.
+        bool? same = OperatingSystem.IsWindows() ? Compare(WindowsIdentity) ?? Compare(WindowsExtendedIdentity)
+            : OperatingSystem.IsLinux() ? Compare(LinuxIdentity) ?? Compare(LinuxStatIdentity)
+            : OperatingSystem.IsMacOS() ? Compare(MacIdentity) : null;
+        return same ?? throw new IOException($"Cannot verify file identities for '{first}' and '{second}'.");
+
+        bool? Compare<T>(Func<string, T?> lookup) where T : struct, IEquatable<T>
         {
-            if (OperatingSystem.IsWindows()) return WindowsIdentity(path);
-            if (OperatingSystem.IsLinux()) return LinuxIdentity(path);
-            if (OperatingSystem.IsMacOS()) return MacIdentity(path);
-            return null;
+            try
+            {
+                return lookup(first) is { } a && lookup(second) is { } b ? a.Equals(b) : null;
+            }
+            catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+            {
+                return null;
+            }
         }
-        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
-        {
-            return null;
-        }
+    }
+
+    private static (ulong, ulong, ulong)? WindowsExtendedIdentity(string path)
+    {
+        const int FileIdInfo = 18;
+        using SafeFileHandle handle = CreateFileW(path, 0, FileShareAll, IntPtr.Zero, OpenExisting, FileFlagBackupSemantics, IntPtr.Zero);
+        // FILE_ID_INFO: 64-bit volume serial number followed by a 128-bit file ID.
+        byte[] buffer = new byte[24];
+        if (handle.IsInvalid || !GetFileInformationByHandleEx(handle, FileIdInfo, buffer, (uint)buffer.Length)) return null;
+        return (BitConverter.ToUInt64(buffer, 0), BitConverter.ToUInt64(buffer, 8), BitConverter.ToUInt64(buffer, 16));
     }
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Interoperability", "CA1416", Justification = "Called on Windows only.")]
@@ -187,6 +200,15 @@ internal static partial class PathIdentity
         // struct statx: stx_ino at 32, stx_dev_major and stx_dev_minor at 136 and 140.
         ulong device = ((ulong)BitConverter.ToUInt32(buffer, 136) << 32) | BitConverter.ToUInt32(buffer, 140);
         return (device, BitConverter.ToUInt64(buffer, 32));
+    }
+
+    private static (ulong, ulong)? LinuxStatIdentity(string path)
+    {
+        // On these ABIs struct stat starts with 64-bit st_dev and st_ino.
+        if (RuntimeInformation.ProcessArchitecture is not (Architecture.X64 or Architecture.Arm64)) return null;
+        byte[] buffer = new byte[256];
+        if (LinuxStat(NullTerminated(path), buffer) != 0) return null;
+        return (BitConverter.ToUInt64(buffer, 0), BitConverter.ToUInt64(buffer, 8));
     }
 
     private static (ulong, ulong)? MacIdentity(string path)
@@ -221,6 +243,13 @@ internal static partial class PathIdentity
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetFileInformationByHandle(SafeFileHandle file, out ByHandleFileInformation information);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int infoClass, [Out] byte[] buffer, uint size);
+
+    [DllImport("libc", EntryPoint = "stat", SetLastError = true)]
+    private static extern int LinuxStat(byte[] path, [Out] byte[] buffer);
 
     [DllImport("libc", EntryPoint = "statx", SetLastError = true)]
     private static extern int LinuxStatx(int dirfd, byte[] pathname, int flags, uint mask, byte[] statxbuf);
