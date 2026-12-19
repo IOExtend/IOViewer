@@ -29,7 +29,7 @@ public sealed class E57PanoramaCliTests
                 Assert.Equal(scan.Name, panorama.Name);
                 var instance = Assert.Single(viewer.Scene.Instances, item => item.ElementId == scan.Id);
                 var geometry = Assert.Single(viewer.Scene.Geometries, item => item.Id == instance.GeometryId);
-                Assert.InRange(geometry.Vertices.Count, originalCounts[i] * 49 / 100, originalCounts[i] * 51 / 100);
+                Assert.InRange(geometry.Vertices.Count, originalCounts[i] * 91 / 100, originalCounts[i] * 92 / 100);
             }
 
             var last = panoramas[^1].Position;

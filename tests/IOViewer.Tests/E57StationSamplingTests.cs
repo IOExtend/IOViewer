@@ -1,0 +1,157 @@
+using System.Buffers.Binary;
+using System.Globalization;
+using System.Text;
+using IOViewer.Cli;
+using IOViewer.Importers;
+using SkiaSharp;
+using Xunit;
+
+namespace IOViewer.Tests;
+
+public sealed class E57StationSamplingTests
+{
+    [Theory]
+    [InlineData(800_000, 0, true, 1_000_000, 272_728)]
+    [InlineData(800_000, 1, true, 1_000_000, 272_728)]
+    [InlineData(600_000, 0, true, 900_000, 300_000)]
+    [InlineData(800_000, 0, false, 1_000_000, 200_000)]
+    public void Cli_Samples_Valid_Returns_Only_For_Displayable_Photos(int firstCount, int invalidParity,
+        bool displayable, int expectedTotal, int expectedSecond)
+    {
+        var temp = Directory.CreateTempSubdirectory("ioviewer-e57-valid-");
+        try
+        {
+            string input = Path.Combine(temp.FullName, "stations.e57");
+            string snapshot = Path.Combine(temp.FullName, "stations.json");
+            WriteE57(input, firstCount, invalidParity, displayable);
+            Assert.Equal(0, Program.Main([input, "-o", snapshot]));
+            var output = JsonViewerImporter.Load(snapshot);
+            Assert.Equal(displayable ? 1 : 0, output.Panoramas.Count);
+            var scans = output.Scene.Geometries;
+            Assert.Equal(2, scans.Count);
+            Assert.Equal(expectedSecond, scans[1].Vertices.Count);
+            Assert.Equal(expectedTotal, scans.Sum(scan => scan.Vertices.Count));
+            var colors = output.PointColors[scans[1].Id];
+            Assert.Equal(scans[1].Vertices.Count * 3, colors.Length);
+            for (int i = 0; i < scans[1].Vertices.Count; i++)
+            {
+                byte x = (byte)scans[1].Vertices[i].X;
+                Assert.NotEqual(invalidParity, x % 2);
+                Assert.Equal(x, colors[i * 3]);
+            }
+        }
+        finally
+        {
+            temp.Delete(recursive: true);
+        }
+    }
+
+    private static void WriteE57(string path, int firstCount, int invalidParity, bool displayable)
+    {
+        using var logical = new MemoryStream();
+        logical.Write(new byte[48]);
+        string first = Scan("A", firstCount, -1);
+        string second = Scan("B", 600_000, invalidParity);
+
+        using var bitmap = new SKBitmap(16, 8);
+        bitmap.Erase(SKColors.Blue);
+        using var image = SKImage.FromBitmap(bitmap);
+        using var encoded = image.Encode(SKEncodedImageFormat.Jpeg, 90);
+        var jpeg = encoded.ToArray();
+        int blob = (int)logical.Position, blobLength = (16 + jpeg.Length + 3) & ~3;
+        var blobHeader = new byte[16];
+        BinaryPrimitives.WriteUInt64LittleEndian(blobHeader.AsSpan(8), (ulong)blobLength);
+        logical.Write(blobHeader);
+        logical.Write(jpeg);
+        logical.Write(new byte[blobLength - 16 - jpeg.Length]);
+        int xmlOffset = (int)logical.Position;
+        var xml = Encoding.UTF8.GetBytes(FormattableString.Invariant($"""
+            <e57Root xmlns="http://www.astm.org/e57/2010" type="Structure">
+              <data3D type="Vector" allowHeterogeneousChildren="1">{first}{second}</data3D>
+              <images2D type="Vector" allowHeterogeneousChildren="1"><vectorChild type="Structure">
+                <associatedData3DGuid type="String">B</associatedData3DGuid>
+                <pose type="Structure"><translation type="Structure"><x type="Float">1</x><y type="Float">1</y><z type="Float">1</z></translation></pose>
+                <sphericalRepresentation type="Structure">
+                  <jpegImage type="Blob" fileOffset="{Physical(blob)}" length="{jpeg.Length}"/>
+                  <imageWidth type="Integer">{(displayable ? 16 : 17)}</imageWidth><imageHeight type="Integer">8</imageHeight>
+                  <pixelWidth type="Float">0.25</pixelWidth><pixelHeight type="Float">0.25</pixelHeight>
+                </sphericalRepresentation>
+              </vectorChild></images2D>
+            </e57Root>
+            """));
+        logical.Write(xml);
+        int pages = ((int)logical.Length + 1019) / 1020;
+        logical.SetLength(pages * 1020);
+        var bytes = logical.GetBuffer();
+        "ASTM-E57"u8.CopyTo(bytes);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(8), 1);
+        U64(16, pages * 1024);
+        U64(24, Physical(xmlOffset));
+        U64(32, xml.Length);
+        U64(40, 1024);
+        using var file = File.Create(path);
+        Span<byte> checksum = stackalloc byte[4];
+        for (int i = 0; i < pages; i++)
+        {
+            var page = bytes.AsSpan(i * 1020, 1020);
+            file.Write(page);
+            uint crc = uint.MaxValue;
+            foreach (byte value in page) crc = CrcTable[(byte)(crc ^ value)] ^ (crc >> 8);
+            BinaryPrimitives.WriteUInt32BigEndian(checksum, ~crc);
+            file.Write(checksum);
+        }
+
+        void U64(int offset, int value) => BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(offset), (ulong)value);
+
+        string Scan(string id, int count, int parity)
+        {
+            const int records = 800;
+            const int streams = 7;
+            const int data = 6 + 2 * streams;
+            const int invalidSize = records / 8;
+            var packet = new byte[data + 4 * records + invalidSize];
+            packet[0] = 1;
+            BinaryPrimitives.WriteUInt16LittleEndian(packet.AsSpan(2), (ushort)(packet.Length - 1));
+            BinaryPrimitives.WriteUInt16LittleEndian(packet.AsSpan(4), streams);
+            BinaryPrimitives.WriteUInt16LittleEndian(packet.AsSpan(6), records); // x
+            BinaryPrimitives.WriteUInt16LittleEndian(packet.AsSpan(12), invalidSize);
+            BinaryPrimitives.WriteUInt16LittleEndian(packet.AsSpan(14), records); // red
+            BinaryPrimitives.WriteUInt16LittleEndian(packet.AsSpan(16), records);
+            BinaryPrimitives.WriteUInt16LittleEndian(packet.AsSpan(18), records);
+            for (int i = 0; i < records; i++)
+                packet[data + i] = packet[data + records + invalidSize + i] = (byte)i;
+
+            packet.AsSpan(data + records, invalidSize).Fill(parity switch { 0 => 0x55, 1 => 0xAA, _ => 0 });
+            int offset = (int)logical.Position;
+            var header = new byte[32];
+            header[0] = 1;
+            BinaryPrimitives.WriteUInt64LittleEndian(header.AsSpan(8), (ulong)(32 + count / records * packet.Length));
+            BinaryPrimitives.WriteUInt64LittleEndian(header.AsSpan(16), (ulong)Physical(offset + header.Length));
+            logical.Write(header);
+            for (int i = 0; i < count / records; i++) logical.Write(packet);
+            return string.Create(CultureInfo.InvariantCulture, $"""
+                <vectorChild type="Structure"><guid type="String">{id}</guid><name type="String">{id}</name>
+                  <points type="CompressedVector" fileOffset="{Physical(offset)}" recordCount="{count}">
+                    <prototype type="Structure">
+                      <cartesianX type="Integer" minimum="0" maximum="255"/>
+                      <cartesianY type="Integer" minimum="0" maximum="0"/>
+                      <cartesianZ type="Integer" minimum="0" maximum="0"/>
+                      <cartesianInvalidState type="Integer" minimum="0" maximum="1"/>
+                      <colorRed type="Integer" minimum="0" maximum="255"/>
+                      <colorGreen type="Integer" minimum="0" maximum="255"/>
+                      <colorBlue type="Integer" minimum="0" maximum="255"/>
+                    </prototype><codecs type="Vector" allowHeterogeneousChildren="1"/>
+                  </points>
+                </vectorChild>
+                """);
+        }
+    }
+
+    private static int Physical(int logical) => logical / 1020 * 1024 + logical % 1020;
+    private static readonly uint[] CrcTable = Enumerable.Range(0, 256).Select(i =>
+    {
+        uint value = (uint)i;
+        for (int bit = 0; bit < 8; bit++) value = (value >> 1) ^ ((value & 1) == 0 ? 0 : 0x82F63B78u);
+        return value;
+    }).ToArray();
+}
