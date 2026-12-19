@@ -58,6 +58,35 @@ public sealed class E57StationSamplingTests
     public void Cli_Keeps_The_Readable_Scene_When_A_Later_Scan_Uses_An_Unsupported_Codec(int secondCount)
         => AssertCappedScene(1_000_000, secondCount, ScanDefect.UnsupportedCodec);
 
+    [Theory]
+    [InlineData(3_400_000)]
+    [InlineData(3_400_800)]
+    public void Cli_Keeps_All_Usable_Points_When_Invalid_Records_Push_The_Input_Past_The_Count_Cutoff(int secondCount)
+    {
+        var temp = Directory.CreateTempSubdirectory("ioviewer-e57-sparse-");
+        try
+        {
+            string input = Path.Combine(temp.FullName, "stations.e57");
+            string snapshot = Path.Combine(temp.FullName, "stations.json");
+            WriteE57(input, 600_000, -1, true, secondCount, secondValidPrefix: 300_000);
+            Assert.Equal(0, Program.Main([input, "-o", snapshot]));
+            var output = JsonViewerImporter.Load(snapshot);
+            Assert.Single(output.Panoramas);
+            var scans = output.Scene.Geometries;
+            Assert.Equal(2, scans.Count);
+            Assert.Equal(600_000, scans[0].Vertices.Count);
+            Assert.Equal(300_000, scans[1].Vertices.Count);
+            var colors = output.PointColors[scans[1].Id];
+            Assert.Equal(scans[1].Vertices.Count * 3, colors.Length);
+            for (int i = 0; i < scans[1].Vertices.Count; i++)
+                Assert.Equal((byte)scans[1].Vertices[i].X, colors[i * 3]);
+        }
+        finally
+        {
+            temp.Delete(recursive: true);
+        }
+    }
+
     [Fact]
     public void Cli_Allocates_Points_To_Each_Scan_Above_The_Read_Cutoff()
     {
@@ -167,12 +196,12 @@ public sealed class E57StationSamplingTests
 
     private static void WriteE57(string path, int firstCount, int invalidParity, bool displayable,
         int secondCount = 600_000, ScanDefect secondDefect = ScanDefect.None,
-        bool pairedSurfaces = false, bool reverseSurfaces = false)
+        bool pairedSurfaces = false, bool reverseSurfaces = false, int secondValidPrefix = -1)
     {
         using var logical = new MemoryStream();
         logical.Write(new byte[48]);
-        string first = Scan("A", firstCount, -1, ScanDefect.None);
-        string second = Scan("B", secondCount, invalidParity, secondDefect);
+        string first = Scan("A", firstCount, -1, ScanDefect.None, -1);
+        string second = Scan("B", secondCount, invalidParity, secondDefect, secondValidPrefix);
 
         using var bitmap = new SKBitmap(16, 8);
         bitmap.Erase(SKColors.Blue);
@@ -224,7 +253,7 @@ public sealed class E57StationSamplingTests
 
         void U64(int offset, int value) => BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(offset), (ulong)value);
 
-        string Scan(string id, int count, int parity, ScanDefect defect)
+        string Scan(string id, int count, int parity, ScanDefect defect, int validPrefix)
         {
             const int records = 800;
             const int streams = 7;
@@ -262,6 +291,8 @@ public sealed class E57StationSamplingTests
             };
             for (int i = 0; i < packetCount; i++)
             {
+                if (i * records == validPrefix)
+                    packet.AsSpan(data + records, invalidSize).Fill(byte.MaxValue);
                 if (i != badPacket)
                 {
                     logical.Write(packet);

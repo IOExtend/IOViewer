@@ -486,15 +486,17 @@ internal static class Program
             {
                 try
                 {
-                    return PclSceneReader.Read(geometryCloud, sceneOptions);
+                    var sampled = PclSceneReader.Read(geometryCloud, sceneOptions);
+                    // Declared records can include invalid returns. Retry if their quotas left the scene underfilled.
+                    if (sampled.PointCount == sceneOptions.MaxPoints) return sampled;
                 }
                 catch (Exception ex) when (ex is IOException or InvalidDataException or NotSupportedException)
                 {
                     // The capped reader may fill the scene before it reaches the unreadable data.
-                    usableCount = null;
-                    captured.Clear();
-                    colored.Clear();
                 }
+                usableCount = null;
+                captured.Clear();
+                colored.Clear();
             }
             return PclSceneReader.Read(cloud, sceneOptions);
         }
