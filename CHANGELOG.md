@@ -6,6 +6,8 @@ API between minor releases.
 
 ## [Unreleased]
 
+## [0.4.5] - 2026-12-19
+
 ### Added
 
 - The CLI opens Revit families (`.rfa`) through `RvtIO.Scene`. When some of a family's geometry cannot be read, it
