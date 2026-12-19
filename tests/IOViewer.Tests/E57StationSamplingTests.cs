@@ -8,6 +8,7 @@ using Xunit;
 
 namespace IOViewer.Tests;
 
+[Collection("Console")]
 public sealed class E57StationSamplingTests
 {
     [Theory]
