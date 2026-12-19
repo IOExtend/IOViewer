@@ -58,6 +58,37 @@ public sealed class E57StationSamplingTests
     public void Cli_Keeps_The_Capped_Reader_When_The_Scans_Are_Too_Large_To_Read_Twice()
         => AssertCappedScene(2_400_000, 2_400_000, ScanDefect.None);
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Cli_Retains_Both_Paired_Surfaces_Within_Each_Sampled_Scan(bool reverseSurfaces)
+    {
+        var temp = Directory.CreateTempSubdirectory("ioviewer-e57-surfaces-");
+        try
+        {
+            string input = Path.Combine(temp.FullName, "stations.e57");
+            string snapshot = Path.Combine(temp.FullName, "stations.json");
+            WriteE57(input, 1_000_000, -1, true, 1_000_000, pairedSurfaces: true, reverseSurfaces: reverseSurfaces);
+            Assert.Equal(0, Program.Main([input, "-o", snapshot]));
+            var output = JsonViewerImporter.Load(snapshot);
+            var scans = output.Scene.Geometries;
+            Assert.Equal(2, scans.Count);
+            foreach (var scan in scans)
+            {
+                Assert.Equal(500_000, scan.Vertices.Count);
+                var xs = scan.Vertices.Select(vertex => vertex.X).ToArray();
+                Assert.Equal(0.0, xs.Min());
+                Assert.Equal(200.0, xs.Max());
+                Assert.Equal(250_000, xs.Count(x => x == 0.0));
+                Assert.Equal(250_000, xs.Count(x => x == 200.0));
+            }
+        }
+        finally
+        {
+            temp.Delete(recursive: true);
+        }
+    }
+
     // The first scan alone fills the point limit, as the capped reader leaves it: the second scan is never reached.
     private static void AssertCappedScene(int firstCount, int secondCount, ScanDefect defect)
     {
@@ -83,7 +114,8 @@ public sealed class E57StationSamplingTests
     private enum ScanDefect { None, BadLastPacket, UnsupportedCodec }
 
     private static void WriteE57(string path, int firstCount, int invalidParity, bool displayable,
-        int secondCount = 600_000, ScanDefect secondDefect = ScanDefect.None)
+        int secondCount = 600_000, ScanDefect secondDefect = ScanDefect.None,
+        bool pairedSurfaces = false, bool reverseSurfaces = false)
     {
         using var logical = new MemoryStream();
         logical.Write(new byte[48]);
@@ -156,7 +188,11 @@ public sealed class E57StationSamplingTests
             BinaryPrimitives.WriteUInt16LittleEndian(packet.AsSpan(16), records);
             BinaryPrimitives.WriteUInt16LittleEndian(packet.AsSpan(18), records);
             for (int i = 0; i < records; i++)
-                packet[data + i] = packet[data + records + invalidSize + i] = (byte)i;
+            {
+                byte x = !pairedSurfaces ? (byte)i
+                    : (byte)((((i & 1) ^ (reverseSurfaces ? 1 : 0)) == 0) ? 0 : 200);
+                packet[data + i] = packet[data + records + invalidSize + i] = x;
+            }
 
             packet.AsSpan(data + records, invalidSize).Fill(parity switch { 0 => 0x55, 1 => 0xAA, _ => 0 });
             int offset = (int)logical.Position;

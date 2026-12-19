@@ -97,7 +97,12 @@ internal sealed class E57StationSample : PclDocument
                 if (index++ != next) continue;
                 yield return point;
                 if (++retained >= limit) yield break;
-                next = (long)((Int128)retained * count / quota);
+                long start = (long)((Int128)retained * count / quota);
+                long end = (long)((Int128)(retained + 1) * count / quota);
+                long span = end - start;
+                // Vary the offset inside each bucket so periodic returns (such as paired surfaces)
+                // keep all phases instead of always selecting the first return of every bucket.
+                next = start + (span > 0 ? retained % span : 0);
             }
         }
     }
