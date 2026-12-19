@@ -32,17 +32,28 @@ internal static class ScanPhotographs
     }
 
     internal static void Add(PclDocument cloud, ViewerDocument viewer, List<SceneDiagnostic> diagnostics)
+        => Read(cloud, viewer, diagnostics, viewer.Panoramas);
+
+    internal static IReadOnlyList<ViewerPanorama> ReadSphericalCandidate(E57Document cloud, List<SceneDiagnostic> diagnostics)
+    {
+        var photos = new List<ViewerPanorama>();
+        Read(cloud, null, diagnostics, photos);
+        return photos;
+    }
+
+    private static void Read(PclDocument cloud, ViewerDocument? viewer, List<SceneDiagnostic> diagnostics,
+        List<ViewerPanorama> output)
     {
         try
         {
             IEnumerable<ViewerPanorama> photos = cloud switch
             {
-                LgsxDocument leica => ReadLeica(leica, viewer, diagnostics),
+                LgsxDocument leica when viewer != null => ReadLeica(leica, viewer, diagnostics),
                 FaroFlsDocument faro => ReadFaro(faro),
                 E57Document e57 => ReadE57(e57, diagnostics),
                 _ => [],
             };
-            foreach (var photo in photos) viewer.Panoramas.Add(photo);
+            foreach (var photo in photos) output.Add(photo);
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or SqliteException or
                                    FormatException or OverflowException)

@@ -11,6 +11,7 @@ using IOViewer.Importers;
 using IOViewer.Model;
 using NwcIO.Scene;
 using PclIO;
+using PclIO.Formats.E57;
 using PclIO.Scene;
 using RvtIO.Scene;
 
@@ -427,6 +428,20 @@ internal static class Program
     {
         using var cloud = PclFile.Open(path);
         int step = ScanPhotographs.SubsampleStep(cloud);
+        var photoDiagnostics = new List<SceneDiagnostic>();
+        IReadOnlyList<ViewerPanorama>? existingPhotos = null;
+        PclDocument geometryCloud = cloud;
+        long? usableCount = null;
+        if (step == 1 && cloud is E57Document e57 &&
+            !e57.XmlContent.Contains("pinholeRepresentation", StringComparison.Ordinal) &&
+            PclSceneOptions.Default.MaxPoints is long limit && cloud.TotalPointCount > limit &&
+            e57.XmlContent.Contains("sphericalRepresentation", StringComparison.Ordinal))
+        {
+            // Use the same decoded photos for both the sampling decision and the viewer.
+            existingPhotos = ScanPhotographs.ReadSphericalCandidate(e57, photoDiagnostics);
+            if (existingPhotos.Count > 0)
+                geometryCloud = E57StationSample.Create(e57, limit, out usableCount);
+        }
         bool showIntensity = cloud.Kind is PclFileKind.LeicaLgsx or PclFileKind.LeicaLgs;
         var captured = new Dictionary<int, List<byte>>();
         var colored = new HashSet<int>();
@@ -439,8 +454,21 @@ internal static class Program
             PointObserver = CaptureColor,
         };
 
-        var result = PclSceneReader.Read(cloud, sceneOptions);
+        var result = ReadGeometry();
         var messages = result.Diagnostics.ToList();
+        if (usableCount is long count && PclSceneOptions.Default.MaxPoints is long cap)
+        {
+            messages.RemoveAll(message => message.Code == "points-capped");
+            if (count > cap)
+                messages.Add(new SceneDiagnostic(SceneSeverity.Warning, "points-capped",
+                    FormattableString.Invariant($"Sampled {cap} points across E57 scans; {count - cap} usable points are not in the scene.")));
+        }
+        else if (geometryCloud is E57StationSample)
+        {
+            messages.RemoveAll(message => message.Code == "points-capped");
+            messages.Add(new SceneDiagnostic(SceneSeverity.Warning, "points-capped",
+                FormattableString.Invariant($"Sampled {result.PointCount} points across E57 scans from {cloud.TotalPointCount} declared records.")));
+        }
         diagnostics = messages;
         var viewer = FromScene(path, result.Document, diagnostics);
         foreach (int geometry in colored) viewer.PointColors.Add(geometry, captured[geometry].ToArray());
@@ -448,9 +476,37 @@ internal static class Program
             viewer.PointIntensities.Add(geometry, capturedIntensities[geometry].ToArray());
         messages.RemoveAll(diagnostic => diagnostic.Code == "colours-dropped");
         int beforePhotos = messages.Count;
-        ScanPhotographs.Add(cloud, viewer, messages);
+        if (existingPhotos == null)
+            ScanPhotographs.Add(cloud, viewer, messages);
+        else
+        {
+            foreach (var photo in existingPhotos) viewer.Panoramas.Add(photo);
+            messages.AddRange(photoDiagnostics);
+        }
         PrintDiagnostics(messages.Skip(beforePhotos));
         return viewer;
+
+        PclSceneResult ReadGeometry()
+        {
+            if (geometryCloud is E57StationSample)
+            {
+                try
+                {
+                    var sampled = PclSceneReader.Read(geometryCloud, sceneOptions);
+                    // Declared records can include invalid returns. Retry if their quotas left the scene underfilled.
+                    if (sampled.PointCount == sceneOptions.MaxPoints) return sampled;
+                }
+                catch (Exception ex) when (ex is IOException or InvalidDataException or NotSupportedException)
+                {
+                    // The capped reader may fill the scene before it reaches the unreadable data.
+                }
+                usableCount = null;
+                geometryCloud = cloud;
+                captured.Clear();
+                colored.Clear();
+            }
+            return PclSceneReader.Read(cloud, sceneOptions);
+        }
 
         void CaptureColor(int geometry, PclPoint point)
         {
