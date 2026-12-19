@@ -46,13 +46,17 @@ public sealed class E57StationSamplingTests
         }
     }
 
-    [Fact]
-    public void Cli_Keeps_The_Readable_Scene_When_A_Later_Scan_Has_A_Bad_Packet()
-        => AssertCappedScene(1_000_000, 600_000, ScanDefect.BadLastPacket);
+    [Theory]
+    [InlineData(600_000, false)]
+    [InlineData(3_000_800, true)]
+    public void Cli_Keeps_The_Readable_Scene_When_A_Later_Scan_Has_A_Bad_Packet(int secondCount, bool badFirstPacket)
+        => AssertCappedScene(1_000_000, secondCount, badFirstPacket ? ScanDefect.BadFirstPacket : ScanDefect.BadLastPacket);
 
-    [Fact]
-    public void Cli_Keeps_The_Readable_Scene_When_A_Later_Scan_Uses_An_Unsupported_Codec()
-        => AssertCappedScene(1_000_000, 600_000, ScanDefect.UnsupportedCodec);
+    [Theory]
+    [InlineData(600_000)]
+    [InlineData(3_000_800)]
+    public void Cli_Keeps_The_Readable_Scene_When_A_Later_Scan_Uses_An_Unsupported_Codec(int secondCount)
+        => AssertCappedScene(1_000_000, secondCount, ScanDefect.UnsupportedCodec);
 
     [Fact]
     public void Cli_Allocates_Points_To_Each_Scan_Above_The_Read_Cutoff()
@@ -146,8 +150,12 @@ public sealed class E57StationSamplingTests
             var output = JsonViewerImporter.Load(snapshot);
             Assert.Single(output.Panoramas);
             var scans = output.Scene.Geometries;
-            Assert.Equal(1_000_000, scans[0].Vertices.Count);
-            Assert.Equal(1_000_000, scans.Sum(scan => scan.Vertices.Count));
+            var geometry = Assert.Single(scans);
+            Assert.Equal(1_000_000, geometry.Vertices.Count);
+            var colors = output.PointColors[geometry.Id];
+            Assert.Equal(geometry.Vertices.Count * 3, colors.Length);
+            for (int i = 0; i < geometry.Vertices.Count; i++)
+                Assert.Equal((byte)geometry.Vertices[i].X, colors[i * 3]);
         }
         finally
         {
@@ -155,7 +163,7 @@ public sealed class E57StationSamplingTests
         }
     }
 
-    private enum ScanDefect { None, BadLastPacket, UnsupportedCodec }
+    private enum ScanDefect { None, BadFirstPacket, BadLastPacket, UnsupportedCodec }
 
     private static void WriteE57(string path, int firstCount, int invalidParity, bool displayable,
         int secondCount = 600_000, ScanDefect secondDefect = ScanDefect.None,
@@ -245,9 +253,16 @@ public sealed class E57StationSamplingTests
             BinaryPrimitives.WriteUInt64LittleEndian(header.AsSpan(8), (ulong)(32 + count / records * packet.Length));
             BinaryPrimitives.WriteUInt64LittleEndian(header.AsSpan(16), (ulong)Physical(offset + header.Length));
             logical.Write(header);
-            for (int i = 0; i < count / records; i++)
+            int packetCount = count / records;
+            int badPacket = defect switch
             {
-                if (defect != ScanDefect.BadLastPacket || i != count / records - 1)
+                ScanDefect.BadFirstPacket => 0,
+                ScanDefect.BadLastPacket => packetCount - 1,
+                _ => -1,
+            };
+            for (int i = 0; i < packetCount; i++)
+            {
+                if (i != badPacket)
                 {
                     logical.Write(packet);
                     continue;

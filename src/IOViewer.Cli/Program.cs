@@ -454,7 +454,7 @@ internal static class Program
             PointObserver = CaptureColor,
         };
 
-        var result = PclSceneReader.Read(geometryCloud, sceneOptions);
+        var result = ReadGeometry();
         var messages = result.Diagnostics.ToList();
         if (usableCount is long count && PclSceneOptions.Default.MaxPoints is long cap)
         {
@@ -479,6 +479,25 @@ internal static class Program
         }
         PrintDiagnostics(messages.Skip(beforePhotos));
         return viewer;
+
+        PclSceneResult ReadGeometry()
+        {
+            if (geometryCloud is E57StationSample)
+            {
+                try
+                {
+                    return PclSceneReader.Read(geometryCloud, sceneOptions);
+                }
+                catch (Exception ex) when (ex is IOException or InvalidDataException or NotSupportedException)
+                {
+                    // The capped reader may fill the scene before it reaches the unreadable data.
+                    usableCount = null;
+                    captured.Clear();
+                    colored.Clear();
+                }
+            }
+            return PclSceneReader.Read(cloud, sceneOptions);
+        }
 
         void CaptureColor(int geometry, PclPoint point)
         {
