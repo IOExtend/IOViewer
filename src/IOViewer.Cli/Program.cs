@@ -463,6 +463,12 @@ internal static class Program
                 messages.Add(new SceneDiagnostic(SceneSeverity.Warning, "points-capped",
                     FormattableString.Invariant($"Sampled {cap} points across E57 scans; {count - cap} usable points are not in the scene.")));
         }
+        else if (geometryCloud is E57StationSample)
+        {
+            messages.RemoveAll(message => message.Code == "points-capped");
+            messages.Add(new SceneDiagnostic(SceneSeverity.Warning, "points-capped",
+                FormattableString.Invariant($"Sampled {result.PointCount} points across E57 scans from {cloud.TotalPointCount} declared records.")));
+        }
         diagnostics = messages;
         var viewer = FromScene(path, result.Document, diagnostics);
         foreach (int geometry in colored) viewer.PointColors.Add(geometry, captured[geometry].ToArray());
@@ -495,6 +501,7 @@ internal static class Program
                     // The capped reader may fill the scene before it reaches the unreadable data.
                 }
                 usableCount = null;
+                geometryCloud = cloud;
                 captured.Clear();
                 colored.Clear();
             }

@@ -96,7 +96,19 @@ public sealed class E57StationSamplingTests
             string input = Path.Combine(temp.FullName, "stations.e57");
             string snapshot = Path.Combine(temp.FullName, "stations.json");
             WriteE57(input, 2_400_000, -1, true, 2_400_000);
-            Assert.Equal(0, Program.Main([input, "-o", snapshot]));
+            using var warnings = new StringWriter();
+            var previousError = Console.Error;
+            try
+            {
+                Console.SetError(warnings);
+                Assert.Equal(0, Program.Main([input, "-o", snapshot]));
+            }
+            finally
+            {
+                Console.SetError(previousError);
+            }
+            Assert.Contains("Warning: points-capped: Sampled 1000000 points across E57 scans from 4800000 declared records.",
+                warnings.ToString(), StringComparison.Ordinal);
             var output = JsonViewerImporter.Load(snapshot);
             Assert.Single(output.Panoramas);
             var scans = output.Scene.Geometries;
