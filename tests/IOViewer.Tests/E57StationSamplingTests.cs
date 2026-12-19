@@ -136,6 +136,38 @@ public sealed class E57StationSamplingTests
     }
 
     [Theory]
+    [InlineData(-1)]
+    [InlineData(1)]
+    public void Cli_Samples_Both_Halves_Of_A_Scan_Above_The_Count_Cutoff(int secondInvalidParity)
+    {
+        var temp = Directory.CreateTempSubdirectory("ioviewer-e57-scan-extent-");
+        try
+        {
+            string input = Path.Combine(temp.FullName, "stations.e57");
+            string snapshot = Path.Combine(temp.FullName, "stations.json");
+            WriteE57(input, 1_000_000, secondInvalidParity, true, 7_000_000, splitFirstScan: true);
+            Assert.Equal(0, Program.Main([input, "-o", snapshot]));
+            var output = JsonViewerImporter.Load(snapshot);
+            Assert.Single(output.Panoramas);
+            var scans = output.Scene.Geometries;
+            Assert.Equal(2, scans.Count);
+            Assert.Equal(125_000, scans[0].Vertices.Count);
+            Assert.Equal(1_000_000, scans.Sum(scan => scan.Vertices.Count));
+            Assert.InRange(scans[0].Vertices.Count(vertex => vertex.X == 200), 62_499, 62_501);
+        }
+        finally
+        {
+            temp.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(800)]
+    public void Cli_Uses_The_Ordinary_Cap_When_The_Sequential_Read_Would_Exceed_The_Work_Limit(int secondValidPrefix)
+        => AssertCappedScene(1_000_000, 7_000_800, ScanDefect.None, secondValidPrefix);
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void Cli_Retains_Both_Paired_Surfaces_Within_Each_Sampled_Scan(bool reverseSurfaces)
@@ -167,14 +199,14 @@ public sealed class E57StationSamplingTests
     }
 
     // The first scan alone fills the point limit, as the capped reader leaves it: the second scan is never reached.
-    private static void AssertCappedScene(int firstCount, int secondCount, ScanDefect defect)
+    private static void AssertCappedScene(int firstCount, int secondCount, ScanDefect defect, int secondValidPrefix = -1)
     {
         var temp = Directory.CreateTempSubdirectory("ioviewer-e57-capped-");
         try
         {
             string input = Path.Combine(temp.FullName, "stations.e57");
             string snapshot = Path.Combine(temp.FullName, "stations.json");
-            WriteE57(input, firstCount, -1, true, secondCount, defect);
+            WriteE57(input, firstCount, -1, true, secondCount, defect, secondValidPrefix: secondValidPrefix);
             Assert.Equal(0, Program.Main([input, "-o", snapshot]));
             var output = JsonViewerImporter.Load(snapshot);
             Assert.Single(output.Panoramas);
@@ -196,7 +228,7 @@ public sealed class E57StationSamplingTests
 
     private static void WriteE57(string path, int firstCount, int invalidParity, bool displayable,
         int secondCount = 600_000, ScanDefect secondDefect = ScanDefect.None,
-        bool pairedSurfaces = false, bool reverseSurfaces = false, int secondValidPrefix = -1)
+        bool pairedSurfaces = false, bool reverseSurfaces = false, int secondValidPrefix = -1, bool splitFirstScan = false)
     {
         using var logical = new MemoryStream();
         logical.Write(new byte[48]);
@@ -268,9 +300,10 @@ public sealed class E57StationSamplingTests
             BinaryPrimitives.WriteUInt16LittleEndian(packet.AsSpan(14), records); // red
             BinaryPrimitives.WriteUInt16LittleEndian(packet.AsSpan(16), records);
             BinaryPrimitives.WriteUInt16LittleEndian(packet.AsSpan(18), records);
+            bool split = splitFirstScan && id == "A";
             for (int i = 0; i < records; i++)
             {
-                byte x = !pairedSurfaces ? (byte)i
+                byte x = split ? (byte)0 : !pairedSurfaces ? (byte)i
                     : (byte)((((i & 1) ^ (reverseSurfaces ? 1 : 0)) == 0) ? 0 : 200);
                 packet[data + i] = packet[data + records + invalidSize + i] = x;
             }
@@ -293,6 +326,11 @@ public sealed class E57StationSamplingTests
             {
                 if (i * records == validPrefix)
                     packet.AsSpan(data + records, invalidSize).Fill(byte.MaxValue);
+                if (split && i == packetCount / 2)
+                {
+                    packet.AsSpan(data, records).Fill(200);
+                    packet.AsSpan(data + records + invalidSize, records).Fill(200);
+                }
                 if (i != badPacket)
                 {
                     logical.Write(packet);

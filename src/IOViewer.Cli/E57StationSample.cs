@@ -6,12 +6,10 @@ namespace IOViewer.Cli;
 /// <summary>Adapts valid-return streams to the existing scene reader without separating points from their attributes.</summary>
 internal sealed class E57StationSample : PclDocument
 {
-    /// <summary>
-    /// Sampling decodes every scan twice (to count its valid returns and to pick them), while the capped reader stops
-    /// at the limit. Above this many declared records for each point of the limit counting would dominate the export,
-    /// so quotas come from declared records and each scan is sampled within a bounded window instead.
-    /// </summary>
-    internal const long MaxRecordsPerPoint = 4;
+    // The count and sample passes together visit at most this many records per output point.
+    // The E57 reader is sequential and its point limit does not count invalid records, so use
+    // declared record counts to bound the sampling work before opening any point stream.
+    private const int MaxRecordsPerPoint = 8;
 
     // Positions do not decide whether a return is valid, so counting needs no transform.
     private static readonly PclReadOptions CountOptions = PclReadOptions.Default with { ApplyTransform = false };
@@ -24,13 +22,17 @@ internal sealed class E57StationSample : PclDocument
 
     /// <summary>
     /// Returns a document that spreads <paramref name="budget"/> points over the scans, or <paramref name="source"/>
-    /// when the ordinary capped reader should be used: the points fit, a scan cannot be read, or the budget cannot
-    /// give every scan a point.
+    /// when the ordinary capped reader should be used: the points fit, the count pass failed, the budget cannot
+    /// give every scan a point, or reading the whole cloud would exceed the sampling work limit.
     /// </summary>
     internal static PclDocument Create(E57Document source, long budget, out long? usableCount)
     {
         usableCount = null;
-        bool countValid = (Int128)source.TotalPointCount <= (Int128)budget * MaxRecordsPerPoint;
+        long declared = source.TotalPointCount;
+        Int128 recordBudget = (Int128)budget * MaxRecordsPerPoint;
+        if (declared > recordBudget) return source;
+
+        bool countValid = (Int128)declared * 2 <= recordBudget;
         long[] counts;
         if (countValid)
         {
@@ -48,8 +50,8 @@ internal sealed class E57StationSample : PclDocument
         }
         else
         {
-            // Counting every valid return would double the decoding work above the cutoff. Split the budget by
-            // declared records instead, so sampling reads each scan at most once and keeps every scan represented.
+            // There is room for one pass only. Spread the quotas over the declared record ranges;
+            // unlike valid point indices these still span the whole scan when returns are rejected.
             counts = source.Scans.Select(scan => Math.Max(0, scan.PointCount)).ToArray();
         }
 
@@ -87,20 +89,12 @@ internal sealed class E57StationSample : PclDocument
                 assigned = share;
             }
 
-            // Above the cutoff the declared count can be far above the points actually read. Bound the
-            // sampling window per scan so the total work stays near the budget while every scan is kept.
-            long window = count;
-            if (!countValid)
-            {
-                Int128 bound = (Int128)MaxRecordsPerPoint * quota;
-                if (bound < window) window = (long)bound;
-            }
-            scans[i] = new SampledScan(source.Scans[i], window, quota);
+            scans[i] = new SampledScan((E57Scan)source.Scans[i], count, quota, countValid);
         }
         return new E57StationSample(source, scans);
     }
 
-    private sealed class SampledScan(PclScan source, long count, long quota) : PclScan
+    private sealed class SampledScan(E57Scan source, long count, long quota, bool countValid) : PclScan
     {
         public override string Id => source.Id;
         public override string Name => source.Name;
@@ -113,20 +107,66 @@ internal sealed class E57StationSample : PclDocument
             long limit = Math.Min(quota, options.MaxPoints ?? long.MaxValue);
             if (limit == 0) yield break;
 
+            var raw = options with { MaxPoints = null };
+            if (!countValid)
+            {
+                foreach (var point in ReadByRecord(raw, limit)) yield return point;
+                yield break;
+            }
+
             long index = 0, retained = 0, next = 0;
-            foreach (var point in source.ReadPoints(options with { MaxPoints = null }))
+            foreach (var point in source.ReadPoints(raw))
             {
                 if (index >= count) yield break;
                 if (index++ != next) continue;
                 yield return point;
                 if (++retained >= limit) yield break;
-                long start = (long)((Int128)retained * count / quota);
-                long end = (long)((Int128)(retained + 1) * count / quota);
-                long span = end - start;
-                // Vary the offset inside each bucket so periodic returns (such as paired surfaces)
-                // keep all phases instead of always selecting the first return of every bucket.
-                next = start + (span > 0 ? retained % span : 0);
+                next = PreferredIndex(retained, BucketBoundary(retained), BucketBoundary(retained + 1));
             }
         }
+
+        private IEnumerable<PclPoint> ReadByRecord(PclReadOptions options, long limit)
+        {
+            long end = BucketBoundary(1), preferred = 0, retained = 0;
+            bool sampledBucket = false;
+            PclPoint? earlier = null;
+            foreach (var record in source.ReadRecords(options))
+            {
+                if (record.RecordNumber >= end)
+                {
+                    // If the later returns were invalid, keep the last valid one before the target instead.
+                    if (earlier is { } fallback)
+                    {
+                        yield return fallback;
+                        if (++retained == limit) yield break;
+                        earlier = null;
+                    }
+
+                    // Find the bucket containing this record, skipping any entirely invalid buckets.
+                    long bucket = (long)(((Int128)(record.RecordNumber + 1) * quota - 1) / count);
+                    end = BucketBoundary(bucket + 1);
+                    preferred = PreferredIndex(bucket, BucketBoundary(bucket), end);
+                    sampledBucket = false;
+                }
+
+                if (sampledBucket) continue;
+                if (record.RecordNumber < preferred)
+                {
+                    earlier = record.Point;
+                    continue;
+                }
+
+                earlier = null;
+                sampledBucket = true;
+                yield return record.Point;
+                if (++retained == limit) yield break;
+            }
+            if (earlier is { } last) yield return last;
+        }
+
+        private long BucketBoundary(long bucket) => (long)((Int128)bucket * count / quota);
+
+        // Vary the offset so periodic returns (such as paired surfaces) keep all phases.
+        private static long PreferredIndex(long bucket, long start, long end) => start + bucket % (end - start);
     }
 }
