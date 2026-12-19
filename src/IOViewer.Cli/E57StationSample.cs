@@ -1,0 +1,76 @@
+using PclIO;
+using PclIO.Formats.E57;
+
+namespace IOViewer.Cli;
+
+/// <summary>Adapts valid-return streams to the existing scene reader without separating points from their attributes.</summary>
+internal sealed class E57StationSample : PclDocument
+{
+    private E57StationSample(E57Document source, IReadOnlyList<PclScan> scans) : base(source.FilePath, source.FileSize)
+        => Scans = scans;
+
+    public override PclFileKind Kind => PclFileKind.E57;
+    public override IReadOnlyList<PclScan> Scans { get; }
+
+    internal static PclDocument Create(E57Document source, long budget, out long? usableCount)
+    {
+        // The engine drops invalid positions before yielding points. Count these same transformed
+        // streams, then read them again to choose valid indices with O(number of scans) plan memory.
+        long[] counts = source.Scans.Select(scan => scan.ReadPoints().LongCount()).ToArray();
+        long total = counts.Sum();
+        usableCount = total;
+        if (total <= budget) return source;
+
+        int occupied = counts.Count(count => count != 0);
+        if (occupied > budget)
+        {
+            // One point per scan cannot fit. Keep the ordinary cap (and its diagnostics) in that case.
+            usableCount = null;
+            return source;
+        }
+
+        // Reserve one point per nonempty scan; split the remaining budget proportionally and
+        // telescope the rounded cumulative quotas so the sum is exactly the scene cap.
+        long remainingBudget = budget - occupied, remainingCount = total - occupied;
+        long seen = 0, assigned = 0;
+        var scans = new PclScan[counts.Length];
+        for (int i = 0; i < counts.Length; i++)
+        {
+            long count = counts[i];
+            long quota = 0;
+            if (count != 0)
+            {
+                seen += count - 1;
+                long share = (long)((Int128)seen * remainingBudget / remainingCount);
+                quota = 1 + share - assigned;
+                assigned = share;
+            }
+            scans[i] = new SampledScan(source.Scans[i], count, quota);
+        }
+        return new E57StationSample(source, scans);
+    }
+
+    private sealed class SampledScan(PclScan source, long count, long quota) : PclScan
+    {
+        public override string Id => source.Id;
+        public override string Name => source.Name;
+        public override long PointCount => quota;
+        public override IReadOnlyDictionary<string, string> Properties => source.Properties;
+
+        public override IEnumerable<PclPoint> ReadPoints(PclReadOptions? options = null)
+        {
+            options ??= PclReadOptions.Default;
+            long limit = Math.Min(quota, options.MaxPoints ?? long.MaxValue);
+            if (limit == 0) yield break;
+
+            long index = 0, retained = 0, next = 0;
+            foreach (var point in source.ReadPoints(options with { MaxPoints = null }))
+            {
+                if (index++ != next) continue;
+                yield return point;
+                if (++retained >= limit) yield break;
+                next = (long)((Int128)retained * count / quota);
+            }
+        }
+    }
+}

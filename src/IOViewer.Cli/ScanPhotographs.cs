@@ -9,7 +9,6 @@ using PclIO;
 using PclIO.Formats.Leica;
 using PclIO.Formats.E57;
 using PclIO.Formats.Faro;
-using PclIO.Scene;
 using SkiaSharp;
 
 namespace IOViewer.Cli;
@@ -25,48 +24,36 @@ internal static class ScanPhotographs
     internal static int SubsampleStep(PclDocument cloud)
     {
         bool hasPanoramas = cloud is LgsxDocument or FaroFlsDocument ||
-            cloud is E57Document e57 &&
-            (e57.XmlContent.Contains("pinholeRepresentation", StringComparison.Ordinal) ||
-             cloud.TotalPointCount > (PclSceneOptions.Default.MaxPoints ?? long.MaxValue) &&
-             HasRegisteredSphericalPhoto(e57));
+            cloud is E57Document e57 && e57.XmlContent.Contains("pinholeRepresentation", StringComparison.Ordinal);
         if (!hasPanoramas) return 1;
         long? count = (cloud as LgsxDocument)?.GetEncodedPointCount();
         // Sample within every block so the geometry surrounds all the camera stations.
         return (int)Math.Clamp(Math.Ceiling((count ?? cloud.TotalPointCount) / 700_000.0), 1, int.MaxValue);
     }
 
-    // A large spherical-photo E57 needs the same distributed sampling as a pinhole set.
-    // An unrelated or unsupported image must not change which points a regular cloud exports.
-    private static bool HasRegisteredSphericalPhoto(E57Document cloud)
+    internal static void Add(PclDocument cloud, ViewerDocument viewer, List<SceneDiagnostic> diagnostics)
+        => Read(cloud, viewer, diagnostics, viewer.Panoramas);
+
+    internal static IReadOnlyList<ViewerPanorama> ReadSphericalCandidate(E57Document cloud, List<SceneDiagnostic> diagnostics)
     {
-        if (!cloud.XmlContent.Contains("sphericalRepresentation", StringComparison.Ordinal)) return false;
-
-        var root = XDocument.Parse(cloud.XmlContent).Root!;
-        var ns = root.Name.Namespace;
-        var images = root.Element(ns + "images2D");
-        if (images == null) return false;
-
-        var scanIds = cloud.Scans.Select(scan => scan.Id).ToHashSet(StringComparer.Ordinal);
-        return images.Elements().Any(entry =>
-            entry.Element(ns + "associatedData3DGuid")?.Value is { } id && scanIds.Contains(id) &&
-            entry.Element(ns + "pose")?.Element(ns + "translation") != null &&
-            entry.Element(ns + "sphericalRepresentation") is { } part &&
-            part.Element(ns + "imageMask") == null &&
-            (part.Element(ns + "jpegImage") != null || part.Element(ns + "pngImage") != null));
+        var photos = new List<ViewerPanorama>();
+        Read(cloud, null, diagnostics, photos);
+        return photos;
     }
 
-    internal static void Add(PclDocument cloud, ViewerDocument viewer, List<SceneDiagnostic> diagnostics)
+    private static void Read(PclDocument cloud, ViewerDocument? viewer, List<SceneDiagnostic> diagnostics,
+        List<ViewerPanorama> output)
     {
         try
         {
             IEnumerable<ViewerPanorama> photos = cloud switch
             {
-                LgsxDocument leica => ReadLeica(leica, viewer, diagnostics),
+                LgsxDocument leica when viewer != null => ReadLeica(leica, viewer, diagnostics),
                 FaroFlsDocument faro => ReadFaro(faro),
                 E57Document e57 => ReadE57(e57, diagnostics),
                 _ => [],
             };
-            foreach (var photo in photos) viewer.Panoramas.Add(photo);
+            foreach (var photo in photos) output.Add(photo);
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or SqliteException or
                                    FormatException or OverflowException)
