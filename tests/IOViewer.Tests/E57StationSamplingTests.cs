@@ -54,6 +54,10 @@ public sealed class E57StationSamplingTests
     public void Cli_Keeps_The_Readable_Scene_When_A_Later_Scan_Uses_An_Unsupported_Codec()
         => AssertCappedScene(1_000_000, 600_000, ScanDefect.UnsupportedCodec);
 
+    [Fact]
+    public void Cli_Keeps_The_Capped_Reader_When_The_Scans_Are_Too_Large_To_Read_Twice()
+        => AssertCappedScene(2_400_000, 2_400_000, ScanDefect.None);
+
     // The first scan alone fills the point limit, as the capped reader leaves it: the second scan is never reached.
     private static void AssertCappedScene(int firstCount, int secondCount, ScanDefect defect)
     {

@@ -6,6 +6,16 @@ namespace IOViewer.Cli;
 /// <summary>Adapts valid-return streams to the existing scene reader without separating points from their attributes.</summary>
 internal sealed class E57StationSample : PclDocument
 {
+    /// <summary>
+    /// Sampling decodes every scan twice (to count its valid returns and to pick them), while the capped reader stops
+    /// at the limit. Above this many declared records for each point of the limit the extra reading would dominate the
+    /// export, so the ordinary capped reader is kept.
+    /// </summary>
+    internal const long MaxRecordsPerPoint = 4;
+
+    // Positions do not decide whether a return is valid, so counting needs no transform.
+    private static readonly PclReadOptions CountOptions = PclReadOptions.Default with { ApplyTransform = false };
+
     private E57StationSample(E57Document source, IReadOnlyList<PclScan> scans) : base(source.FilePath, source.FileSize)
         => Scans = scans;
 
@@ -14,19 +24,20 @@ internal sealed class E57StationSample : PclDocument
 
     /// <summary>
     /// Returns a document that spreads <paramref name="budget"/> points over the scans, or <paramref name="source"/>
-    /// when the ordinary capped reader should be used: the points fit, a scan cannot be read, or the budget cannot
-    /// give every scan a point.
+    /// when the ordinary capped reader should be used: the points fit, the scans are too large to read twice, a scan
+    /// cannot be read, or the budget cannot give every scan a point.
     /// </summary>
     internal static PclDocument Create(E57Document source, long budget, out long? usableCount)
     {
         usableCount = null;
+        if ((Int128)source.TotalPointCount > (Int128)budget * MaxRecordsPerPoint) return source;
 
-        // The engine drops invalid positions before yielding points. Count these same transformed
-        // streams, then read them again to choose valid indices with O(number of scans) plan memory.
+        // The engine drops invalid positions before yielding points. Count these same streams, then read
+        // them again to choose valid indices with O(number of scans) plan memory.
         long[] counts;
         try
         {
-            counts = source.Scans.Select(scan => scan.ReadPoints().LongCount()).ToArray();
+            counts = source.Scans.Select(scan => scan.ReadPoints(CountOptions).LongCount()).ToArray();
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or NotSupportedException)
         {
