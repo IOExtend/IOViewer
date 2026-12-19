@@ -46,12 +46,45 @@ public sealed class E57StationSamplingTests
         }
     }
 
-    private static void WriteE57(string path, int firstCount, int invalidParity, bool displayable)
+    [Fact]
+    public void Cli_Keeps_The_Readable_Scene_When_A_Later_Scan_Has_A_Bad_Packet()
+        => AssertCappedScene(1_000_000, 600_000, ScanDefect.BadLastPacket);
+
+    [Fact]
+    public void Cli_Keeps_The_Readable_Scene_When_A_Later_Scan_Uses_An_Unsupported_Codec()
+        => AssertCappedScene(1_000_000, 600_000, ScanDefect.UnsupportedCodec);
+
+    // The first scan alone fills the point limit, as the capped reader leaves it: the second scan is never reached.
+    private static void AssertCappedScene(int firstCount, int secondCount, ScanDefect defect)
+    {
+        var temp = Directory.CreateTempSubdirectory("ioviewer-e57-capped-");
+        try
+        {
+            string input = Path.Combine(temp.FullName, "stations.e57");
+            string snapshot = Path.Combine(temp.FullName, "stations.json");
+            WriteE57(input, firstCount, -1, true, secondCount, defect);
+            Assert.Equal(0, Program.Main([input, "-o", snapshot]));
+            var output = JsonViewerImporter.Load(snapshot);
+            Assert.Single(output.Panoramas);
+            var scans = output.Scene.Geometries;
+            Assert.Equal(1_000_000, scans[0].Vertices.Count);
+            Assert.Equal(1_000_000, scans.Sum(scan => scan.Vertices.Count));
+        }
+        finally
+        {
+            temp.Delete(recursive: true);
+        }
+    }
+
+    private enum ScanDefect { None, BadLastPacket, UnsupportedCodec }
+
+    private static void WriteE57(string path, int firstCount, int invalidParity, bool displayable,
+        int secondCount = 600_000, ScanDefect secondDefect = ScanDefect.None)
     {
         using var logical = new MemoryStream();
         logical.Write(new byte[48]);
-        string first = Scan("A", firstCount, -1);
-        string second = Scan("B", 600_000, invalidParity);
+        string first = Scan("A", firstCount, -1, ScanDefect.None);
+        string second = Scan("B", secondCount, invalidParity, secondDefect);
 
         using var bitmap = new SKBitmap(16, 8);
         bitmap.Erase(SKColors.Blue);
@@ -103,7 +136,7 @@ public sealed class E57StationSamplingTests
 
         void U64(int offset, int value) => BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(offset), (ulong)value);
 
-        string Scan(string id, int count, int parity)
+        string Scan(string id, int count, int parity, ScanDefect defect)
         {
             const int records = 800;
             const int streams = 7;
@@ -128,7 +161,22 @@ public sealed class E57StationSamplingTests
             BinaryPrimitives.WriteUInt64LittleEndian(header.AsSpan(8), (ulong)(32 + count / records * packet.Length));
             BinaryPrimitives.WriteUInt64LittleEndian(header.AsSpan(16), (ulong)Physical(offset + header.Length));
             logical.Write(header);
-            for (int i = 0; i < count / records; i++) logical.Write(packet);
+            for (int i = 0; i < count / records; i++)
+            {
+                if (defect != ScanDefect.BadLastPacket || i != count / records - 1)
+                {
+                    logical.Write(packet);
+                    continue;
+                }
+
+                // A stream count that the prototype does not have makes the packet unreadable.
+                var broken = (byte[])packet.Clone();
+                BinaryPrimitives.WriteUInt16LittleEndian(broken.AsSpan(4), streams - 1);
+                logical.Write(broken);
+            }
+
+            // A codec other than plain bit-packing cannot be decoded.
+            string codec = defect == ScanDefect.UnsupportedCodec ? "<vectorChild type=\"Structure\"><unknownCodec type=\"Structure\"/></vectorChild>" : "";
             return string.Create(CultureInfo.InvariantCulture, $"""
                 <vectorChild type="Structure"><guid type="String">{id}</guid><name type="String">{id}</name>
                   <points type="CompressedVector" fileOffset="{Physical(offset)}" recordCount="{count}">
@@ -140,7 +188,7 @@ public sealed class E57StationSamplingTests
                       <colorRed type="Integer" minimum="0" maximum="255"/>
                       <colorGreen type="Integer" minimum="0" maximum="255"/>
                       <colorBlue type="Integer" minimum="0" maximum="255"/>
-                    </prototype><codecs type="Vector" allowHeterogeneousChildren="1"/>
+                    </prototype><codecs type="Vector" allowHeterogeneousChildren="1">{codec}</codecs>
                   </points>
                 </vectorChild>
                 """);

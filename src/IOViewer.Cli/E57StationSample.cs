@@ -12,11 +12,28 @@ internal sealed class E57StationSample : PclDocument
     public override PclFileKind Kind => PclFileKind.E57;
     public override IReadOnlyList<PclScan> Scans { get; }
 
+    /// <summary>
+    /// Returns a document that spreads <paramref name="budget"/> points over the scans, or <paramref name="source"/>
+    /// when the ordinary capped reader should be used: the points fit, a scan cannot be read, or the budget cannot
+    /// give every scan a point.
+    /// </summary>
     internal static PclDocument Create(E57Document source, long budget, out long? usableCount)
     {
+        usableCount = null;
+
         // The engine drops invalid positions before yielding points. Count these same transformed
         // streams, then read them again to choose valid indices with O(number of scans) plan memory.
-        long[] counts = source.Scans.Select(scan => scan.ReadPoints().LongCount()).ToArray();
+        long[] counts;
+        try
+        {
+            counts = source.Scans.Select(scan => scan.ReadPoints().LongCount()).ToArray();
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or NotSupportedException)
+        {
+            // The capped reader can stop before the data that fails here, so it may still read a scene.
+            return source;
+        }
+
         long total = counts.Sum();
         usableCount = total;
         if (total <= budget) return source;
