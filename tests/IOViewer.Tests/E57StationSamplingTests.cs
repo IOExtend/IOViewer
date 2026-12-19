@@ -55,8 +55,52 @@ public sealed class E57StationSamplingTests
         => AssertCappedScene(1_000_000, 600_000, ScanDefect.UnsupportedCodec);
 
     [Fact]
-    public void Cli_Keeps_The_Capped_Reader_When_The_Scans_Are_Too_Large_To_Read_Twice()
-        => AssertCappedScene(2_400_000, 2_400_000, ScanDefect.None);
+    public void Cli_Allocates_Points_To_Each_Scan_Above_The_Read_Cutoff()
+    {
+        var temp = Directory.CreateTempSubdirectory("ioviewer-e57-cutoff-");
+        try
+        {
+            string input = Path.Combine(temp.FullName, "stations.e57");
+            string snapshot = Path.Combine(temp.FullName, "stations.json");
+            WriteE57(input, 2_400_000, -1, true, 2_400_000);
+            Assert.Equal(0, Program.Main([input, "-o", snapshot]));
+            var output = JsonViewerImporter.Load(snapshot);
+            Assert.Single(output.Panoramas);
+            var scans = output.Scene.Geometries;
+            Assert.Equal(2, scans.Count);
+            Assert.Equal(500_000, scans[0].Vertices.Count);
+            Assert.Equal(500_000, scans[1].Vertices.Count);
+        }
+        finally
+        {
+            temp.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Cli_Keeps_The_Photographed_Scan_Above_The_Read_Cutoff()
+    {
+        // Two 2,000,000-point scans sit exactly at the two-pass cutoff; one more packet crosses it.
+        var temp = Directory.CreateTempSubdirectory("ioviewer-e57-photo-cutoff-");
+        try
+        {
+            string input = Path.Combine(temp.FullName, "stations.e57");
+            string snapshot = Path.Combine(temp.FullName, "stations.json");
+            WriteE57(input, 2_000_000, -1, true, 2_000_800);
+            Assert.Equal(0, Program.Main([input, "-o", snapshot]));
+            var output = JsonViewerImporter.Load(snapshot);
+            Assert.Single(output.Panoramas);
+            var scans = output.Scene.Geometries;
+            Assert.Equal(2, scans.Count);
+            Assert.Equal(1_000_000, scans.Sum(scan => scan.Vertices.Count));
+            Assert.InRange(scans[0].Vertices.Count, 490_000, 510_000);
+            Assert.InRange(scans[1].Vertices.Count, 490_000, 510_000);
+        }
+        finally
+        {
+            temp.Delete(recursive: true);
+        }
+    }
 
     [Theory]
     [InlineData(false)]

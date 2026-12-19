@@ -8,8 +8,8 @@ internal sealed class E57StationSample : PclDocument
 {
     /// <summary>
     /// Sampling decodes every scan twice (to count its valid returns and to pick them), while the capped reader stops
-    /// at the limit. Above this many declared records for each point of the limit the extra reading would dominate the
-    /// export, so the ordinary capped reader is kept.
+    /// at the limit. Above this many declared records for each point of the limit counting would dominate the export,
+    /// so quotas come from declared records and each scan is sampled within a bounded window instead.
     /// </summary>
     internal const long MaxRecordsPerPoint = 4;
 
@@ -24,30 +24,43 @@ internal sealed class E57StationSample : PclDocument
 
     /// <summary>
     /// Returns a document that spreads <paramref name="budget"/> points over the scans, or <paramref name="source"/>
-    /// when the ordinary capped reader should be used: the points fit, the scans are too large to read twice, a scan
-    /// cannot be read, or the budget cannot give every scan a point.
+    /// when the ordinary capped reader should be used: the points fit, a scan cannot be read, or the budget cannot
+    /// give every scan a point.
     /// </summary>
     internal static PclDocument Create(E57Document source, long budget, out long? usableCount)
     {
         usableCount = null;
-        if ((Int128)source.TotalPointCount > (Int128)budget * MaxRecordsPerPoint) return source;
-
-        // The engine drops invalid positions before yielding points. Count these same streams, then read
-        // them again to choose valid indices with O(number of scans) plan memory.
+        bool countValid = (Int128)source.TotalPointCount <= (Int128)budget * MaxRecordsPerPoint;
         long[] counts;
-        try
+        if (countValid)
         {
-            counts = source.Scans.Select(scan => scan.ReadPoints(CountOptions).LongCount()).ToArray();
+            // The engine drops invalid positions before yielding points. Count these same streams, then read
+            // them again to choose valid indices with O(number of scans) plan memory.
+            try
+            {
+                counts = source.Scans.Select(scan => scan.ReadPoints(CountOptions).LongCount()).ToArray();
+            }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or NotSupportedException)
+            {
+                // The capped reader can stop before the data that fails here, so it may still read a scene.
+                return source;
+            }
         }
-        catch (Exception ex) when (ex is IOException or InvalidDataException or NotSupportedException)
+        else
         {
-            // The capped reader can stop before the data that fails here, so it may still read a scene.
-            return source;
+            // Counting every valid return would double the decoding work above the cutoff. Split the budget by
+            // declared records instead, so sampling reads each scan at most once and keeps every scan represented.
+            counts = source.Scans.Select(scan => Math.Max(0, scan.PointCount)).ToArray();
         }
 
-        long total = counts.Sum();
-        usableCount = total;
-        if (total <= budget) return source;
+        Int128 countTotal = 0;
+        foreach (long count in counts) countTotal += count;
+        if (countValid)
+        {
+            long total = (long)countTotal;
+            usableCount = total;
+            if (total <= budget) return source;
+        }
 
         int occupied = counts.Count(count => count != 0);
         if (occupied > budget)
@@ -59,8 +72,8 @@ internal sealed class E57StationSample : PclDocument
 
         // Reserve one point per nonempty scan; split the remaining budget proportionally and
         // telescope the rounded cumulative quotas so the sum is exactly the scene cap.
-        long remainingBudget = budget - occupied, remainingCount = total - occupied;
-        long seen = 0, assigned = 0;
+        Int128 remainingBudget = budget - occupied, remainingCount = countTotal - occupied;
+        Int128 seen = 0, assigned = 0;
         var scans = new PclScan[counts.Length];
         for (int i = 0; i < counts.Length; i++)
         {
@@ -69,11 +82,20 @@ internal sealed class E57StationSample : PclDocument
             if (count != 0)
             {
                 seen += count - 1;
-                long share = (long)((Int128)seen * remainingBudget / remainingCount);
-                quota = 1 + share - assigned;
+                Int128 share = seen * remainingBudget / remainingCount;
+                quota = (long)(1 + share - assigned);
                 assigned = share;
             }
-            scans[i] = new SampledScan(source.Scans[i], count, quota);
+
+            // Above the cutoff the declared count can be far above the points actually read. Bound the
+            // sampling window per scan so the total work stays near the budget while every scan is kept.
+            long window = count;
+            if (!countValid)
+            {
+                Int128 bound = (Int128)MaxRecordsPerPoint * quota;
+                if (bound < window) window = (long)bound;
+            }
+            scans[i] = new SampledScan(source.Scans[i], window, quota);
         }
         return new E57StationSample(source, scans);
     }
@@ -94,6 +116,7 @@ internal sealed class E57StationSample : PclDocument
             long index = 0, retained = 0, next = 0;
             foreach (var point in source.ReadPoints(options with { MaxPoints = null }))
             {
+                if (index >= count) yield break;
                 if (index++ != next) continue;
                 yield return point;
                 if (++retained >= limit) yield break;
