@@ -23,6 +23,7 @@ API between minor releases.
 - Building local mesh pages for the streaming viewer decodes shared meshes once per instance page, reuses page buffers,
   writes attributes at their final offsets, batches small uploads and property writes, and refines small pages in bounded
   batches. Surplus transfers are released while the camera moves.
+- When E57 sampling falls back to the point limit in file order, the CLI explains why and warns that later scans may be underrepresented.
 
 ### Fixed
 
