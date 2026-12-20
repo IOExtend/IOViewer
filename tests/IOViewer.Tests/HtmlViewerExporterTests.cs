@@ -456,6 +456,8 @@ public class HtmlViewerExporterTests
 
     [Theory]
     [InlineData("vertex", "Geometry 1")]
+    [InlineData("unused vertex", "Geometry 1")]
+    [InlineData("projection overflow", "The scene bounds")]
     [InlineData("viewpoint", "Viewpoint")]
     [InlineData("grid", "Grid line")]
     [InlineData("clash", "Clash")]
@@ -467,7 +469,15 @@ public class HtmlViewerExporterTests
         switch (field)
         {
             case "vertex":
+                doc.Scene.Geometries[0].Vertices = [new(double.PositiveInfinity, 0, 0), new(1, 0, 0), new(0, 1, 0), new(1, 1, 0)];
+                break;
+            case "unused vertex":
                 doc.Scene.Geometries[0].Vertices = [new(double.NaN, 0, 0), new(1, 0, 0), new(0, 1, 0), new(1, 1, 0)];
+                doc.Scene.Instances.Clear();
+                break;
+            case "projection overflow":
+                doc.Scene.Geometries[0].Vertices = [new(double.MaxValue, 0, 0), new(1, 0, 0), new(0, 1, 0), new(1, 1, 0)];
+                doc.Scene.Instances[0].Transform = new(Vector3d.UnitX * 2, Vector3d.UnitY, Vector3d.UnitZ, Vector3d.Zero);
                 break;
             case "viewpoint":
                 doc.Scene.Viewpoints[0].Camera.Target = new(0, double.PositiveInfinity, 0);
@@ -805,6 +815,102 @@ public class HtmlViewerExporterTests
         Assert.Equal(2, view.Meta.GetProperty("truncated").GetProperty("totalMeshes").GetInt32());
         Assert.Equal(5, view.Meta.GetProperty("elements").GetArrayLength());
         Assert.Equal(9, view.Meta.GetProperty("bbox").GetProperty("max")[2].GetDouble() * 2); // the scene bounds count every placed vertex
+    }
+
+    [Theory]
+    [InlineData(SceneTopology.Points)]
+    [InlineData(SceneTopology.Lines)]
+    public void NonFiniteVertexOutsideTheIndicesOfPointsAndLinesIsRejected(SceneTopology topology)
+    {
+        var scene = TestScenes.Empty();
+        Cube(scene, Vector3d.Zero);
+        // The indices leave the second vertex out, so it moves neither the bounds nor the drawn geometry.
+        scene.Place(scene.Geometry([new(0, 0, 9), new(double.NaN, 0, 0), new(0, 0, 8)], [0, 2], topology: topology));
+
+        var error = Assert.Throws<InvalidDataException>(() => ViewerHtml.Export(new ViewerDocument(scene)));
+
+        Assert.Contains("Geometry 2", error.Message);
+    }
+
+    [Fact]
+    public void BoundsOfIndexedPointsAndLinesCountOnlyTheVerticesTheyDraw()
+    {
+        var scene = TestScenes.Empty();
+        Cube(scene, Vector3d.Zero);
+        scene.Place(scene.Geometry([new(0, 0, 9), new(0, 0, 500), new(0, 0, 8)], [0, 2], topology: SceneTopology.Points));
+        scene.Place(scene.Geometry([new(0, 7, 0), new(0, 900, 0), new(0, 6, 0)], [0, 2], topology: SceneTopology.Lines));
+
+        var view = ViewerHtml.Export(new ViewerDocument(scene));
+
+        var center = Vec(view.Meta.GetProperty("rtcOffset"));
+        var box = view.Meta.GetProperty("bbox");
+        Assert.Equal(9, center[2] + Vec(box.GetProperty("max"))[2]);
+        Assert.Equal(7, center[1] + Vec(box.GetProperty("max"))[1]);
+        Assert.Equal(0, center[2] + Vec(box.GetProperty("min"))[2]);
+    }
+    [Fact]
+    public void Bounds_ReadRepeatedGeometryTogetherAndKeepExactTransformedExtrema()
+    {
+        var scene = TestScenes.Empty();
+        var reads = new List<int>();
+        using var output = new MemoryStream();
+        using var binary = new MemoryStream();
+        void Read(int id)
+        {
+            Assert.Equal(0, output.Length); // Browser OPFS can release the source geometry at the first HTML write.
+            if (id != 0) reads.Add(id);
+        }
+        // A topology the page does not draw, so only the bounds pass reads these vertices.
+        var first = scene.Geometry(new TrackedVertices([new(1, 2, 3), new(3, 1, 2)], Read, 1), [0, 1],
+            topology: (SceneTopology)7);
+        var second = scene.Geometry(new TrackedVertices([new(4, 1, 3), new(6, 3, 7)], Read, 2), [0, 1],
+            topology: (SceneTopology)7);
+        var triangle = scene.Geometry(new TrackedVertices(CubeVertices, Read, 0), CubeIndices);
+        scene.Place(first);
+        scene.Place(triangle);
+        scene.Place(second, Transform3d.Translate(new(0, 3, -12)));
+        var shear = new Transform3d(new(1, 2, 0), new(-3, 0, 1), new(0, 0, 1), new(6, 0, 6));
+        scene.Place(first, shear);
+        scene.Place(first, shear with { Translation = new(17, -22, 3) });
+        scene.Place(triangle, Transform3d.Translate(new(5, 0, 0)));
+        scene.Place(second, Transform3d.Translate(new(-20, 0, 0)));
+        scene.Place(scene.Geometry([], []), Transform3d.Translate(new(1e20, 0, 0)));
+        var expected = scene.ComputeBounds();
+        reads.Clear();
+
+        HtmlViewerExporter.Export(scene, output, new HtmlViewerOptions { BinaryScratch = binary });
+        var view = ViewerHtml.Parse(Encoding.UTF8.GetString(output.ToArray()));
+
+        Assert.Equal([1, 2], reads); // One read for each geometry, whatever the axes of its placements.
+        Assert.Equal([1, 5, 7], view.Instances("element"));
+        var center = expected.Center;
+        Assert.Equal([center.X, center.Y, center.Z], Vec(view.Meta.GetProperty("rtcOffset")));
+        var min = expected.Min - center;
+        var max = expected.Max - center;
+        var box = view.Meta.GetProperty("bbox");
+        Assert.Equal([min.X, min.Y, min.Z], Vec(box.GetProperty("min")));
+        Assert.Equal([max.X, max.Y, max.Z], Vec(box.GetProperty("max")));
+    }
+
+    private sealed class TrackedVertices(Vector3d[] vertices, Action<int> read, int id) : IReadOnlyList<Vector3d>
+    {
+        public int Count => vertices.Length;
+        public Vector3d this[int index]
+        {
+            get
+            {
+                read(id);
+                return vertices[index];
+            }
+        }
+
+        public IEnumerator<Vector3d> GetEnumerator()
+        {
+            read(id);
+            return ((IEnumerable<Vector3d>)vertices).GetEnumerator();
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
     [Fact]

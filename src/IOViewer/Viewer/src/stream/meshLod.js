@@ -4,7 +4,8 @@ import { NavigationControls } from '../nav/controls.js';
 import { ViewCube } from '../nav/viewCube.js';
 import { el } from '../ui/dom.js';
 import { MESH_BUDGET, MIB } from './manifest.js';
-import { readPlacements, residentBytes, sizeOfPage, validateMeshPages, viewsOfPage } from './meshPages.js';
+import { meshPendingLimit, meshUploadLimit, readPlacements, residentBytes,
+  sizeOfPage, trimLocalTransfers, validateMeshPages, viewsOfPage } from './meshPages.js';
 import { mountMeshTools } from './meshTools.js';
 import { meshScene } from './meshScene.js';
 import { fetchMeshResource } from './meshSource.js';
@@ -313,12 +314,17 @@ async function start(manifest, context) {
     evictions++;
   }
 
-  function load(needs, protectedNodes, concurrency) {
+  function load(needs, protectedNodes, local, moving, staged) {
     if (profile?.holdPages) return;
+    let reading = 0;
+    if (local && !moving) {
+      // Count earlier reads, including completed transfers waiting for upload.
+      for (const node of pending) if (!resident.has(node)) reading += pageMemory(node);
+    }
     for (const [node, request] of [...needs].sort((a, b) => b[1].priority - a[1].priority)) {
-      if (pending.size >= concurrency) break;
       if (resident.has(node) || pending.has(node) || failed.has(node)) continue;
       const cost = pageMemory(node);
+      if (pending.size >= meshPendingLimit(local, moving, staged, reading + cost)) break;
       if (!request.blocking && bytes + cost > MESH_BUDGET) continue;
       while (bytes + cost > MESH_BUDGET) {
         let old = null, age = Infinity;
@@ -331,6 +337,7 @@ async function start(manifest, context) {
         discard(old);
       }
       if (bytes + cost > MESH_BUDGET) continue;
+      reading += cost;
       bytes += cost;
       peak = Math.max(peak, bytes);
       pending.add(node);
@@ -386,7 +393,9 @@ async function start(manifest, context) {
     frustum.setFromProjectionMatrix(matrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
     guard.setFromProjectionMatrix(matrix.premultiply(guardScale));
     const warm = [];
-    const uploads = moving ? (interval < 23 ? 3 : interval < 38 ? 2 : 1) : (interval < 38 ? 6 : 3);
+    const local = Boolean(globalThis.IOVIEWER_MESH_SOURCE);
+    if (local && moving) bytes -= trimLocalTransfers(transferred, pending, pageMemory);
+    const uploads = meshUploadLimit(local, moving, interval, transferred, pageMemory);
     for (const { node, view } of transferred.splice(0, uploads)) {
       try {
         const prepareAt = profile && performance.now();
@@ -476,7 +485,7 @@ async function start(manifest, context) {
     drawn = cut;
     for (const node of protectedNodes) if (resident.has(node)) resident.get(node).used = now;
     visible = cut.size;
-    load(needs, protectedNodes, moving ? 6 : 12);
+    load(needs, protectedNodes, local, moving, warm.length);
     const drawWorld = () => {
       if (fill && !capPending) {
         caps ??= new SectionCaps(scene, tools.sections, null, renderStencils);

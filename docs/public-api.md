@@ -77,7 +77,7 @@ and visibility.
 
 - `HtmlViewerExporter`: Generates self-contained, offline-ready 3D HTML viewers using packed Base64 binary buffers. Takes a `ViewerDocument` or a `SceneDocument`. The page is written to the output stream as it is produced.
   Embedded element IDs and their clash and schedule references use decimal strings outside JavaScript's safe integer range.
-- `HtmlViewerOptions`: Title, which data to include (properties, viewpoints, grids, 4D schedule, clashes), the initial display mode (`InitialWireframe`, `InitialWhiteMode`), and `MaxMeshVertices`, which is unlimited by default; when a lower limit leaves meshes out, the viewer shows how many were written.
+- `HtmlViewerOptions`: Title, which data to include (properties, viewpoints, grids, 4D schedule, clashes), the initial display mode (`InitialWireframe`, `InitialWhiteMode`), `MaxMeshVertices`, which is unlimited by default (when a lower limit leaves meshes out, the viewer shows how many were written), and `BinaryScratch`, an optional empty, readable, writable and seekable stream, separate from the output, that holds the binary geometry block during the export.
 - `JsonViewerExporter`: Writes a `ViewerDocument` as viewer JSON (`"Kind": "ioviewer"`, `"Format": 2`). A scene alone is written with IOScene's `SceneJson`.
 - `ClusterSourceWriter.Export(document, stream, options)`: Writes the triangle records and review metadata for the
   clustered viewer into an empty, writable, seekable stream and returns the number of triangles written. The caller

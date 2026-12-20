@@ -17,6 +17,12 @@ public sealed class HtmlViewerOptions
     public string? InitialBackground { get; set; }
 
     /// <summary>
+    /// Optional caller-owned stream for the binary geometry block during export. Supply an empty, readable, writable,
+    /// seekable stream at position zero, separate from the HTML destination.
+    /// </summary>
+    public Stream? BinaryScratch { get; set; }
+
+    /// <summary>
     /// Maximum total number of mesh vertices written to the viewer (each mesh counts the vertices it draws).
     /// When the model exceeds it, meshes are written in order while they fit, the rest are left out, and the
     /// viewer shows that the model was truncated. Meshes that only family types place come after the model's: a type

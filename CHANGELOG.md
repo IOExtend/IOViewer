@@ -6,8 +6,23 @@ API between minor releases.
 
 ## [Unreleased]
 
+### Added
+
+- `HtmlViewerOptions.BinaryScratch` takes a caller-owned, seekable stream in which the exporter keeps the binary geometry
+  block while it writes the page, so a large export need not hold the block in memory. The page is the same as without it.
+- In the streaming viewer, a host can set `globalThis.IOVIEWER_LOAD_PROPERTIES(elementId, signal)` to supply the
+  property groups of the selected element. `meshStorage.js` exports `buildLocalMeshPackageFromHandle`, which builds the
+  local mesh pages from an OPFS file handle and can pass overview pages to a pool of module workers
+  (`buildOverviewPage`, `overviewReady`).
+
 ### Changed
 
+- The HTML and clustered mesh exporters read the vertices, indices, normals and texture coordinates of each geometry once
+  while they validate it and measure the scene bounds, and copy the lists they write to arrays once, so scenes that keep
+  geometry in scratch storage are read far less often. The pages written are unchanged.
+- Building local mesh pages for the streaming viewer decodes shared meshes once per instance page, reuses page buffers,
+  writes attributes at their final offsets, batches small uploads and property writes, and refines small pages in bounded
+  batches. Surplus transfers are released while the camera moves.
 - When E57 sampling falls back to the point limit in file order, the CLI explains why and warns that later scans may be underrepresented.
 
 ### Fixed
