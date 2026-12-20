@@ -432,6 +432,7 @@ internal static class Program
         IReadOnlyList<ViewerPanorama>? existingPhotos = null;
         PclDocument geometryCloud = cloud;
         long? usableCount = null;
+        string? samplingFallbackReason = null;
         if (step == 1 && cloud is E57Document e57 &&
             !e57.XmlContent.Contains("pinholeRepresentation", StringComparison.Ordinal) &&
             PclSceneOptions.Default.MaxPoints is long limit && cloud.TotalPointCount > limit &&
@@ -440,7 +441,7 @@ internal static class Program
             // Use the same decoded photos for both the sampling decision and the viewer.
             existingPhotos = ScanPhotographs.ReadSphericalCandidate(e57, photoDiagnostics);
             if (existingPhotos.Count > 0)
-                geometryCloud = E57StationSample.Create(e57, limit, out usableCount);
+                geometryCloud = E57StationSample.Create(e57, limit, out usableCount, out samplingFallbackReason);
         }
         bool showIntensity = cloud.Kind is PclFileKind.LeicaLgsx or PclFileKind.LeicaLgs;
         var captured = new Dictionary<int, List<byte>>();
@@ -469,6 +470,11 @@ internal static class Program
             messages.Add(new SceneDiagnostic(SceneSeverity.Warning, "points-capped",
                 FormattableString.Invariant($"Sampled {result.PointCount} points across E57 scans from {cloud.TotalPointCount} declared records.")));
         }
+        if (samplingFallbackReason is { } reason && result.PointCount == sceneOptions.MaxPoints)
+        {
+            messages.Add(new SceneDiagnostic(SceneSeverity.Warning, "e57-sampling-fallback",
+                $"Used the normal point limit in file order because {reason}. Later scans may be underrepresented."));
+        }
         diagnostics = messages;
         var viewer = FromScene(path, result.Document, diagnostics);
         foreach (int geometry in colored) viewer.PointColors.Add(geometry, captured[geometry].ToArray());
@@ -495,10 +501,12 @@ internal static class Program
                     var sampled = PclSceneReader.Read(geometryCloud, sceneOptions);
                     // Declared records can include invalid returns. Retry if their quotas left the scene underfilled.
                     if (sampled.PointCount == sceneOptions.MaxPoints) return sampled;
+                    samplingFallbackReason = "the distributed sample did not fill the point limit";
                 }
                 catch (Exception ex) when (ex is IOException or InvalidDataException or NotSupportedException)
                 {
                     // The capped reader may fill the scene before it reaches the unreadable data.
+                    samplingFallbackReason = E57StationSample.ReadFailureReason;
                 }
                 usableCount = null;
                 geometryCloud = cloud;

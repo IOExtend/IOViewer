@@ -70,7 +70,18 @@ public sealed class E57StationSamplingTests
             string input = Path.Combine(temp.FullName, "stations.e57");
             string snapshot = Path.Combine(temp.FullName, "stations.json");
             WriteE57(input, 600_000, -1, true, secondCount, secondValidPrefix: 300_000);
-            Assert.Equal(0, Program.Main([input, "-o", snapshot]));
+            using var warnings = new StringWriter();
+            var previousError = Console.Error;
+            try
+            {
+                Console.SetError(warnings);
+                Assert.Equal(0, Program.Main([input, "-o", snapshot]));
+            }
+            finally
+            {
+                Console.SetError(previousError);
+            }
+            Assert.DoesNotContain("e57-sampling-fallback", warnings.ToString(), StringComparison.Ordinal);
             var output = JsonViewerImporter.Load(snapshot);
             Assert.Single(output.Panoramas);
             var scans = output.Scene.Geometries;
@@ -178,7 +189,13 @@ public sealed class E57StationSamplingTests
     [InlineData(-1)]
     [InlineData(800)]
     public void Cli_Uses_The_Ordinary_Cap_When_The_Sequential_Read_Would_Exceed_The_Work_Limit(int secondValidPrefix)
-        => AssertCappedScene(1_000_000, 7_000_800, ScanDefect.None, secondValidPrefix);
+        => AssertCappedScene(1_000_000, 7_000_800, ScanDefect.None, secondValidPrefix,
+            reason: "declared record count exceeds the sampling work limit");
+
+    [Fact]
+    public void Cli_Warns_When_Sparse_Records_Force_A_Capped_Read()
+        => AssertCappedScene(1_000_000, 3_000_800, ScanDefect.None, 800,
+            reason: "distributed sample did not fill the point limit");
 
     [Theory]
     [InlineData(false)]
@@ -212,7 +229,7 @@ public sealed class E57StationSamplingTests
     }
 
     // The first scan alone fills the point limit, as the capped reader leaves it: the second scan is never reached.
-    private static void AssertCappedScene(int firstCount, int secondCount, ScanDefect defect, int secondValidPrefix = -1)
+    private static void AssertCappedScene(int firstCount, int secondCount, ScanDefect defect, int secondValidPrefix = -1, string? reason = null)
     {
         var temp = Directory.CreateTempSubdirectory("ioviewer-e57-capped-");
         try
@@ -220,7 +237,21 @@ public sealed class E57StationSamplingTests
             string input = Path.Combine(temp.FullName, "stations.e57");
             string snapshot = Path.Combine(temp.FullName, "stations.json");
             WriteE57(input, firstCount, -1, true, secondCount, defect, secondValidPrefix: secondValidPrefix);
-            Assert.Equal(0, Program.Main([input, "-o", snapshot]));
+            using var warnings = new StringWriter();
+            var previousError = Console.Error;
+            try
+            {
+                Console.SetError(warnings);
+                Assert.Equal(0, Program.Main([input, "-o", snapshot]));
+            }
+            finally
+            {
+                Console.SetError(previousError);
+            }
+            var warning = warnings.ToString();
+            Assert.Contains("Warning: e57-sampling-fallback:", warning, StringComparison.Ordinal);
+            Assert.Contains(reason ?? "a scan could not be read during sampling", warning, StringComparison.Ordinal);
+            Assert.Contains("Later scans may be underrepresented", warning, StringComparison.Ordinal);
             var output = JsonViewerImporter.Load(snapshot);
             Assert.Single(output.Panoramas);
             var scans = output.Scene.Geometries;

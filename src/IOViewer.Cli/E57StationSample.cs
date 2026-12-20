@@ -10,6 +10,7 @@ internal sealed class E57StationSample : PclDocument
     // The E57 reader is sequential and its point limit does not count invalid records, so use
     // declared record counts to bound the sampling work before opening any point stream.
     private const int MaxRecordsPerPoint = 8;
+    internal const string ReadFailureReason = "a scan could not be read during sampling";
 
     // Positions do not decide whether a return is valid, so counting needs no transform.
     private static readonly PclReadOptions CountOptions = PclReadOptions.Default with { ApplyTransform = false };
@@ -25,12 +26,18 @@ internal sealed class E57StationSample : PclDocument
     /// when the ordinary capped reader should be used: the points fit, the count pass failed, the budget cannot
     /// give every scan a point, or reading the whole cloud would exceed the sampling work limit.
     /// </summary>
-    internal static PclDocument Create(E57Document source, long budget, out long? usableCount)
+    internal static PclDocument Create(E57Document source, long budget, out long? usableCount,
+        out string? fallbackReason)
     {
         usableCount = null;
+        fallbackReason = null;
         long declared = source.TotalPointCount;
         Int128 recordBudget = (Int128)budget * MaxRecordsPerPoint;
-        if (declared > recordBudget) return source;
+        if (declared > recordBudget)
+        {
+            fallbackReason = "the declared record count exceeds the sampling work limit";
+            return source;
+        }
 
         bool countValid = (Int128)declared * 2 <= recordBudget;
         long[] counts;
@@ -45,6 +52,7 @@ internal sealed class E57StationSample : PclDocument
             catch (Exception ex) when (ex is IOException or InvalidDataException or NotSupportedException)
             {
                 // The capped reader can stop before the data that fails here, so it may still read a scene.
+                fallbackReason = ReadFailureReason;
                 return source;
             }
         }
@@ -69,6 +77,7 @@ internal sealed class E57StationSample : PclDocument
         {
             // One point per scan cannot fit. Keep the ordinary cap (and its diagnostics) in that case.
             usableCount = null;
+            fallbackReason = "the point limit cannot reserve a point for every nonempty scan";
             return source;
         }
 
