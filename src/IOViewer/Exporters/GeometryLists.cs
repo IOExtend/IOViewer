@@ -1,4 +1,4 @@
-﻿namespace IOViewer.Exporters;
+namespace IOViewer.Exporters;
 
 /// <summary>Reads the lists of a scene geometry. A scene may keep them in scratch: such a list reads a whole page per
 /// element access, and its enumerator and indexer can run in the interpreter of a browser build. A writer that loops over
