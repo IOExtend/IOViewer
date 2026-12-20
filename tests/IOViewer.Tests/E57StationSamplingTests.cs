@@ -70,7 +70,18 @@ public sealed class E57StationSamplingTests
             string input = Path.Combine(temp.FullName, "stations.e57");
             string snapshot = Path.Combine(temp.FullName, "stations.json");
             WriteE57(input, 600_000, -1, true, secondCount, secondValidPrefix: 300_000);
-            Assert.Equal(0, Program.Main([input, "-o", snapshot]));
+            using var warnings = new StringWriter();
+            var previousError = Console.Error;
+            try
+            {
+                Console.SetError(warnings);
+                Assert.Equal(0, Program.Main([input, "-o", snapshot]));
+            }
+            finally
+            {
+                Console.SetError(previousError);
+            }
+            Assert.DoesNotContain("e57-sampling-fallback", warnings.ToString(), StringComparison.Ordinal);
             var output = JsonViewerImporter.Load(snapshot);
             Assert.Single(output.Panoramas);
             var scans = output.Scene.Geometries;
