@@ -506,6 +506,27 @@ public class FamilyTests
         Assert.Equal([120 / 255.0, 127 / 255.0], materials.EnumerateArray().Select(m => m.GetProperty("color")[0].GetDouble()).Order());
     }
 
+    [Fact]
+    public void AFamilyGeometryWithANonFiniteVertexIsRejected()
+    {
+        var bad = TypeGeometry(2);
+        bad.Vertices = [new(0, 0, 0), new(double.NaN, 0, 0), new(0, 2, 0)];
+        var doc = Family([bad], saved => Computed("B", Instance(saved.ElementId, 2)));
+
+        var error = Assert.Throws<InvalidDataException>(() => ViewerHtml.Export(doc));
+
+        Assert.Contains("Geometry 2", error.Message);
+    }
+
+    [Fact]
+    public void AFamilyGeometryWithAnIndexOutsideItsVerticesIsRejected()
+    {
+        var bad = TypeGeometry(2);
+        bad.Indices = [0, 1, 3];
+        var doc = Family([bad], saved => Computed("B", Instance(saved.ElementId, 2)));
+
+        Assert.Throws<InvalidDataException>(() => ViewerHtml.Export(doc));
+    }
     // A family whose saved type "A" is one triangle (element 1, geometry 1), followed by the given types.
     private static ViewerDocument Family(SceneGeometry[] typeGeometries, params Func<SceneInstance, ViewerFamilyType>[] others)
     {

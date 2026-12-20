@@ -22,6 +22,48 @@ const count = (n) => Number.isSafeInteger(n) && n > 0;
 export const MAX_ELEMENT_BYTES = 16 * MIB;
 export const ELEMENT_FIELDS = ['name', 'category', 'type', 'level', 'sourceId'];
 
+// A local package can contain many small instance batches. Bound both the
+// number of pages handled in one frame and their combined memory charge.
+const LOCAL_BATCH_PAGES = 96;
+const READ_SLOTS = 12;
+const MOVING_READ_SLOTS = 6;
+
+export function meshUploadLimit(local, moving, interval, transferred, pageMemory) {
+  if (moving) return interval < 23 ? 3 : interval < 38 ? 2 : 1;
+  const slots = interval < 38 ? 6 : 3;
+  if (!local || transferred.length <= slots) return slots;
+  let remaining = slots * MAX_PAGE_BYTES;
+  const end = Math.min(transferred.length, interval < 38 ? LOCAL_BATCH_PAGES : LOCAL_BATCH_PAGES / 2);
+  for (let i = 0; i < end; i++) {
+    remaining -= pageMemory(transferred[i].node);
+    if (remaining < 0) return Math.max(slots, i);
+  }
+  return end;
+}
+
+// Successfully staged pages stay pending until drawn, but no longer need a
+// reader. Refill those slots while the camera is still and files are local.
+export function meshPendingLimit(local, moving, staged, batchBytes) {
+  if (moving) return MOVING_READ_SLOTS;
+  if (!local) return READ_SLOTS;
+  // Include the proposed page. Never skip a larger page to fill spare slots.
+  const reads = batchBytes <= READ_SLOTS * MAX_PAGE_BYTES ? LOCAL_BATCH_PAGES : READ_SLOTS;
+  return staged + reads;
+}
+
+// A stationary batch can otherwise block requests for the new view for dozens
+// of frames. Drop only completed transfers, never in-flight reads or residents.
+export function trimLocalTransfers(transferred, pending, pageMemory) {
+  if (pending.size <= READ_SLOTS) return 0;
+  let released = 0;
+  while (transferred.length > MOVING_READ_SLOTS) {
+    const { node } = transferred.pop();
+    pending.delete(node);
+    released += pageMemory(node);
+  }
+  return released;
+}
+
 export function validateMeshPages(manifest) {
   if (manifest?.format !== MESH_FORMAT || !isBounds(manifest) || !isPoint(manifest.origin)
     || (manifest.focus !== undefined && (!isBounds(manifest.focus) || !contains(manifest, manifest.focus)))
