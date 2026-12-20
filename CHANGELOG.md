@@ -6,6 +6,10 @@ API between minor releases.
 
 ## [Unreleased]
 
+### Changed
+
+- When E57 sampling falls back to the point limit in file order, the CLI explains why and warns that later scans may be underrepresented.
+
 ### Fixed
 
 - COPC point clouds using LAS point formats 6–8 now import all points from each node, up to the existing viewer limit, with PclIO.Scene 0.1.4.
