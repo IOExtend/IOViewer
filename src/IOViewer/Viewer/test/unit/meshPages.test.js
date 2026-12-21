@@ -138,6 +138,73 @@ test('the initial focus ignores a remote record with less than one percent of th
   assert.deepEqual(focus, { min: [0.5, 0.5, 0], max: [1.5, 1.5, 0] });
 });
 
+test('overview waits can write properties without changing the package or hiding write errors', { timeout: 10000 }, async () => {
+  const count = 53, end = 36 + count * 124;
+  const geometry = Buffer.alloc(end);
+  geometry.write('IMS4');
+  geometry.writeBigInt64LE(BigInt(end), 28);
+  for (let i = 0; i < count; i++) {
+    const at = 36 + i * 124;
+    geometry.writeFloatLE(1, at + 12);
+    geometry.writeFloatLE(1, at + 16);
+    geometry.writeUInt32LE(3, at + 24);
+    geometry.writeUInt32LE(3, at + 28);
+    geometry.writeUInt32LE(0xFFFFFFFF, at + 32);
+    geometry.writeBigInt64LE(BigInt(i), at + 40);
+    geometry.writeInt32LE(-1, at + 48);
+    geometry.writeBigInt64LE(BigInt(at), at + 56);
+    geometry.writeFloatLE(1, at + 88);
+    geometry.writeFloatLE(1, at + 104);
+    geometry.writeUInt32LE(1, at + 116);
+    geometry.writeUInt32LE(2, at + 120);
+  }
+  const review = Buffer.from('{"elements":[{"id":"99"}]}');
+  const length = Buffer.alloc(4);
+  length.writeUInt32LE(review.length);
+  function property(id, name) {
+    const data = Buffer.from(JSON.stringify({ id: String(id), name }));
+    const header = Buffer.alloc(12);
+    header.writeBigInt64LE(BigInt(id));
+    header.writeUInt32LE(data.length, 8);
+    return Buffer.concat([header, data]);
+  }
+  const input = Buffer.concat([geometry, length, review, property(3, 'Door'), property(99, 'x'.repeat(65536))]);
+  const source = { length: input.length, read: (target, offset) => input.copy(target, 0, offset) };
+  const closed = [];
+  async function build(concurrent, fail = false) {
+    const files = new Map();
+    const firstWrite = Promise.withResolvers();
+    const workers = {
+      size: 2,
+      async build(slot, assemble, bounds) {
+        await firstWrite.promise;
+        return buildOverviewPage(assemble(), bounds);
+      },
+    };
+    const manifest = await buildMeshPagesFromSource(source, name => {
+      let bytes = Buffer.alloc(0);
+      return {
+        read: (target, offset) => bytes.copy(target, 0, offset),
+        write(data) {
+          if (name === 'elements.bin') {
+            firstWrite.resolve();
+            if (fail) throw new Error('Property write failed.');
+          }
+          bytes = Buffer.concat([bytes, data]);
+        },
+        close() { closed.push(name); files.set(name, bytes); },
+      };
+    }, true, undefined, concurrent ? workers : undefined);
+    return { manifest, files };
+  }
+  const sequential = await build(false);
+  assert.ok(sequential.manifest.pages.length > count);
+  assert.deepEqual(await build(true), sequential);
+  closed.length = 0;
+  await assert.rejects(build(true, true), /Property write failed/);
+  assert.deepEqual(closed.sort(), ['elements.bin', 'meshes.bin', 'shapes.bin']);
+});
+
 test('concurrent overview pages are written in the same order and bytes as sequential pages', async () => {
   const records = 221, recordBytes = 124 + 76, end = 36 + records * recordBytes;
   const review = Buffer.from('{"elements":[]}');

@@ -305,9 +305,32 @@ export function buildOverviewPage(mesh, bounds) {
   return { packed: pack(mesh, opaque, blended), error };
 }
 
+// Process one property batch per event-loop turn while the overview workers run.
+// Stop before closing any files, even if a page or property was invalid.
+async function duringOverview(pending, batch) {
+  const { port1, port2 } = new MessageChannel();
+  let failure;
+  try {
+    port1.onmessage = () => {
+      try {
+        if (batch()) port2.postMessage(null);
+      } catch (error) {
+        failure = { error };
+      }
+    };
+    port2.postMessage(null);
+    await pending;
+    if (failure) throw failure.error;
+  } finally {
+    port1.onmessage = null;
+    port1.close();
+    port2.close();
+  }
+}
+
 export async function buildMeshPagesFromSource(input, createFile, includeBim = true, onProgress, overviewWorkers) {
   await MeshoptSimplifier.ready;
-  let output, shapeFile;
+  let output, shapeFile, props;
   try {
     const { origin, records, elements, metadata, review } = recordsOf(input, includeBim);
     output = createFile('meshes.bin');
@@ -381,6 +404,30 @@ export async function buildMeshPagesFromSource(input, createFile, includeBim = t
       roots = splitCells(pageCentres, new Uint32Array(pages.length).fill(1), roots, 1).map((ids) => ids[0]);
     }
     console.log(`${roots.length} full-resolution mesh pages`);
+    let propertyBytes = 0, written = 0;
+    function writeProperty() {
+      const element = elements[written];
+      if (!element.min) Object.assign(element, { min: [0, 0, 0], max: [0, 0, 0], noGeometry: true });
+      const record = metadata.get(element.id);
+      element.offset = propertyBytes;
+      element.size = record?.length ?? 0;
+      if (record) {
+        const encoded = new Uint8Array(read(input, record.length, record.at));
+        const meta = JSON.parse(utf8.decode(encoded));
+        if (meta?.id !== element.id) throw new Error('Mismatched element ID in properties.');
+        for (const field of ELEMENT_FIELDS) if (typeof meta[field] === 'string' && meta[field]) element[field] = meta[field];
+        props.write(encoded);
+      }
+      propertyBytes += element.size;
+      written++;
+    }
+    function writeBatch() {
+      const end = propertyBytes + 64 * 1024;
+      const limit = Math.min(elements.length, written + 256);
+      while (written < limit && propertyBytes < end) writeProperty();
+      return written < elements.length;
+    }
+    if (metadata.size) props = createFile('elements.bin');
     let level = 0;
     while (roots.length > 48 || roots.reduce((sum, id) => sum + residentBytes(pages[id], shapes), 0) > ROOT_BYTES / 2) {
       const next = [];
@@ -417,7 +464,7 @@ export async function buildMeshPagesFromSource(input, createFile, includeBim = t
         }
       };
       onProgress?.({ phase: 'overview', completed: 0, total, level });
-      await Promise.all(Array.from({ length: Math.min(overviewWorkers?.size ?? 1, total) }, async (_, slot) => {
+      const pending = Promise.all(Array.from({ length: Math.min(overviewWorkers?.size ?? 1, total) }, async (_, slot) => {
         while (started < total) {
           const group = started++;
           const page = prepare(roots.slice(group * fanout, (group + 1) * fanout), slot);
@@ -426,30 +473,21 @@ export async function buildMeshPagesFromSource(input, createFile, includeBim = t
           commit();
         }
       }));
+      if (overviewWorkers && props && written < elements.length && typeof MessageChannel === 'function')
+        await duringOverview(pending, writeBatch);
+      else await pending;
       roots = next;
       console.log(`${roots.length} pages at the next level`);
     }
     const bounds = aggregateBounds(records);
-    let propertyBytes = 0;
-    const props = metadata.size ? createFile('elements.bin') : null;
-    try {
-      if (elements.length) onProgress?.({ phase: 'properties', completed: 0, total: elements.length });
-      for (const [index, element] of elements.entries()) {
-        if (!element.min) Object.assign(element, { min: [0, 0, 0], max: [0, 0, 0], noGeometry: true });
-        const record = metadata.get(element.id);
-        element.offset = propertyBytes;
-        element.size = record?.length ?? 0;
-        if (record) {
-          const encoded = new Uint8Array(read(input, record.length, record.at));
-          const meta = JSON.parse(utf8.decode(encoded));
-          if (meta?.id !== element.id) throw new Error('Mismatched element ID in properties.');
-          for (const field of ELEMENT_FIELDS) if (typeof meta[field] === 'string' && meta[field]) element[field] = meta[field];
-          props.write(encoded);
-        }
-        propertyBytes += element.size;
-        onProgress?.({ phase: 'properties', completed: index + 1, total: elements.length });
-      }
-    } finally { props?.close(); }
+    if (elements.length) onProgress?.({ phase: 'properties', completed: written, total: elements.length });
+    while (written < elements.length) {
+      writeProperty();
+      onProgress?.({ phase: 'properties', completed: written, total: elements.length });
+    }
+    const completed = props;
+    props = undefined;
+    completed?.close();
     const manifest = validateMeshPages({ format: MESH_FORMAT, origin, ...bounds, focus: focusBounds(records, bounds), pages, roots, bytes, triangles,
       ...(shapes.length ? { shapes, shapeBytes } : {}),
       ...((elements.length || review) ? { elements, propertyBytes } : {}), ...(review ? { review } : {}) });
@@ -459,7 +497,10 @@ export async function buildMeshPagesFromSource(input, createFile, includeBim = t
     console.log(`${triangles} triangles, ${pages.length} total pages, ${bytes} bytes`);
     return manifest;
   } finally {
-    shapeFile?.close();
-    output?.close();
+    try { props?.close(); }
+    finally {
+      shapeFile?.close();
+      output?.close();
+    }
   }
 }
