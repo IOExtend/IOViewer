@@ -1,0 +1,113 @@
+diff --git a/src/IOViewer/Exporters/ViewerProperties.cs b/src/IOViewer/Exporters/ViewerProperties.cs
+index 2c32330..972ca6a 100644
+--- a/src/IOViewer/Exporters/ViewerProperties.cs
++++ b/src/IOViewer/Exporters/ViewerProperties.cs
+@@ -20,27 +20,50 @@ internal sealed class ViewerProperties
+     public void Write(Utf8JsonWriter writer, SceneElement element)
+     {
+         writer.WriteStartObject();
++        var ids = element.PropertySetIds;
++        if (ids.Count <= 2)
++        {
++            // An instance and its type need at most one comparison of display names.
++            var first = ids.Count > 0 ? _sets.GetValueOrDefault(ids[0]) : null;
++            var second = ids.Count == 2 && ids[1] != ids[0] ? _sets.GetValueOrDefault(ids[1]) : null;
++            if (first != null && second != null)
++            {
++                string a = Written(first.Name), b = Written(second.Name);
++                if (a == b) WriteGroup(writer, a, first.Properties.Concat(second.Properties));
++                else
++                {
++                    WriteGroup(writer, a, first.Properties);
++                    WriteGroup(writer, b, second.Properties);
++                }
++            }
++            else if ((first ?? second) is { } only) WriteGroup(writer, Written(only.Name), only.Properties);
++            writer.WriteEndObject();
++            return;
++        }
+         _referenced.Clear();
+         var groups = element.PropertySetIds.Where(_referenced.Add).Select(id => _sets.GetValueOrDefault(id))
+             .OfType<ScenePropertySet>().GroupBy(set => Written(set.Name));
+         foreach (var group in groups)
++            WriteGroup(writer, group.Key, group.SelectMany(set => set.Properties));
++        writer.WriteEndObject();
++    }
++
++    private void WriteGroup(Utf8JsonWriter writer, string key, IEnumerable<SceneProperty> properties)
++    {
++        writer.WriteStartObject(key);
++        _names.Clear();
++        _nextSuffix.Clear();
++        foreach (var property in properties)
+         {
+-            writer.WriteStartObject(group.Key);
+-            _names.Clear();
+-            _nextSuffix.Clear();
+-            foreach (var property in group.SelectMany(set => set.Properties))
++            string name = Written(property.Name);
++            if (!_names.Add(name))
+             {
+-                string name = Written(property.Name);
+-                if (!_names.Add(name))
+-                {
+-                    string prefix = name;
+-                    int next = _nextSuffix.GetValueOrDefault(prefix, 2);
+-                    while (!_names.Add(name = string.Create(CultureInfo.InvariantCulture, $"{prefix} ({next})"))) next++;
+-                    _nextSuffix[prefix] = next + 1;
+-                }
+-                writer.WriteString(name, property.Value.Text);
++                string prefix = name;
++                int next = _nextSuffix.GetValueOrDefault(prefix, 2);
++                while (!_names.Add(name = string.Create(CultureInfo.InvariantCulture, $"{prefix} ({next})"))) next++;
++                _nextSuffix[prefix] = next + 1;
+             }
+-            writer.WriteEndObject();
++            writer.WriteString(name, property.Value.Text);
+         }
+         writer.WriteEndObject();
+     }
+diff --git a/tests/IOViewer.Tests/HtmlViewerExporterTests.cs b/tests/IOViewer.Tests/HtmlViewerExporterTests.cs
+index 292d307..21abf07 100644
+--- a/tests/IOViewer.Tests/HtmlViewerExporterTests.cs
++++ b/tests/IOViewer.Tests/HtmlViewerExporterTests.cs
+@@ -606,6 +606,39 @@ public class HtmlViewerExporterTests
+     private static ScenePropertySet Set(int id, string name, params (string Name, string Value)[] properties) =>
+         new() { Id = id, Name = name, Properties = [.. properties.Select(p => new SceneProperty { Name = p.Name, Value = SceneValue.FromText(p.Value) })] };
+
++    [Fact]
++    public void Props_RepeatedKeysRetainValuesAndSuffixesAcrossDistinctGroups()
++    {
++        const string name = "Ширина </script> \U0001F310";
++        var scene = TestScenes.Empty();
++        scene.Mesh([new(0, 0, 0), new(1, 0, 0), new(0, 1, 0)], [0, 1, 2]);
++        scene.PropertySets.Add(Set(1, "Instance", (name, "a"), (name, "b")));
++        scene.PropertySets.Add(Set(2, "Type", (name, "c"), (name, "d")));
++        scene.Elements[0].PropertySetIds.AddRange([1, 2]);
++
++        var view = ViewerHtml.Export(new ViewerDocument(scene));
++
++        AssertNoDuplicateMembers(view.Props);
++        var element = view.Props.GetProperty("1");
++        Assert.Equal(["Instance", "Type"], element.EnumerateObject().Select(p => p.Name));
++        Assert.Equal([(name, "a"), (name + " (2)", "b")], Members(element.GetProperty("Instance")));
++        Assert.Equal([(name, "c"), (name + " (2)", "d")], Members(element.GetProperty("Type")));
++        Assert.DoesNotContain("Ширина </script>", view.Html, StringComparison.Ordinal);
++    }
++
++    [Fact]
++    public void Props_RepeatedReferenceWritesTheSetOnlyOnce()
++    {
++        var scene = TestScenes.Empty();
++        scene.Mesh([new(0, 0, 0), new(1, 0, 0), new(0, 1, 0)], [0, 1, 2]);
++        scene.PropertySets.Add(Set(1, "Instance", ("Name", "a"), ("Name", "b")));
++        scene.Elements[0].PropertySetIds.AddRange([1, 1]);
++
++        var view = ViewerHtml.Export(new ViewerDocument(scene));
++
++        Assert.Equal([("Name", "a"), ("Name (2)", "b")], Members(view.Props.GetProperty("1").GetProperty("Instance")));
++    }
++
+     [Fact]
+     public void Props_SetsWithTheSameName_AreOneGroup()
+     {

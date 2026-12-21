@@ -1,0 +1,180 @@
+diff --git a/src/IOViewer/Viewer/src/stream/meshBuilder.js b/src/IOViewer/Viewer/src/stream/meshBuilder.js
+index 2e3e85e..443dca7 100644
+--- a/src/IOViewer/Viewer/src/stream/meshBuilder.js
++++ b/src/IOViewer/Viewer/src/stream/meshBuilder.js
+@@ -199,7 +199,11 @@ function assemble(parts, tagged = false, leaf = false) {
+ }
+
+ function partFromRecord(source, record, local = false) {
+-  const buffer = read(source, record.bytes, record.offset), n = record.vertices * 3;
++  return decodePart(read(source, record.bytes, record.offset), record, local);
++}
++
++function decodePart(buffer, record, local = false) {
++  const n = record.vertices * 3;
+   const position = new Float32Array(buffer, 0, n);
+   const index = new Uint32Array(buffer, n * 4 * (1 + record.normals), record.indices);
+   for (let i = 0; i < index.length; i++) {
+@@ -299,7 +303,17 @@ function pack(mesh, opaque, blended, tags = null) {
+
+ export const overviewReady = MeshoptSimplifier.ready;
+
++function assembleOverview(inputs) {
++  return assemble(inputs.flatMap(({ buffer, page, record, copies }) => {
++    if (page) return [{ ...viewsOfPage(buffer, page), opaque: page.opaque }];
++    // Keep the original vertex order and decode each prototype only once per batch.
++    const part = decodePart(buffer, record);
++    return copies.map(({ shift, rgba }) => ({ ...part, shift, rgba }));
++  }));
++}
++
+ export function buildOverviewPage(mesh, bounds) {
++  if (Array.isArray(mesh)) mesh = assembleOverview(mesh);
+   const limit = Math.min(PAGE_TRIANGLES * 3 - 3, Math.max(6, (mesh.opaque.length + mesh.blended.length) / 5));
+   const { opaque, blended, error } = reducedIndices(mesh, limit, bounds);
+   return { packed: pack(mesh, opaque, blended), error };
+@@ -392,16 +406,18 @@ export async function buildMeshPagesFromSource(input, createFile, includeBim = t
+         if (children.length === 1) return { children };
+         const group = children.map((id) => pages[id]);
+         const bounds = aggregateBounds(group);
+-        const mesh = () => assemble(children.flatMap((id) => {
++        const inputs = () => children.map((id) => {
+           const page = pages[id];
+           const copies = instances.get(id);
+-          if (!copies) return [{ ...viewsOfPage(read(output, sizeOfPage(page), page.offset), page), opaque: page.opaque }];
+-          // A batch shares its original vertex order, texture and opacity class.
+-          // Apply each placement only when writing the combined overview mesh.
+-          const part = partFromRecord(input, copies[0]);
+-          return copies.map(({ shift, rgba, element }) => ({ ...part, shift, rgba, element }));
+-        }));
+-        const result = overviewWorkers ? overviewWorkers.build(slot, mesh, bounds) : buildOverviewPage(mesh(), bounds);
++          if (!copies) {
++            const { vertices, indices, pick, uv, opaque } = page;
++            return { buffer: read(output, sizeOfPage(page), page.offset), page: { vertices, indices, pick, uv, opaque } };
++          }
++          const record = copies[0];
++          return { buffer: read(input, record.bytes, record.offset), record, copies: copies.map(({ shift, rgba }) => ({ shift, rgba })) };
++        });
++        const mesh = () => assembleOverview(inputs());
++        const result = overviewWorkers ? overviewWorkers.build(slot, mesh, bounds, inputs) : buildOverviewPage(mesh(), bounds);
+         return { children, bounds, childError: Math.max(...group.map((p) => p.error)), result };
+       }
+       // A worker takes the next group as soon as it has finished one. The next level reads these byte ranges, so the
+diff --git a/src/IOViewer/Viewer/src/stream/meshStorage.js b/src/IOViewer/Viewer/src/stream/meshStorage.js
+index 04f05e2..4e99ddf 100644
+--- a/src/IOViewer/Viewer/src/stream/meshStorage.js
++++ b/src/IOViewer/Viewer/src/stream/meshStorage.js
+@@ -71,18 +71,17 @@ function startOverviewWorkers(url) {
+   return {
+     size: count,
+     close,
+-    async build(slot, assemble, bounds) {
++    async build(slot, assemble, bounds, inputs) {
+       const worker = workers[slot];
+-      const mesh = assemble();
+-      if (!worker) return buildOverviewPage(mesh, bounds);
++      if (!worker) return buildOverviewPage(assemble(), bounds);
++      // Transfer original page ranges. The worker expands placements and assembles the mesh.
++      const mesh = inputs();
+       try {
+         return await new Promise((resolve, reject) => {
+           worker.onmessage = ({ data }) => data?.page ? resolve(data.page) : reject(new Error(data?.error ?? 'Invalid overview worker response.'));
+           worker.onerror = reject;
+           worker.onmessageerror = reject;
+-          worker.postMessage({ mesh, bounds }, [
+-            mesh.position.buffer, mesh.normal.buffer, mesh.color.buffer, mesh.opaque.buffer, mesh.blended.buffer,
+-          ]);
++          worker.postMessage({ mesh, bounds }, mesh.map(({ buffer }) => buffer));
+         });
+       } catch {
+         discard(slot);
+diff --git a/src/IOViewer/Viewer/test/unit/meshPages.test.js b/src/IOViewer/Viewer/test/unit/meshPages.test.js
+index a9b38fb..593beff 100644
+--- a/src/IOViewer/Viewer/test/unit/meshPages.test.js
++++ b/src/IOViewer/Viewer/test/unit/meshPages.test.js
+@@ -138,8 +138,8 @@ test('the initial focus ignores a remote record with less than one percent of th
+   assert.deepEqual(focus, { min: [0.5, 0.5, 0], max: [1.5, 1.5, 0] });
+ });
+
+-test('concurrent overview pages are written in the same order and bytes as sequential pages', async () => {
+-  const records = 221, recordBytes = 124 + 76, end = 36 + records * recordBytes;
++function sharedSource(records) {
++  const recordBytes = 124 + 76, end = 36 + records * recordBytes;
+   const review = Buffer.from('{"elements":[]}');
+   const sourceBytes = Buffer.alloc(end + 4 + review.length);
+   sourceBytes.write('IMS4');
+@@ -169,6 +169,12 @@ test('concurrent overview pages are written in the same order and bytes as seque
+     sourceBytes.writeFloatLE(2, second + 68);
+     sourceBytes.writeUInt32LE(0xFF0000FF, second + 32);
+   }
++  return { sourceBytes, recordBytes };
++}
++
++test('concurrent overview pages are written in the same order and bytes as sequential pages', async () => {
++  const records = 221;
++  const { sourceBytes, recordBytes } = sharedSource(records);
+   function copy(bytes, target, offset) {
+     const part = bytes.subarray(offset, offset + target.length);
+     target.set(part);
+@@ -222,6 +228,61 @@ test('concurrent overview pages are written in the same order and bytes as seque
+   assert.deepEqual(concurrent, sequential);
+ });
+
++test('overview workers receive original ranges and recover after losing transferred buffers', async t => {
++  const { sourceBytes } = sharedSource(221);
++  async function build(url) {
++    const files = new Map();
++    const file = (name, bytes) => ({ async createSyncAccessHandle() {
++      return {
++        getSize: () => bytes.length,
++        read: (target, { at }) => bytes.copy(target, 0, at, at + target.length),
++        write(data, { at }) {
++          assert.equal(at, bytes.length);
++          bytes = Buffer.concat([bytes, data]);
++          return data.length;
++        },
++        close() { if (name) files.set(name, bytes); },
++      };
++    } });
++    const directory = { getFileHandle: name => file(name, Buffer.alloc(0)) };
++    await buildLocalMeshPackageFromHandle(file(null, sourceBytes), directory, false, undefined, url);
++    return files;
++  }
++  const sequential = await build();
++  const original = Object.getOwnPropertyDescriptor(globalThis, 'Worker');
++  t.after(() => {
++    if (original) Object.defineProperty(globalThis, 'Worker', original);
++    else delete globalThis.Worker;
++  });
++  t.mock.getter(navigator, 'hardwareConcurrency', () => 5);
++  let lost = 0, prototypes = 0, pages = 0, closed = 0;
++  globalThis.Worker = class {
++    terminate() { closed++; }
++    postMessage(message, transfer) {
++      const { mesh, bounds } = structuredClone(message, { transfer });
++      queueMicrotask(() => {
++        assert.deepEqual(transfer, message.mesh.map(input => input.buffer));
++        assert.ok(transfer.every(buffer => buffer.detached));
++        if (!lost) { lost++; this.onerror(new Error('interrupted')); return; }
++        for (const input of mesh) {
++          if (input.page) pages++;
++          else {
++            assert.equal(input.copies.length, 2);
++            assert.equal(input.buffer.byteLength, 48);
++            prototypes++;
++          }
++        }
++        const page = buildOverviewPage(mesh, bounds);
++        this.onmessage({ data: structuredClone({ page }, { transfer: [page.packed.buffer] }) });
++      });
++    }
++  };
++  assert.deepEqual(await build('overview.js'), sequential);
++  assert.equal(lost, 1);
++  assert.ok(prototypes > 0 && pages > 0);
++  assert.equal(closed, 3);
++});
++
+ test('mesh pages reject invalid indices, positions and supplied normals', async () => {
+   const bytes = Buffer.alloc(152);
+   bytes.write('IMS1');

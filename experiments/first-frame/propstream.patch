@@ -1,0 +1,208 @@
+diff --git a/src/IOViewer/Viewer/src/stream/meshBuilder.js b/src/IOViewer/Viewer/src/stream/meshBuilder.js
+index 2e3e85e..cd7ef91 100644
+--- a/src/IOViewer/Viewer/src/stream/meshBuilder.js
++++ b/src/IOViewer/Viewer/src/stream/meshBuilder.js
+@@ -105,16 +105,43 @@ function recordsOf(source, includeBim) {
+     if (inline) offset += bytes;
+   }
+   if (!records.length) throw new Error('The source contains no triangle geometry.');
++  const properties = includeBim && propertiesStart < size ? propertyReader(source, propertiesStart, slots) : null;
++  return { origin, records, elements, properties, review };
++}
++
++function propertyReader(source, at, slots) {
++  const input = source.propertySource?.() ?? source;
+   const metadata = new Map();
+-  for (let at = propertiesStart; includeBim && at < size;) {
+-    const prefix = new DataView(read(source, 12, at));
++  function next(reader) {
++    const prefix = new DataView(read(reader, 12, at));
+     const id = prefix.getBigInt64(0, true).toString(), length = prefix.getUint32(8, true);
+     at += 12;
+-    if (!slots.has(id) || metadata.has(id) || !length || length > MAX_ELEMENT_BYTES || at + length > size) throw new Error('Invalid element property record.');
+-    metadata.set(id, { at, length });
++    if (!slots.delete(id) || !length || length > MAX_ELEMENT_BYTES || at + length > source.length) throw new Error('Invalid element property record.');
++    const record = { at, length };
+     at += length;
++    if (!slots.size && at < source.length) throw new Error('Invalid element property record.');
++    return [id, record];
+   }
+-  return { origin, records, elements, metadata, review };
++  function indexRemaining() {
++    while (at < source.length) {
++      const [id, record] = next(source);
++      metadata.set(id, record);
++    }
++  }
++  // Preflight ordinary file sources before creating their output directory.
++  if (input === source) indexRemaining();
++  return id => {
++    // The viewer writes properties in element order. Keep the indexed path for
++    // sparse and reordered files, reading only the remaining headers on a mismatch.
++    if (at < source.length) {
++      const [key, record] = next(input);
++      if (key === id) return new Uint8Array(read(input, record.length, record.at));
++      metadata.set(key, record);
++      indexRemaining();
++    }
++    const record = metadata.get(id);
++    return record && new Uint8Array(read(source, record.length, record.at));
++  };
+ }
+
+ function aggregateBounds(children) {
+@@ -309,7 +336,7 @@ export async function buildMeshPagesFromSource(input, createFile, includeBim = t
+   await MeshoptSimplifier.ready;
+   let output, shapeFile;
+   try {
+-    const { origin, records, elements, metadata, review } = recordsOf(input, includeBim);
++    const { origin, records, elements, properties, review } = recordsOf(input, includeBim);
+     output = createFile('meshes.bin');
+     const pages = [];
+     const shared = new Map(), shapes = [], instances = new Map();
+@@ -431,16 +458,15 @@ export async function buildMeshPagesFromSource(input, createFile, includeBim = t
+     }
+     const bounds = aggregateBounds(records);
+     let propertyBytes = 0;
+-    const props = metadata.size ? createFile('elements.bin') : null;
++    const props = properties ? createFile('elements.bin') : null;
+     try {
+       if (elements.length) onProgress?.({ phase: 'properties', completed: 0, total: elements.length });
+       for (const [index, element] of elements.entries()) {
+         if (!element.min) Object.assign(element, { min: [0, 0, 0], max: [0, 0, 0], noGeometry: true });
+-        const record = metadata.get(element.id);
++        const encoded = properties?.(element.id);
+         element.offset = propertyBytes;
+-        element.size = record?.length ?? 0;
+-        if (record) {
+-          const encoded = new Uint8Array(read(input, record.length, record.at));
++        element.size = encoded?.length ?? 0;
++        if (encoded) {
+           const meta = JSON.parse(utf8.decode(encoded));
+           if (meta?.id !== element.id) throw new Error('Mismatched element ID in properties.');
+           for (const field of ELEMENT_FIELDS) if (typeof meta[field] === 'string' && meta[field]) element[field] = meta[field];
+diff --git a/src/IOViewer/Viewer/src/stream/meshStorage.js b/src/IOViewer/Viewer/src/stream/meshStorage.js
+index 04f05e2..4867d25 100644
+--- a/src/IOViewer/Viewer/src/stream/meshStorage.js
++++ b/src/IOViewer/Viewer/src/stream/meshStorage.js
+@@ -34,7 +34,27 @@ export async function buildLocalMeshPackageFromHandle(file, directory, includeBi
+   const input = await file.createSyncAccessHandle();
+   const overviewWorkers = startOverviewWorkers(overviewWorkerUrl);
+   try {
+-    const source = { length: input.getSize(), read: (target, offset) => input.read(target, { at: offset }) };
++    const source = {
++      length: input.getSize(),
++      read: (target, offset) => input.read(target, { at: offset }),
++      propertySource() {
++        // Only properties have adjacent headers and payloads in manifest order.
++        const window = new Uint8Array(WINDOW_BYTES);
++        let start = 0, end = 0;
++        return { read(target, offset) {
++          if (offset < start || offset >= end) {
++            if (target.length >= window.length) return source.read(target, offset);
++            const count = source.read(window, offset);
++            if (!Number.isInteger(count) || count <= 0 || count > window.length) throw new Error('Truncated geometry source.');
++            start = offset;
++            end = start + count;
++          }
++          const part = window.subarray(offset - start, Math.min(offset + target.length, end) - start);
++          target.set(part);
++          return part.length;
++        } };
++      },
++    };
+     return await buildMeshPackage(source, directory, includeBim, onProgress, overviewWorkers);
+   } finally {
+     overviewWorkers?.close();
+diff --git a/src/IOViewer/Viewer/test/unit/meshPages.test.js b/src/IOViewer/Viewer/test/unit/meshPages.test.js
+index a9b38fb..cf61cce 100644
+--- a/src/IOViewer/Viewer/test/unit/meshPages.test.js
++++ b/src/IOViewer/Viewer/test/unit/meshPages.test.js
+@@ -308,7 +308,7 @@ test('a mixed-opacity page keeps its element tags in index order', async () => {
+   }
+ });
+
+-function propertyPackage(sizes, write = bytes => bytes.length) {
++function propertyPackage(sizes, write = bytes => bytes.length, { order, readLimit = Infinity } = {}) {
+   const records = Buffer.alloc(36 + sizes.length * 96);
+   records.write('IMS2');
+   records.writeBigInt64LE(BigInt(records.length), 28);
+@@ -333,12 +333,17 @@ function propertyPackage(sizes, write = bytes => bytes.length) {
+     return Buffer.concat([header, data]);
+   });
+   // The file's property order need not match the manifest's element order.
+-  const input = Buffer.concat([records, ...metadata.reverse()]);
+-  const files = new Map(), calls = [];
++  const input = Buffer.concat([records, ...(order ? order(metadata) : metadata.reverse())]);
++  const files = new Map(), calls = [], reads = [];
+   const source = { async createSyncAccessHandle() {
+     return {
+       getSize: () => input.length,
+-      read: (target, { at }) => input.copy(target, 0, at, at + target.length),
++      read(target, { at }) {
++        if (at < records.length) return input.copy(target, 0, at, at + target.length);
++        const count = input.copy(target, 0, at, at + Math.min(target.length, readLimit));
++        reads.push([at - records.length, count]);
++        return count;
++      },
+       close: () => files.set('source', null),
+     };
+   } };
+@@ -361,9 +366,56 @@ function propertyPackage(sizes, write = bytes => bytes.length) {
+       };
+     } };
+   } };
+-  return { files, calls, properties, build: () => buildLocalMeshPackageFromHandle(source, directory) };
++  return { files, calls, reads, properties, build: () => buildLocalMeshPackageFromHandle(source, directory) };
+ }
+
++test('ordered OPFS properties are read once across split headers, large payloads and short reads', async () => {
++  const sizes = [65520, 51, 131073, 22, 77];
++  for (const readLimit of [Infinity, 4091]) {
++    const { files, reads, properties, build } = propertyPackage(sizes, undefined, { order: rows => rows, readLimit });
++    const manifest = await build();
++    assert.deepEqual(files.get('elements.bin'), Buffer.concat(properties));
++    assert.deepEqual(manifest.elements.map(e => e.size), sizes);
++    let next = 0;
++    for (const [offset, length] of reads) {
++      assert.equal(offset, next);
++      next += length;
++    }
++    assert.equal(next, sizes.reduce((sum, size) => sum + size + 12, 0));
++  }
++  const small = propertyPackage(Array(120).fill(60), undefined, { order: rows => rows });
++  await small.build();
++  assert.deepEqual(small.reads, [[0, 120 * 72]]);
++});
++
++test('a gap or reordering after an ordered prefix preserves the original element order', async () => {
++  const { files, properties, build } = propertyPackage([47, 49, 51, 53], undefined, { order: rows => [rows[0], rows[3], rows[2]] });
++  const manifest = await build();
++  assert.deepEqual(manifest.elements.map(e => [e.offset, e.size]), [[0, 47], [47, 0], [47, 51], [98, 53]]);
++  assert.deepEqual(files.get('elements.bin'), Buffer.concat([properties[0], properties[2], properties[3]]));
++});
++
++test('invalid, repeated and trailing property records never publish a manifest', async () => {
++  for (const order of [
++    rows => [rows[0], rows[0]],
++    rows => [rows[1], rows[1]],
++    rows => [...rows, rows[0]],
++    rows => [rows[0], rows[1].subarray(0, 7)],
++    rows => [rows[0], rows[1].subarray(0, 19)],
++    rows => { rows[0].writeBigInt64LE(-100n); return rows; },
++    rows => { rows[0].writeUInt32LE(0, 8); return rows; },
++    rows => { rows[0].writeUInt32LE(0xffffffff, 8); return rows; },
++    rows => { rows[0].writeBigInt64LE(1n); return [rows[0]]; },
++  ]) {
++    const { build, files } = propertyPackage([42, 75], undefined, { order });
++    await assert.rejects(build(), /Invalid element property record|Truncated geometry source|Mismatched element ID/);
++    assert.equal(files.get('manifest.json').length, 0);
++    assert.equal(files.size, 5);
++  }
++  const bad = propertyPackage([42], undefined, { readLimit: 0 });
++  await assert.rejects(bad.build(), /Truncated geometry source/);
++});
++
+ test('OPFS batches small properties and preserves byte ranges across direct writes and the final flush', async () => {
+   const sizes = [42, 75, 65536, 65537, 55000, 11000, 113];
+   for (const limit of [Infinity, 8192]) {

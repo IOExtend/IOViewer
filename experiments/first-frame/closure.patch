@@ -1,0 +1,120 @@
+diff --git a/src/IOViewer/Exporters/ClusterSourceWriter.cs b/src/IOViewer/Exporters/ClusterSourceWriter.cs
+index 6d713b2..668fc78 100644
+--- a/src/IOViewer/Exporters/ClusterSourceWriter.cs
++++ b/src/IOViewer/Exporters/ClusterSourceWriter.cs
+@@ -1,6 +1,7 @@
+ using System.Buffers;
+ using System.Buffers.Binary;
+ using System.Globalization;
++using System.Numerics;
+ using System.Runtime.InteropServices;
+ using System.Text.Json;
+ using IOScene;
+@@ -186,6 +187,8 @@ public static class ClusterSourceWriter
+         var templates = uses.Where(entry => entry.Value > 1).ToDictionary(entry => entry.Key, _ => new List<ShapeRecord>());
+         bool sharedFormat = templates.Count > 0;
+         var closed = new Dictionary<int, bool>();
++        var weldTables = new ShellTables<Vector3d>();
++        var edgeTables = new ShellTables<(int, int)>();
+         var origin = bounds.IsEmpty ? Vector3d.Zero : bounds.Center;
+         if (!double.IsFinite(origin.X) || !double.IsFinite(origin.Y) || !double.IsFinite(origin.Z))
+             throw new InvalidDataException("Non-finite scene origin.");
+@@ -249,7 +252,8 @@ public static class ClusterSourceWriter
+             if ((hasIndices || count >= 12) && slotOf.Length < vertexArray.Length)
+                 slotOf = new int[vertexArray.Length];
+             if (!closed.TryGetValue(meshId, out bool solid))
+-                closed.Add(meshId, solid = count >= 12 && IsClosed(vertexArray, indexArray, count, slotOf.AsSpan(0, vertexArray.Length)));
++                closed.Add(meshId, solid = count >= 12 && IsClosed(vertexArray, indexArray, count,
++                    slotOf.AsSpan(0, vertexArray.Length), weldTables, edgeTables));
+             bool useUvs = texture >= 0 || (template is not null && hasUvs);
+             var normalArray = hasNormals ? normals.Read(geometry.Normals!) : default;
+             var uvArray = useUvs ? uvs.Read(geometry.UVs!) : default;
+@@ -461,10 +465,26 @@ public static class ClusterSourceWriter
+             where T : IEquatable<T> =>
+             candidate is null ? mesh is null : mesh is not null && meshValues.SequenceEqual(GeometryLists.Read(candidate, ref buffer));
+     }
++    // Clear a table of comparable size for the next shell in this export.
++    // A mesh larger than one record must not retain a large table for the rest of the scene.
++    private sealed class ShellTables<TKey> where TKey : notnull
++    {
++        private readonly Dictionary<TKey, int>?[] tables = new Dictionary<TKey, int>[BitOperations.Log2(RecordIndices) + 1];
++
++        internal Dictionary<TKey, int> Reset(int size)
++        {
++            if (size > RecordIndices) return new();
++            var table = tables[BitOperations.Log2((uint)size)] ??= new();
++            table.Clear();
++            return table;
++        }
++    }
++
+     // Tessellation can duplicate vertices at normal and UV seams.
+-    private static bool IsClosed(ReadOnlySpan<Vector3d> points, ReadOnlySpan<int> indices, int count, Span<int> vertices)
++    private static bool IsClosed(ReadOnlySpan<Vector3d> points, ReadOnlySpan<int> indices, int count, Span<int> vertices,
++        ShellTables<Vector3d> weldTables, ShellTables<(int, int)> edgeTables)
+     {
+-        var welded = new Dictionary<Vector3d, int>();
++        var welded = weldTables.Reset(vertices.Length);
+         for (int i = 0; i < vertices.Length; i++)
+         {
+             var p = points[i];
+@@ -473,7 +493,7 @@ public static class ClusterSourceWriter
+             vertices[i] = id;
+         }
+         if (welded.Count < 4) return false;
+-        var edges = new Dictionary<(int, int), int>();
++        var edges = edgeTables.Reset(count);
+         int open = 0;
+         bool AddEdge(int a, int b)
+         {
+diff --git a/tests/IOViewer.Tests/ClusterSourceTests.cs b/tests/IOViewer.Tests/ClusterSourceTests.cs
+index 3876cdc..ef8d289 100644
+--- a/tests/IOViewer.Tests/ClusterSourceTests.cs
++++ b/tests/IOViewer.Tests/ClusterSourceTests.cs
+@@ -213,6 +213,46 @@ public class ClusterSourceTests
+         Assert.False(Closed([.. tetrahedron, 0, 2, 1, 0, 1, 2])); // Extra pair on closed edges.
+     }
+
++    [Theory]
++    [InlineData(true)]
++    [InlineData(false)]
++    public void ConsecutiveShellsKeepIndependentWeldsAndEdgePairs(bool indexed)
++    {
++        var scene = new SceneDocument();
++        int[] shell = [0, 2, 1, 0, 1, 3, 1, 2, 3, 2, 0, 3];
++        int[] reversed = [.. shell[..9], 0, 2, 3];
++        int[] open = [.. shell[..9], 1, 1, 1];
++        int[][] meshes = [reversed, shell, open, shell, shell];
++        for (int i = 0; i < meshes.Length; i++)
++        {
++            // Distinct positions prevent reuse of the previous mesh's closed flag.
++            Vector3d[] corners = [Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY, new(0, 0, i + 1)];
++            scene.Geometries.Add(new SceneGeometry
++            {
++                Id = i + 1, Vertices = indexed ? corners : meshes[i].Select(j => corners[j]).ToArray(),
++                Indices = indexed ? meshes[i] : [],
++            });
++            scene.Instances.Add(new SceneInstance { GeometryId = i + 1, ElementId = i + 1 });
++        }
++        using var stream = new MemoryStream();
++        Assert.Equal(20, ClusterSourceWriter.Export(new ViewerDocument(scene), stream));
++        using var reader = new BinaryReader(stream);
++        stream.Position = 0;
++        Assert.Equal("IMS3"u8.ToArray(), reader.ReadBytes(4));
++        stream.Position = 28;
++        long directory = reader.ReadInt64();
++        foreach (bool expected in new[] { false, true, false, true, true })
++        {
++            stream.Position += 24;
++            int vertices = reader.ReadInt32();
++            int indices = reader.ReadInt32();
++            stream.Position += 20;
++            Assert.Equal(expected, (reader.ReadInt32() & 1) != 0);
++            stream.Position += vertices * 12 + indices * 4;
++        }
++        Assert.Equal(directory, stream.Position);
++    }
++
+     [Theory]
+     [InlineData(true, true)]
+     [InlineData(true, false)]
