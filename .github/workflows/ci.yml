@@ -25,7 +25,24 @@ jobs:
             10.0.x
       - run: dotnet restore IOViewer.slnx
       - run: dotnet build IOViewer.slnx -c Release --no-restore
-      - run: dotnet test IOViewer.slnx -c Release --no-build
+      - run: dotnet tool restore
+      - name: Run tests with coverage
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force artifacts/coverage | Out-Null
+          dotnet tool run dotnet-coverage collect "dotnet test IOViewer.slnx -c Release --no-build" -f cobertura -o artifacts/coverage/dotnet.cobertura.xml
+      - name: Publish coverage report
+        shell: pwsh
+        run: |
+          dotnet tool run reportgenerator "-reports:artifacts/coverage/*.xml" "-targetdir:artifacts/coverage-report" "-reporttypes:Html;MarkdownSummaryGithub"
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value (Get-Content -Raw artifacts/coverage-report/SummaryGithub.md)
+      - uses: actions/upload-artifact@v7
+        with:
+          name: coverage-dotnet-${{ matrix.os }}
+          path: |
+            artifacts/coverage/
+            artifacts/coverage-report/
+          if-no-files-found: error
       - run: dotnet pack IOViewer.slnx -c Release -p:PackCliForPlatforms=true -o artifacts
       - name: Check package dependencies
         shell: pwsh
@@ -97,6 +114,23 @@ jobs:
       - run: npm run build
       # dist/viewer.js is committed and embedded in the library: it must match the sources.
       - run: git diff --exit-code dist/
-      - run: npm test
+      - name: Run unit tests with coverage
+        run: |
+          mkdir -p test-results/coverage
+          npm run test:coverage
+      - name: Restore coverage tools
+        working-directory: .
+        run: dotnet tool restore
+      - name: Publish coverage report
+        run: |
+          dotnet tool run reportgenerator "-reports:test-results/coverage/lcov.info" "-targetdir:test-results/coverage-report" "-reporttypes:Html;MarkdownSummaryGithub"
+          cat test-results/coverage-report/SummaryGithub.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: coverage-viewer
+          path: |
+            test-results/coverage/lcov.info
+            test-results/coverage-report/
+          if-no-files-found: error
       - run: npx playwright install --with-deps chromium firefox
       - run: xvfb-run -a npx playwright test
