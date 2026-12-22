@@ -124,7 +124,11 @@ jobs:
       - name: Publish coverage report
         run: |
           dotnet tool run reportgenerator "-reports:test-results/coverage/lcov.info" "-targetdir:test-results/coverage-report" "-reporttypes:Html;MarkdownSummaryGithub"
-          cat test-results/coverage-report/SummaryGithub.md >> "$GITHUB_STEP_SUMMARY"
+          {
+            cat test-results/coverage-report/SummaryGithub.md
+            echo
+            echo "Branch coverage counts only the modules loaded by the unit tests."
+          } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         with:
           name: coverage-viewer
