@@ -5,7 +5,7 @@
   "scripts": {
     "build": "esbuild src/main.js --bundle --minify --format=iife --target=es2020 --outfile=dist/viewer.js",
     "test": "node --test test/unit/*.test.js",
-    "test:coverage": "node --test --experimental-test-coverage --test-reporter=spec --test-reporter-destination=stdout --test-reporter=lcov --test-reporter-destination=test-results/coverage/lcov.info test/unit/*.test.js",
+    "test:coverage": "node --test --experimental-test-coverage --test-reporter=spec --test-reporter-destination=stdout --test-reporter=lcov --test-reporter-destination=test-results/coverage/lcov.info test/unit/*.test.js && node add-unloaded-coverage.js",
     "e2e": "npm run build && playwright test --project=chromium",
     "perf": "npm run build && playwright test --config playwright.perf.config.js",
     "stream": "node serve-stream.js",
