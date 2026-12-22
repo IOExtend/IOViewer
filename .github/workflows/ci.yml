@@ -129,8 +129,8 @@ jobs:
         with:
           name: coverage-viewer
           path: |
-            test-results/coverage/lcov.info
-            test-results/coverage-report/
+            src/IOViewer/Viewer/test-results/coverage/lcov.info
+            src/IOViewer/Viewer/test-results/coverage-report/
           if-no-files-found: error
       - run: npx playwright install --with-deps chromium firefox
       - run: xvfb-run -a npx playwright test
