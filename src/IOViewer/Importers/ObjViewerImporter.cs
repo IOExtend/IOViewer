@@ -30,7 +30,6 @@ public static class ObjViewerImporter
         using var reader = new StreamReader(stream, System.Text.Encoding.UTF8);
 
         var vertices = new List<Vector3d>();
-        var normals = new List<Vector3d>();
         var meshIndices = new List<int>();
         var currentMeshName = "DefaultMesh";
         var doc = new SceneDocument { Title = documentTitle };
@@ -49,9 +48,6 @@ public static class ObjViewerImporter
             {
                 case "v":
                     if (TryParseVector(parts, out var vertex)) vertices.Add(vertex);
-                    break;
-                case "vn":
-                    if (TryParseVector(parts, out var normal)) normals.Add(normal);
                     break;
                 case "f":
                     if (parts.Length >= 4)
