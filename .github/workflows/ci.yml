@@ -34,7 +34,7 @@ jobs:
       - name: Publish coverage report
         shell: pwsh
         run: |
-          dotnet tool run reportgenerator "-reports:artifacts/coverage/*.xml" "-targetdir:artifacts/coverage-report" "-reporttypes:Html;MarkdownSummaryGithub"
+          dotnet tool run reportgenerator "-reports:artifacts/coverage/*.xml" "-targetdir:artifacts/coverage-report" "-reporttypes:Html;MarkdownSummaryGithub" "-assemblyfilters:-IOViewer.Tests"
           Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value (Get-Content -Raw artifacts/coverage-report/SummaryGithub.md)
       - uses: actions/upload-artifact@v7
         with:
