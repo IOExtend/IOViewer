@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Net;
 using System.Reflection;
 using System.Text;
+using IfcIO;
 using IfcIO.Scene;
 using IOCoord;
 using IOScene;
@@ -552,8 +553,15 @@ internal static class Program
 
     private static ViewerDocument FromIfc(string path, out IReadOnlyList<SceneDiagnostic> diagnostics)
     {
-        var result = IfcSceneReader.Read(path);
-        diagnostics = result.Diagnostics;
+        var model = IfcModel.Open(path);
+        var result = IfcSceneReader.Read(model, new IfcSceneOptions { ModelKey = Path.GetFileName(path) });
+        // Read(model, options) does not receive the file path, so restore the path the string overload records.
+        if (result.Document.Models.Count > 0) result.Document.Models[0].Path = path;
+        // IfcIO reports partly imported B-rep geometry separately from the conversion diagnostics.
+        diagnostics = model.GeometryImportWarnings
+            .Select(warning => new SceneDiagnostic(SceneSeverity.Warning, "partially-imported-geometry", warning))
+            .Concat(result.Diagnostics)
+            .ToList();
         return FromScene(path, result.Document, diagnostics);
     }
 
