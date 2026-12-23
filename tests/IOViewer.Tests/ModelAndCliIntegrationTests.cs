@@ -570,6 +570,47 @@ public class ModelAndCliIntegrationTests
         }
     }
 
+    [Fact]
+    public void Cli_ConvertNwdWithPointCloudReference_ReportsSkippedDocumentDiagnostic()
+    {
+        // Authored synthetic published model (native cache container) from NwcIO v0.22's writer: one class-32
+        // Partition with two class-22 Panel leaves, each owning one triangle mesh fragment. The second geometry
+        // record's class was changed from 94 to 181 (point-cloud voxel reference), so only one mesh is read.
+        const string fixture = """
+            I0xjVVN0cmVhbS1WMS4xIGJpbmFyeSBkb3VibGUgcmVsZWFzZSBDIGxpY2h1bmstMDA4CnicY2eAAE4GBgbf/JTUHL2ishIGBob/////h0qBAYgPArwMDAx55akVBflFJUWpZZkgtdIMDAye/q4VJal5KXp+5cnhRZklqUV6foklmWWp+oZgAwAbjh8hAC3DYtCkzEAKYtSkRWqREeDMI9zpVRlecmz3oFe4ntUkxqNQdq+sdAAAAQB4nK3NMQ5AYBCE0YfKnSScRIVrcCm9i8nKH4QInSl2Z3Yz+Tq06FGhQOmpqf7KAzqsEZG6u2KM8fJpZsiPjeX8pu78zm8uXnPz6f4ffwN7Lxp9eJxjYmBgYGRgYAhiYGBogGIGBgYGAA98AVZ4nJ2QMQrCQBBFX9QmhWdITmBlb5cqklwhJBNYCLuyLBuP55Fyg5VFRRFi1NdMMX/gv+mAnBspcDSdDDvrHSDAHtgAhRpkC5Rt1dSNdcopo3mSAD2QASGE8LICpsNv839WX2Sihx7lfDLWWfEqul4SWN895vncL3rH+/c/LjPv/+hzBfqUKHwAAAAAeJwDAAAAAAF4nGNkYGDgYGBgAAAAMAAKeJx1zzEKg0AARNGnILmBtYeIB3B7wSsE3GjCYu7fiZpiUZxqGPgfpnBkRIGIFhX63xgT3nietrznKTGhxgPDa4mp6cx/R75tjr2fHJ8LH3wvfLjltx8rcB0XAnichZDBDYJAFESfyFWogSPnDXggcbcQvCEKFoGVGBqiDRqwATIQwoHITvIu8/f/zGwAVMCFRUPR1d9+tCcglJFAADyAiP+qgSugvSeQA2kZ31aMMXbl4MysF3DfuR+7cKxfmM3ZRePpdQZaTy+9V7f3lsltU+d8mZRH/ydkTAITGMx4nGNiYGBgYmBgYGSAABANYgMAAIwACHicY2SAAAAAEAACeJz7////fwYGBoalrEe8+3Q/aBWr7hfkEBB/DxJjZGBgcGdgYOBkYGDwzU9JzdHLK08GSTAwMLxYe/fSZHnuiyb7nv95fr1qHUiMlYGBITkxOSMVqgYE/iMBdD3o6rG5AR0AANkBON0jTGNVU3RyZWFtLVYxLjEgYmluYXJ5IGRvdWJsZSByZWxlYXNlIHV0ZjggbmF2aXN3b3Jrczo0NDggbGl6bGliCgAAAAAAAAB4nIXRvUoDQRAH8L8flTaKn4hWIvgAvkEwMRBygatEm2VvzC3mdpe5PWJaGysfw87Wzl7f6iTcJCQbxWmmmR//2dm6rustALsAusn1UyCb9cc6dRVrArCGpq6k32K5zgBopXO67+nE98dZh1xBgSctV3imsgSwAeBV5i8jf/CXl+wPmfPSNwGcADiM3UBxMME427gLWfwlyjtedGqOBux8OSXv4k4X8nZ+e2fPDY1WoxtDrFjns32/xd9FuSv7tlkNC7KhbNz5ejP3/N99U6+CWc19E38U+b0l36lMlgbHNP/XT3HbkdsHMBVJNmmbEXXtg2vllX2cuS9xeeR+AMyCaAz8Dr3omR10oC8DAAAAAAAAI0xjVVN0cmVhbS1WMS4xIGJpbmFyeSBkb3VibGUgcmVsZWFzZSBDIGxpY2h1bmstMDA4Cg==
+            """;
+        string input = Path.Combine(Path.GetTempPath(), $"test_pointcloud_{Guid.NewGuid():N}.NWD");
+        string html = Path.ChangeExtension(input, ".html");
+        string json = Path.ChangeExtension(input, ".json");
+        using var errors = new StringWriter();
+        var originalError = Console.Error;
+        try
+        {
+            File.WriteAllBytes(input, Convert.FromBase64String(fixture));
+            Console.SetError(errors);
+
+            Assert.Equal(0, Program.Main([input, "--json", json]));
+            Assert.Contains(
+                "Warning: pointcloud-reference-skipped: 1 fragment was skipped: their geometry records have class 181, reported as point-cloud voxel references. The records are not read.",
+                errors.ToString());
+            var scene = JsonViewerImporter.Load(json).Scene;
+            Assert.Empty(scene.Validate());
+            var model = Assert.Single(scene.Models);
+            Assert.Equal(Path.GetFileName(input), model.Key);
+            Assert.Equal(input, model.Path);
+            Assert.Equal("nwc", model.SourceFormat);
+            Assert.Single(scene.Geometries);
+            Assert.Equal(1, ViewerHtml.Parse(File.ReadAllText(html)).InstanceCount);
+        }
+        finally
+        {
+            Console.SetError(originalError);
+            File.Delete(input);
+            File.Delete(html);
+            File.Delete(json);
+        }
+    }
+
     [Theory]
     [InlineData(".nwc")]
     [InlineData(".nwd")]

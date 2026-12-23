@@ -9,6 +9,8 @@ using IOScene;
 using IOViewer.Exporters;
 using IOViewer.Importers;
 using IOViewer.Model;
+using NwcIO;
+using NwcIO.Model;
 using NwcIO.Scene;
 using PclIO;
 using PclIO.Formats.E57;
@@ -574,8 +576,16 @@ internal static class Program
 
     private static ViewerDocument FromNwc(string path, out IReadOnlyList<SceneDiagnostic> diagnostics)
     {
-        var result = NwcSceneReader.Read(path);
-        diagnostics = result.Diagnostics;
+        var document = NwcDocument.Open(path);
+        var result = NwcSceneReader.Read(document, new NwcSceneOptions { ModelKey = Path.GetFileName(path) });
+        // Read(document, options) does not receive the file path, so restore the path the string overload records.
+        if (result.Document.Models.Count > 0) result.Document.Models[0].Path = path;
+        diagnostics = document.Diagnostics
+            .Select(d => new SceneDiagnostic(
+                d.Severity == NwcDiagnosticSeverity.Error ? SceneSeverity.Error : SceneSeverity.Warning,
+                d.Code, d.Message))
+            .Concat(result.Diagnostics)
+            .ToList();
         return FromScene(path, result.Document, diagnostics);
     }
 
