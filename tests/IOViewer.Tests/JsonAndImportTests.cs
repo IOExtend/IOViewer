@@ -354,6 +354,68 @@ public class JsonAndImportTests
         Assert.Equal(("TestBox", "OBJ", element.Id), (element.Name, element.Category, instance.ElementId));
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void ObjViewerImporter_ConcaveFacesPreserveAreaAndWinding(bool reverse, bool tilted)
+    {
+        // A 4 x 4 m panel with a 2 x 3 m rectangular notch.
+        Vector3d[] flat = [new(0, 0, 0), new(4, 0, 0), new(4, 4, 0), new(3, 4, 0),
+            new(3, 1, 0), new(1, 1, 0), new(1, 4, 0), new(0, 4, 0)];
+        Vector3d u = Vector3d.UnitX, v = tilted ? new(0, 0.6, 0.8) : Vector3d.UnitY;
+        Vector3d origin = tilted ? new(1_000_000, -500_000, 25) : Vector3d.Zero;
+        var text = new StringBuilder("o Notched panel\n");
+        foreach (var point in flat)
+        {
+            var world = origin + u * point.X + v * point.Y;
+            text.AppendLine(FormattableString.Invariant($"v {world.X:R} {world.Y:R} {world.Z:R}"));
+        }
+
+        // Positive and negative relative corners describe opposite orientations of the same face.
+        text.AppendLine(reverse ? "f -1 -2 -3 -4 -5 -6 -7 -8" : "f 1 2 3 4 5 6 7 8");
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(text.ToString()));
+        var document = ObjViewerImporter.Load(stream);
+        Assert.Empty(document.Scene.Validate());
+        var mesh = Assert.Single(document.Scene.Geometries);
+        Assert.Equal(8, mesh.Vertices.Count);
+        Assert.Equal(18, mesh.Indices.Count);
+        var normal = Vector3d.Cross(u, v) * (reverse ? -1 : 1);
+        double area = 0;
+        for (int i = 0; i < mesh.Indices.Count; i += 3)
+        {
+            var a = mesh.Vertices[mesh.Indices[i]];
+            var b = mesh.Vertices[mesh.Indices[i + 1]];
+            var c = mesh.Vertices[mesh.Indices[i + 2]];
+            var cross = Vector3d.Cross(b - a, c - a);
+            Assert.True(Vector3d.Dot(cross, normal) > 0);
+            area += cross.Length / 2;
+            var centroid = ((a + b + c) / 3) - origin;
+            double x = Vector3d.Dot(centroid, u), y = Vector3d.Dot(centroid, v);
+            Assert.False(x > 1 && x < 3 && y > 1);
+        }
+        Assert.InRange(area, 10 - 1e-8, 10 + 1e-8);
+        var html = ViewerHtml.Export(document);
+        Assert.Equal(1, html.InstanceCount);
+        var exported = Assert.Single(html.Geometries.EnumerateArray());
+        var positions = html.Positions(exported);
+        var indices = html.Read(exported.GetProperty("indices"));
+        Assert.Equal(18, indices.Length);
+        double exportedArea = 0;
+        for (int i = 0; i < indices.Length; i += 3)
+            exportedArea += Vector3d.Cross(Vertex(indices[i + 1]) - Vertex(indices[i]),
+                Vertex(indices[i + 2]) - Vertex(indices[i])).Length / 2;
+        // The HTML positions may be quantized to 1/1024 m; allow their small area error.
+        Assert.InRange(exportedArea, 10 - 0.005, 10 + 0.005);
+
+        Vector3d Vertex(double index)
+        {
+            int start = checked((int)index * 3);
+            return new(positions[start], positions[start + 1], positions[start + 2]);
+        }
+    }
+
     [Fact]
     public void ObjViewerImporter_FromFile_KeysTheModelByFileName()
     {
