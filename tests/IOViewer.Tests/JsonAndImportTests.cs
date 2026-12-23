@@ -492,9 +492,46 @@ public class JsonAndImportTests
     }
 
     [Theory]
+    [InlineData("\n")]
+    [InlineData("\r\n")]
+    public void ObjViewerImporter_ContinuationImmediatelyAfterKeyword(string newline)
+    {
+        string[] lines =
+        [
+            "o\\",
+            "  North Panel #1",
+            "v\\",
+            "  0 0 0",
+            "v 2 0 0",
+            "v 0 1 0",
+            "f\\",
+            "  1 2 3",
+            "g\\",
+            "  South Panel",
+            "v 10 0 0",
+            "v 12 0 0",
+            "v 10 1 0",
+            "f\\",
+            "  -3 -2 -1 # ignored",
+        ];
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(string.Join(newline, lines)));
+        var scene = ObjViewerImporter.Load(stream).Scene;
+
+        Assert.Empty(scene.Validate());
+        Assert.Equal(["North Panel #1", "South Panel"], scene.Elements.Select(e => e.Name));
+        Assert.Equal([new Vector3d(0, 0, 0), new Vector3d(2, 0, 0), new Vector3d(0, 1, 0)], scene.Geometries[0].Vertices);
+        Assert.Equal([new Vector3d(10, 0, 0), new Vector3d(12, 0, 0), new Vector3d(10, 1, 0)], scene.Geometries[1].Vertices);
+        Assert.All(scene.Geometries, g => Assert.Equal([0, 1, 2], g.Indices));
+    }
+
+    [Theory]
     [InlineData("v 1 2 \\")]
     [InlineData("f 1 2 3 \\")]
     [InlineData("o Panel \\")]
+    [InlineData("v\\")]
+    [InlineData("f\\")]
+    [InlineData("o\\")]
+    [InlineData("g\\")]
     public void ObjViewerImporter_IncompleteContinuedRecordIsReported(string record)
     {
         using var stream = new MemoryStream(Encoding.UTF8.GetBytes(record));
