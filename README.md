@@ -262,7 +262,7 @@ The documentation site with API references and guides is at <https://ioextend.gi
 - Transparent objects are sorted per chunk of merged geometry (or per cell of instanced copies), not per object, so overlapping transparent objects in the same chunk can blend in the wrong order.
 - The standalone HTML viewer draws triangles, lines and points. The CLI warns about instances with unsupported topologies.
 - Clustered LOD sources (`.ivmesh`) contain triangles only. The CLI reports how many non-triangle placements it skips.
-- The OBJ importer reads geometry only, including continued vertex, face and object/group records; `.mtl` material files are not read.
+- The OBJ importer reads faces, line strips and points, including continued vertex, primitive and object/group records; `.mtl` material files are not read.
 
 ## Build from source and tests
 
