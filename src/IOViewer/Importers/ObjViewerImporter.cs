@@ -46,6 +46,9 @@ public static class ObjViewerImporter
 
             int tokenEnd = trimmed.AsSpan().IndexOfAny(' ', '\t');
             var kind = tokenEnd < 0 ? trimmed.AsSpan() : trimmed.AsSpan(0, tokenEnd);
+            // The trailing continuation marker can immediately follow a keyword.
+            if (tokenEnd < 0 && kind.Length == 2 && kind[1] == '\\')
+                kind = kind[..1];
             bool named = kind.SequenceEqual("o") || kind.SequenceEqual("g");
             bool numeric = kind.SequenceEqual("v") || kind.SequenceEqual("f");
             if (!named && !numeric) continue;
