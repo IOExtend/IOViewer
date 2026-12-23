@@ -417,6 +417,81 @@ public class JsonAndImportTests
     }
 
     [Fact]
+    public void ObjViewerImporter_RetainsMixedLineAndPointPrimitivesAndSharedElementIdentity()
+    {
+        const string obj = """
+            o Mixed
+            v 0 0 0
+            v 2 0 0
+            v 0 2 0
+            v 5 0 0
+            v 5 2 0
+            v 7 2 0
+            v 8 1 0
+            v 9 1 0
+            v 100000 100000 100000
+            f 1 2 3
+            l 4 5 \
+              6 # third corner
+            p -3 -2
+            g PointsOnly
+            p 8 7
+            g LinesOnly
+            l -6 -5
+            """;
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(obj));
+        var document = ObjViewerImporter.Load(stream);
+        var scene = document.Scene;
+
+        Assert.Empty(scene.Validate());
+        Assert.Equal(["Mixed", "PointsOnly", "LinesOnly"], scene.Elements.Select(e => e.Name));
+        Assert.Equal(5, scene.Geometries.Count);
+        var mixed = scene.Instances.Where(i => i.ElementId == scene.Elements[0].Id).ToArray();
+        Assert.Equal(3, mixed.Length);
+        var triangles = scene.Geometries.Single(g => g.Id == mixed[0].GeometryId);
+        var lines = scene.Geometries.Single(g => g.Id == mixed[1].GeometryId);
+        var points = scene.Geometries.Single(g => g.Id == mixed[2].GeometryId);
+        Assert.Equal(SceneTopology.Triangles, triangles.Topology);
+        Assert.Equal(SceneTopology.Lines, lines.Topology);
+        Assert.Equal(SceneTopology.Points, points.Topology);
+        Assert.Equal([new Vector3d(5, 0, 0), new Vector3d(5, 2, 0), new Vector3d(7, 2, 0)], lines.Vertices);
+        Assert.Equal([0, 1, 1, 2], lines.Indices);
+        Assert.Equal([new Vector3d(8, 1, 0), new Vector3d(9, 1, 0)], points.Vertices);
+        Assert.Equal([0, 1], points.Indices);
+        Assert.Equal(new Vector3d(9, 2, 0), scene.ComputeBounds().Max);
+        var lineOnly = scene.Geometries.Single(g => g.Id == Assert.Single(scene.Instances, i => i.ElementId == scene.Elements[2].Id).GeometryId);
+        Assert.Equal([new Vector3d(5, 0, 0), new Vector3d(5, 2, 0)], lineOnly.Vertices);
+
+        var html = ViewerHtml.Export(document);
+        Assert.Equal(1, html.InstanceCount);
+        Assert.Equal(2, html.Meta.GetProperty("lines").GetProperty("count").GetInt32());
+        Assert.Equal(2, html.Meta.GetProperty("points").GetProperty("count").GetInt32());
+        Assert.Equal([0d, 2d], html.Read(html.Meta.GetProperty("lines").GetProperty("element")));
+        Assert.Equal([0d, 1d], html.Read(html.Meta.GetProperty("points").GetProperty("element")));
+    }
+
+    [Theory]
+    [InlineData("l 1 2", SceneTopology.Lines, "lines")]
+    [InlineData("p 2 1", SceneTopology.Points, "points")]
+    public void ObjViewerImporter_ExportsStandaloneNonTriangleObject(string primitive, SceneTopology topology, string channel)
+    {
+        string obj = "v 1 2 3\nv 4 5 6\nv 10000 10000 10000\n" + primitive;
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(obj));
+        var document = ObjViewerImporter.Load(stream);
+        Assert.Empty(document.Scene.Validate());
+        var element = Assert.Single(document.Scene.Elements);
+        Assert.Equal("DefaultMesh", element.Name);
+        var geometry = Assert.Single(document.Scene.Geometries);
+        Assert.Equal(topology, geometry.Topology);
+        Assert.Equal([0, 1], geometry.Indices);
+        Assert.Equal(new Vector3d(4, 5, 6), document.Scene.ComputeBounds().Max);
+        var html = ViewerHtml.Export(document);
+        Assert.Equal(0, html.InstanceCount);
+        Assert.Equal(1, html.Meta.GetProperty(channel).GetProperty("count").GetInt32());
+        Assert.Equal(channel, Assert.Single(html.Geometries.EnumerateArray()).GetProperty("kind").GetString());
+    }
+
+    [Fact]
     public void ObjViewerImporter_FromFile_KeysTheModelByFileName()
     {
         string path = Path.Combine(Path.GetTempPath(), $"ioviewer_test_{Guid.NewGuid():N}.obj");
