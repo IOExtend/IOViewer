@@ -27,6 +27,8 @@ API between minor releases.
 
 ### Fixed
 
+- Keep GLB point primitive RGB from COLOR_0 in the viewer and JSON, including indexed point order and linear material color factors.
+
 - OBJ import retains lines and points alongside faces, with all topologies of an object or group sharing its element identity.
 - OBJ import triangulates small concave faces without filling their notches, preserving face winding.
 - OBJ import joins continued vertex, face and object/group records and ignores inline comments in numeric records.
