@@ -480,6 +480,157 @@ public class ModelAndCliIntegrationTests
         }
     }
 
+    // A unit cube as an IfcAdvancedBrep whose top face is bounded by an IfcVertexLoop, which IfcIO cannot read.
+    // IfcIO reads the other five faces and reports that partial import only in IfcModel.GeometryImportWarnings.
+    private const string PartialBrepCubeIfc = """
+        ISO-10303-21;
+        HEADER;
+        FILE_DESCRIPTION((''),'2;1');
+        FILE_NAME('cube.ifc','',(''),(''),'','','');
+        FILE_SCHEMA(('IFC4'));
+        ENDSEC;
+        DATA;
+        #1=IFCPROJECT('0000000000000000000001',$,'P',$,$,$,$,(#3),#2);
+        #2=IFCUNITASSIGNMENT((#4));
+        #3=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-5,#5,$);
+        #4=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);
+        #5=IFCAXIS2PLACEMENT3D(#6,$,$);
+        #6=IFCCARTESIANPOINT((0.,0.,0.));
+        #7=IFCBUILDINGSTOREY('0000000000000000000002',$,'L1',$,$,#8,$,$,.ELEMENT.,0.);
+        #8=IFCLOCALPLACEMENT($,#5);
+        #9=IFCRELCONTAINEDINSPATIALSTRUCTURE('0000000000000000000003',$,$,$,(#10),#7);
+        #10=IFCBUILDINGELEMENTPROXY('0000000000000000000004',$,'Cube',$,$,#8,#11,$,$);
+        #11=IFCPRODUCTDEFINITIONSHAPE($,$,(#12));
+        #12=IFCSHAPEREPRESENTATION(#3,'Body','AdvancedBrep',(#13));
+        #20=IFCCARTESIANPOINT((0.,0.,0.));
+        #21=IFCCARTESIANPOINT((1.,0.,0.));
+        #22=IFCCARTESIANPOINT((1.,1.,0.));
+        #23=IFCCARTESIANPOINT((0.,1.,0.));
+        #24=IFCCARTESIANPOINT((0.,0.,1.));
+        #25=IFCCARTESIANPOINT((1.,0.,1.));
+        #26=IFCCARTESIANPOINT((1.,1.,1.));
+        #27=IFCCARTESIANPOINT((0.,1.,1.));
+        #100=IFCPOLYLOOP((#20,#23,#22,#21));
+        #101=IFCFACEOUTERBOUND(#100,.T.);
+        #102=IFCDIRECTION((0.,0.,-1.));
+        #103=IFCAXIS2PLACEMENT3D(#20,#102,$);
+        #104=IFCPLANE(#103);
+        #105=IFCADVANCEDFACE((#101),#104,.T.);
+        #110=IFCPOLYLOOP((#24,#25,#26,#27));
+        #116=IFCVERTEXLOOP(#90);
+        #111=IFCFACEOUTERBOUND(#116,.T.);
+        #112=IFCDIRECTION((0.,0.,1.));
+        #113=IFCAXIS2PLACEMENT3D(#24,#112,$);
+        #114=IFCPLANE(#113);
+        #115=IFCADVANCEDFACE((#111),#114,.T.);
+        #120=IFCPOLYLOOP((#20,#21,#25,#24));
+        #121=IFCFACEOUTERBOUND(#120,.T.);
+        #122=IFCDIRECTION((0.,-1.,0.));
+        #123=IFCAXIS2PLACEMENT3D(#20,#122,$);
+        #124=IFCPLANE(#123);
+        #125=IFCADVANCEDFACE((#121),#124,.T.);
+        #130=IFCPOLYLOOP((#21,#22,#26,#25));
+        #131=IFCFACEOUTERBOUND(#130,.T.);
+        #132=IFCDIRECTION((1.,0.,0.));
+        #133=IFCAXIS2PLACEMENT3D(#21,#132,$);
+        #134=IFCPLANE(#133);
+        #135=IFCADVANCEDFACE((#131),#134,.T.);
+        #140=IFCPOLYLOOP((#22,#23,#27,#26));
+        #141=IFCFACEOUTERBOUND(#140,.T.);
+        #142=IFCDIRECTION((0.,1.,0.));
+        #143=IFCAXIS2PLACEMENT3D(#22,#142,$);
+        #144=IFCPLANE(#143);
+        #145=IFCADVANCEDFACE((#141),#144,.T.);
+        #150=IFCPOLYLOOP((#23,#20,#24,#27));
+        #151=IFCFACEOUTERBOUND(#150,.T.);
+        #152=IFCDIRECTION((-1.,0.,0.));
+        #153=IFCAXIS2PLACEMENT3D(#23,#152,$);
+        #154=IFCPLANE(#153);
+        #155=IFCADVANCEDFACE((#151),#154,.T.);
+        #90=IFCVERTEXPOINT(#24);
+        #14=IFCCLOSEDSHELL((#105,#115,#125,#135,#145,#155));
+        #13=IFCADVANCEDBREP(#14);
+        ENDSEC;
+        END-ISO-10303-21;
+        """;
+
+    [Fact]
+    public void Cli_ConvertIfcWithUnreadableBrepFace_ReportsGeometryImportWarning()
+    {
+        var tempIfc = Path.Combine(Path.GetTempPath(), $"test_model_{Guid.NewGuid():N}.ifc");
+        var tempHtml = Path.ChangeExtension(tempIfc, ".html");
+        var tempJson = Path.ChangeExtension(tempIfc, ".json");
+        using var errors = new StringWriter();
+        var origErr = Console.Error;
+        try
+        {
+            File.WriteAllText(tempIfc, PartialBrepCubeIfc);
+            Console.SetError(errors);
+
+            int code = Program.Main([tempIfc, "--json", tempJson]);
+
+            Assert.Equal(0, code);
+            Assert.Contains(
+                "Warning: partially-imported-geometry: IFCADVANCEDBREP #13: partially supported, 1 of 6 faces could not be read and were left out.",
+                errors.ToString());
+            var scene = JsonViewerImporter.Load(tempJson).Scene;
+            Assert.Empty(scene.Validate());
+            var model = Assert.Single(scene.Models);
+            Assert.Equal(Path.GetFileName(tempIfc), model.Key);
+            Assert.Equal(tempIfc, model.Path);
+            Assert.Equal(30, Assert.Single(scene.Geometries).Indices.Count);
+            Assert.Equal(1, ViewerHtml.Parse(File.ReadAllText(tempHtml)).InstanceCount);
+        }
+        finally
+        {
+            Console.SetError(origErr);
+            foreach (var file in new[] { tempIfc, tempHtml, tempJson })
+            {
+                if (File.Exists(file)) File.Delete(file);
+            }
+        }
+    }
+
+    [Fact]
+    public void Cli_ConvertIfcWithUnreadableBooleanOperand_ReportsBooleanImportWarning()
+    {
+        var tempIfc = Path.Combine(Path.GetTempPath(), $"test_model_{Guid.NewGuid():N}.ifc");
+        var tempJson = Path.ChangeExtension(tempIfc, ".json");
+        using var errors = new StringWriter();
+        var origErr = Console.Error;
+        try
+        {
+            // The complete cube, less an IfcCsgSolid that IfcIO cannot read: the cube is kept uncut.
+            File.WriteAllText(tempIfc, PartialBrepCubeIfc
+                .Replace("#111=IFCFACEOUTERBOUND(#116,.T.);", "#111=IFCFACEOUTERBOUND(#110,.T.);")
+                .Replace("'AdvancedBrep',(#13)", "'CSG',(#200)")
+                .Replace("#90=IFCVERTEXPOINT(#24);", """
+                    #90=IFCVERTEXPOINT(#24);
+                    #200=IFCBOOLEANRESULT(.DIFFERENCE.,#13,#201);
+                    #201=IFCCSGSOLID(#202);
+                    #202=IFCBLOCK(#5,1.,1.,1.);
+                    """));
+            Console.SetError(errors);
+
+            int code = Program.Main([tempIfc, "-o", tempJson]);
+
+            Assert.Equal(0, code);
+            Assert.Contains(
+                "Warning: partially-applied-boolean: Boolean #200: skipped second operand (IFCCSGSOLID #201).",
+                errors.ToString());
+            Assert.DoesNotContain("partially-imported-geometry", errors.ToString());
+            Assert.Equal(36, Assert.Single(JsonViewerImporter.Load(tempJson).Scene.Geometries).Indices.Count);
+        }
+        finally
+        {
+            Console.SetError(origErr);
+            foreach (var file in new[] { tempIfc, tempJson })
+            {
+                if (File.Exists(file)) File.Delete(file);
+            }
+        }
+    }
+
     [Fact]
     public void Cli_ConvertNwcToHtml_ReportsAdapterWarningsAndWritesBothOutputs()
     {
