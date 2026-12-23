@@ -27,6 +27,7 @@ API between minor releases.
 
 ### Fixed
 
+- OBJ import joins continued vertex, face and object/group records and ignores inline comments in numeric records.
 - COPC point clouds using LAS point formats 6–8 now import all points from each node, up to the existing viewer limit, with PclIO.Scene 0.1.4.
 
 ## [0.4.5] - 2026-12-19
