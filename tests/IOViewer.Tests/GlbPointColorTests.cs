@@ -72,7 +72,30 @@ public class GlbPointColorTests
         Assert.Equal([0, 188, 255, 0, 0, 0], html.Read(html.Geometries[0].GetProperty("colors")));
     }
 
-    private static MemoryStream BuildGlb(int componentType, bool rgba, bool useMaterial = true)
+    [Theory]
+    [InlineData("missing accessor", typeof(InvalidDataException), "point color accessor is missing")]
+    [InlineData("count mismatch", typeof(InvalidDataException), "point color count does not match")]
+    [InlineData("wrong type", typeof(InvalidDataException), "point colors require VEC3 or VEC4")]
+    [InlineData("unsupported component type", typeof(NotSupportedException), "point colors require float or normalized")]
+    [InlineData("non-normalized unsigned byte", typeof(NotSupportedException), "point colors require float or normalized")]
+    public void Import_RejectsUnreadablePointColors(string kind, Type exceptionType, string message)
+    {
+        using var glb = kind switch
+        {
+            "missing accessor" => BuildGlb(5121, false, colorAccessorIndex: 3),
+            "count mismatch" => BuildGlb(5121, false, colorCount: 2),
+            "wrong type" => BuildGlb(5121, false, colorType: "SCALAR"),
+            "unsupported component type" => BuildGlb(5120, false, colorNormalized: true),
+            _ => BuildGlb(5121, false, colorNormalized: false),
+        };
+
+        var error = Assert.Throws(exceptionType, () => GlbViewerImporter.Load(glb));
+
+        Assert.Contains(message, error.Message);
+    }
+
+    private static MemoryStream BuildGlb(int componentType, bool rgba, bool useMaterial = true,
+        int? colorCount = null, string? colorType = null, bool? colorNormalized = null, int colorAccessorIndex = 1)
     {
         int componentWidth = componentType == 5121 ? 1 : componentType == 5123 ? 2 : 4;
         int colorWidth = componentWidth * (rgba ? 4 : 3);
@@ -94,6 +117,7 @@ public class GlbPointColorTests
         while (bin.Length % 4 != 0) writer.Write((byte)0);
 
         string materialProperty = useMaterial ? ", \"material\":0" : "";
+        bool normalized = colorNormalized ?? componentType != 5126;
         string json = $$"""
             {
               "asset":{"version":"2.0"},
@@ -102,10 +126,10 @@ public class GlbPointColorTests
                 {"buffer":0,"byteOffset":36,"byteLength":{{3 * colorWidth}},"byteStride":{{colorWidth}},"target":34962},
                 {"buffer":0,"byteOffset":{{indexOffset}},"byteLength":2,"target":34963}],
               "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[10000,1,0]},
-                {"bufferView":1,"componentType":{{componentType}},"count":3,"type":"{{(rgba ? "VEC4" : "VEC3")}}","normalized":{{(componentType == 5126 ? "false" : "true")}}},
+                {"bufferView":1,"componentType":{{componentType}},"count":{{colorCount ?? 3}},"type":"{{colorType ?? (rgba ? "VEC4" : "VEC3")}}","normalized":{{(normalized ? "true" : "false")}}},
                 {"bufferView":2,"componentType":5121,"count":2,"type":"SCALAR"}],
               "materials":[{"pbrMetallicRoughness":{"baseColorFactor":[0.25,0.5,1,1]} }],
-              "meshes":[{"primitives":[{"attributes":{"POSITION":0,"COLOR_0":1},"mode":0,"indices":2{{materialProperty}}}]}],
+              "meshes":[{"primitives":[{"attributes":{"POSITION":0,"COLOR_0":{{colorAccessorIndex}}},"mode":0,"indices":2{{materialProperty}}}]}],
               "nodes":[{"mesh":0}],"scenes":[{"nodes":[0]}],"scene":0
             }
             """;
