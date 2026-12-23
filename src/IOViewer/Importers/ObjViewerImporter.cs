@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using IOScene;
 using IOViewer.Model;
 
@@ -43,6 +44,17 @@ public static class ObjViewerImporter
             string trimmed = line.Trim();
             if (trimmed.Length == 0 || trimmed[0] == '#') continue;
 
+            int tokenEnd = trimmed.AsSpan().IndexOfAny(' ', '\t');
+            var kind = tokenEnd < 0 ? trimmed.AsSpan() : trimmed.AsSpan(0, tokenEnd);
+            // The trailing continuation marker can immediately follow a keyword.
+            if (tokenEnd < 0 && kind.Length == 2 && kind[1] == '\\')
+                kind = kind[..1];
+            bool named = kind.SequenceEqual("o") || kind.SequenceEqual("g");
+            bool numeric = kind.SequenceEqual("v") || kind.SequenceEqual("f");
+            if (!named && !numeric) continue;
+
+            // Join logical OBJ records before splitting the tokens. Names keep their literal text.
+            trimmed = ReadLogicalRecord(reader, trimmed, numeric);
             var parts = trimmed.Split(Separators, StringSplitOptions.RemoveEmptyEntries);
             switch (parts[0])
             {
@@ -112,6 +124,23 @@ public static class ObjViewerImporter
             doc.Geometries.Add(new SceneGeometry { Id = id, Vertices = meshVertices, Indices = indices });
             doc.Instances.Add(new SceneInstance { ElementId = id, GeometryId = id, Color = new RgbaColor(180, 180, 180), Name = currentMeshName });
             meshIndices.Clear();
+        }
+    }
+
+    private static string ReadLogicalRecord(TextReader reader, string line, bool stripComments)
+    {
+        StringBuilder? record = null;
+        while (true)
+        {
+            int comment = stripComments ? line.IndexOf('#') : -1;
+            var part = (comment < 0 ? line.AsSpan() : line.AsSpan(0, comment)).Trim();
+            if (!part.EndsWith("\\"))
+                return record is null ? (part.Length == line.Length ? line : part.ToString()) : record.Append(part).ToString();
+
+            // A continuation separates tokens just as whitespace does on a single line.
+            record ??= new StringBuilder();
+            record.Append(part[..^1].TrimEnd()).Append(' ');
+            line = reader.ReadLine() ?? throw new InvalidDataException("An OBJ record ends with an unfinished continuation.");
         }
     }
 

@@ -431,6 +431,114 @@ public class JsonAndImportTests
         Assert.Equal("Wall 1", element.Name);
     }
 
+    private static readonly string[] ContinuedObjLines =
+    [
+        "o Main \\",
+        "  Panel #1",
+        "v 0 0 0 # comment with \\",
+        "v 2 0 0",
+        "v 2 \\  ",
+        "\t3 0",
+        "v 0 3 0",
+        "f 1 2 3 \\",
+        "\t4 # 1 2 3",
+        "g Second \\",
+        "  Part",
+        "v 10 1 0",
+        "v 12 1 0",
+        "v 10 3 0",
+        "f -3 \\",
+        "-2 \\",
+        "-1",
+    ];
+
+    [Theory]
+    [InlineData("\n")]
+    [InlineData("\r\n")]
+    public void ObjViewerImporter_ContinuedGeometryAndNamesMatchSingleLineRecords(string newline)
+    {
+        const string expectedObj = """
+            o Main Panel #1
+            v 0 0 0
+            v 2 0 0
+            v 2 3 0
+            v 0 3 0
+            f 1 2 3 4
+            g Second Part
+            v 10 1 0
+            v 12 1 0
+            v 10 3 0
+            f -3 -2 -1
+            """;
+        string continuedObj = string.Join(newline, ContinuedObjLines);
+        using var expectedStream = new MemoryStream(Encoding.UTF8.GetBytes(expectedObj));
+        using var actualStream = new MemoryStream(Encoding.UTF8.GetBytes(continuedObj));
+        var expected = ObjViewerImporter.Load(expectedStream);
+        var actual = ObjViewerImporter.Load(actualStream);
+        Assert.Empty(actual.Scene.Validate());
+        Assert.Equal(["Main Panel #1", "Second Part"], actual.Scene.Elements.Select(e => e.Name));
+        Assert.Equal([0, 1, 2, 0, 2, 3], actual.Scene.Geometries[0].Indices);
+        Assert.Equal([0, 1, 2], actual.Scene.Geometries[1].Indices);
+        Assert.Equal(expected.Scene.Geometries.Select(g => g.Vertices), actual.Scene.Geometries.Select(g => g.Vertices));
+        Assert.Equal(expected.Scene.Geometries.Select(g => g.Indices), actual.Scene.Geometries.Select(g => g.Indices));
+        var expectedHtml = ViewerHtml.Export(expected);
+        var actualHtml = ViewerHtml.Export(actual);
+        // Export timestamps are intentionally generated for each page.
+        Assert.Equal(expectedHtml.Meta.EnumerateObject().Where(p => p.Name != "createdAt")
+                .Select(p => (p.Name, p.Value.GetRawText())),
+            actualHtml.Meta.EnumerateObject().Where(p => p.Name != "createdAt")
+                .Select(p => (p.Name, p.Value.GetRawText())));
+        Assert.Equal(expectedHtml.Bin, actualHtml.Bin);
+    }
+
+    [Theory]
+    [InlineData("\n")]
+    [InlineData("\r\n")]
+    public void ObjViewerImporter_ContinuationImmediatelyAfterKeyword(string newline)
+    {
+        string[] lines =
+        [
+            "o\\",
+            "  North Panel #1",
+            "v\\",
+            "  0 0 0",
+            "v 2 0 0",
+            "v 0 1 0",
+            "f\\",
+            "  1 2 3",
+            "g\\",
+            "  South Panel",
+            "v 10 0 0",
+            "v 12 0 0",
+            "v 10 1 0",
+            "f\\",
+            "  -3 -2 -1 # ignored",
+        ];
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(string.Join(newline, lines)));
+        var scene = ObjViewerImporter.Load(stream).Scene;
+
+        Assert.Empty(scene.Validate());
+        Assert.Equal(["North Panel #1", "South Panel"], scene.Elements.Select(e => e.Name));
+        Assert.Equal([new Vector3d(0, 0, 0), new Vector3d(2, 0, 0), new Vector3d(0, 1, 0)], scene.Geometries[0].Vertices);
+        Assert.Equal([new Vector3d(10, 0, 0), new Vector3d(12, 0, 0), new Vector3d(10, 1, 0)], scene.Geometries[1].Vertices);
+        Assert.All(scene.Geometries, g => Assert.Equal([0, 1, 2], g.Indices));
+    }
+
+    [Theory]
+    [InlineData("v 1 2 \\")]
+    [InlineData("f 1 2 3 \\")]
+    [InlineData("o Panel \\")]
+    [InlineData("v\\")]
+    [InlineData("f\\")]
+    [InlineData("o\\")]
+    [InlineData("g\\")]
+    public void ObjViewerImporter_IncompleteContinuedRecordIsReported(string record)
+    {
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(record));
+        Assert.Contains("unfinished continuation", Assert.Throws<InvalidDataException>(
+            () => ObjViewerImporter.Load(stream)).Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void ObjViewerImporter_FacesBeforeAnyObjectGetDefaultElement()
     {
