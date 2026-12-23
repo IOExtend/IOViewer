@@ -557,9 +557,11 @@ internal static class Program
         var result = IfcSceneReader.Read(model, new IfcSceneOptions { ModelKey = Path.GetFileName(path) });
         // Read(model, options) does not receive the file path, so restore the path the string overload records.
         if (result.Document.Models.Count > 0) result.Document.Models[0].Path = path;
-        // IfcIO reports partly imported B-rep geometry separately from the conversion diagnostics.
+        // IfcIO reports partly imported B-rep geometry and partly applied Booleans separately from the conversion diagnostics.
         diagnostics = model.GeometryImportWarnings
             .Select(warning => new SceneDiagnostic(SceneSeverity.Warning, "partially-imported-geometry", warning))
+            .Concat(model.BooleanImportWarnings
+                .Select(warning => new SceneDiagnostic(SceneSeverity.Warning, "partially-applied-boolean", warning)))
             .Concat(result.Diagnostics)
             .ToList();
         return FromScene(path, result.Document, diagnostics);

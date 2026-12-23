@@ -592,6 +592,46 @@ public class ModelAndCliIntegrationTests
     }
 
     [Fact]
+    public void Cli_ConvertIfcWithUnreadableBooleanOperand_ReportsBooleanImportWarning()
+    {
+        var tempIfc = Path.Combine(Path.GetTempPath(), $"test_model_{Guid.NewGuid():N}.ifc");
+        var tempJson = Path.ChangeExtension(tempIfc, ".json");
+        using var errors = new StringWriter();
+        var origErr = Console.Error;
+        try
+        {
+            // The complete cube, less an IfcCsgSolid that IfcIO cannot read: the cube is kept uncut.
+            File.WriteAllText(tempIfc, PartialBrepCubeIfc
+                .Replace("#111=IFCFACEOUTERBOUND(#116,.T.);", "#111=IFCFACEOUTERBOUND(#110,.T.);")
+                .Replace("'AdvancedBrep',(#13)", "'CSG',(#200)")
+                .Replace("#90=IFCVERTEXPOINT(#24);", """
+                    #90=IFCVERTEXPOINT(#24);
+                    #200=IFCBOOLEANRESULT(.DIFFERENCE.,#13,#201);
+                    #201=IFCCSGSOLID(#202);
+                    #202=IFCBLOCK(#5,1.,1.,1.);
+                    """));
+            Console.SetError(errors);
+
+            int code = Program.Main([tempIfc, "-o", tempJson]);
+
+            Assert.Equal(0, code);
+            Assert.Contains(
+                "Warning: partially-applied-boolean: Boolean #200: skipped second operand (IFCCSGSOLID #201).",
+                errors.ToString());
+            Assert.DoesNotContain("partially-imported-geometry", errors.ToString());
+            Assert.Equal(36, Assert.Single(JsonViewerImporter.Load(tempJson).Scene.Geometries).Indices.Count);
+        }
+        finally
+        {
+            Console.SetError(origErr);
+            foreach (var file in new[] { tempIfc, tempJson })
+            {
+                if (File.Exists(file)) File.Delete(file);
+            }
+        }
+    }
+
+    [Fact]
     public void Cli_ConvertNwcToHtml_ReportsAdapterWarningsAndWritesBothOutputs()
     {
         string input = Path.Combine(Path.GetTempPath(), $"test_model_{Guid.NewGuid():N}.nwc");
