@@ -128,6 +128,7 @@ public static class GlbViewerImporter
                 };
 
                 var linearBaseColor = new Vector3d(1, 1, 1);
+                double alpha = 1;
                 if (matEl.TryGetProperty("pbrMetallicRoughness", out var pbr))
                 {
                     if (pbr.TryGetProperty("baseColorFactor", out var bcf) && bcf.GetArrayLength() >= 4)
@@ -135,9 +136,22 @@ public static class GlbViewerImporter
                         // glTF's factor is linear; a scene colour has sRGB channels and a straight linear alpha.
                         var arr = bcf.EnumerateArray().ToArray();
                         linearBaseColor = new Vector3d(arr[0].GetDouble(), arr[1].GetDouble(), arr[2].GetDouble());
-                        mat.Color = new RgbaColor(Srgb(linearBaseColor.X), Srgb(linearBaseColor.Y), Srgb(linearBaseColor.Z), Byte(arr[3].GetDouble()));
+                        alpha = arr[3].GetDouble();
+                        mat.Color = new RgbaColor(Srgb(linearBaseColor.X), Srgb(linearBaseColor.Y), Srgb(linearBaseColor.Z));
                     }
                 }
+                // The scene stores one opacity, so MASK can only use the constant factor,
+                // not texture or vertex alpha. Compare before quantizing to eight bits.
+                string? alphaMode = matEl.TryGetProperty("alphaMode", out var alphaModeEl) && alphaModeEl.ValueKind == JsonValueKind.String
+                    ? alphaModeEl.GetString() : "OPAQUE";
+                byte opacity = alphaMode switch
+                {
+                    "OPAQUE" => 255,
+                    "MASK" => Math.Clamp(alpha, 0, 1) >= (matEl.TryGetProperty("alphaCutoff", out var cutoff) ? cutoff.GetDouble() : 0.5)
+                        ? (byte)255 : (byte)0,
+                    _ => Byte(alpha)
+                };
+                mat.Color = mat.Color with { A = opacity };
                 materials.Add(mat);
                 linearBaseColors.Add(linearBaseColor);
                 doc.Materials.Add(mat);
