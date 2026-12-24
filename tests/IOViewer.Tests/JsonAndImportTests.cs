@@ -741,10 +741,23 @@ public class JsonAndImportTests
 
     [Theory]
     // Linear 0.5 is sRGB 188 (power segment); the alpha stays linear (0.5 is 128).
-    [InlineData("1, 0.5, 0, 0.5", 255, 188, 0, 128)]
+    [InlineData("1, 0.5, 0, 0.5", "BLEND", null, 255, 188, 0, 128)]
+    [InlineData("1, 0.5, 0, 0.5", "OPAQUE", null, 255, 188, 0, 255)]
+    [InlineData("1, 0.5, 0, 0.5", null, null, 255, 188, 0, 255)]
+    [InlineData("1, 0.5, 0, 0", "opaque", null, 255, 188, 0, 255)]
+    [InlineData("1, 0.5, 0, 0", "unknown", null, 255, 188, 0, 255)]
+    [InlineData("1, 0.5, 0, 0.4999", "MASK", null, 255, 188, 0, 0)]
+    [InlineData("1, 0.5, 0, 0.49", "MASK", null, 255, 188, 0, 0)]
+    [InlineData("1, 0.5, 0, 0.5", "MASK", null, 255, 188, 0, 255)]
+    [InlineData("1, 0.5, 0, 0.75", "MASK", 0.8, 255, 188, 0, 0)]
+    [InlineData("1, 0.5, 0, 0.75", "MASK", 0.75, 255, 188, 0, 255)]
+    [InlineData("1, 0.5, 0, 1", "MASK", 1.1, 255, 188, 0, 0)]
+    [InlineData(null, "MASK", 1.1, 200, 200, 200, 0)]
+    [InlineData(null, "MASK", null, 200, 200, 200, 255)]
+    [InlineData("1, 0.5, 0, 0", "BLEND", null, 255, 188, 0, 0)]
     // 0.002 is in the linear segment (12.92 * 0.002 * 255 = 6.59); values outside 0..1 are clamped.
-    [InlineData("0.002, 1.5, -0.1, 1.2", 7, 255, 0, 255)]
-    public void GlbViewerImporter_ParsesBinaryGltf(string baseColorFactor, byte r, byte g, byte b, byte a)
+    [InlineData("0.002, 1.5, -0.1, 1.2", "BLEND", null, 7, 255, 0, 255)]
+    public void GlbViewerImporter_ParsesBinaryGltf(string? baseColorFactor, string? alphaMode, double? alphaCutoff, byte r, byte g, byte b, byte a)
     {
         // Construct minimal valid GLB in memory
         // 3 vertices: (0,0,0), (1,0,0), (0,1,0) = 36 bytes float
@@ -769,6 +782,10 @@ public class JsonAndImportTests
         Buffer.BlockCopy(posBytes, 0, binBuffer, 0, 36);
         Buffer.BlockCopy(idxBytes, 0, binBuffer, 36, 8);
 
+        string pbrProperty = baseColorFactor is null ? "" : $$""", "pbrMetallicRoughness": { "baseColorFactor": [{{baseColorFactor}}] }""";
+        string alphaProperties = alphaMode is null ? "" : $""", "alphaMode": "{alphaMode}" """;
+        if (alphaCutoff is double cutoff)
+            alphaProperties += FormattableString.Invariant($""", "alphaCutoff": {cutoff:R}""");
         string json = $$"""
         {
           "asset": { "version": "2.0" },
@@ -787,7 +804,7 @@ public class JsonAndImportTests
               "primitives": [{ "attributes": { "POSITION": 0 }, "indices": 1, "material": 0 }]
             }
           ],
-          "materials": [{ "name": "Orange glass", "pbrMetallicRoughness": { "baseColorFactor": [{{baseColorFactor}}] } }]
+          "materials": [{ "name": "Orange glass"{{pbrProperty}}{{alphaProperties}} }]
         }
         """;
 
@@ -820,7 +837,8 @@ public class JsonAndImportTests
         bw.Flush();
         ms.Position = 0;
 
-        var scene = GlbViewerImporter.Load(ms, "Sample GLB").Scene;
+        var document = GlbViewerImporter.Load(ms, "Sample GLB");
+        var scene = document.Scene;
         Assert.Empty(scene.Validate());
         var model = Assert.Single(scene.Models);
         Assert.Equal(("model", "Sample GLB", "glb"), (model.Key, model.Name, model.SourceFormat));
@@ -833,8 +851,11 @@ public class JsonAndImportTests
         Assert.Equal(new Vector3d(1, 0, 0), geometry.Vertices[1]);
         var material = Assert.Single(scene.Materials);
         Assert.Equal((material.Id, (RgbaColor?)null), (mesh.MaterialId, mesh.Color));
-        // The base colour factor, alpha once: RGB through the sRGB transfer function, alpha linear.
+        // RGB through the sRGB transfer function, constant alpha interpreted by the material mode.
         Assert.Equal(new RgbaColor(r, g, b, a), material.Color);
+        var view = ViewerHtml.Export(document);
+        var payloadMaterial = view.Meta.GetProperty("materials")[(int)Assert.Single(view.Instances("material"))];
+        Assert.Equal(a / 255.0, payloadMaterial.GetProperty("opacity").GetDouble(), 12);
 
         // Without a scene graph the element is named after the mesh.
         var element = Assert.Single(scene.Elements);
