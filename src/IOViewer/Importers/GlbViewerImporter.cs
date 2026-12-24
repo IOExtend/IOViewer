@@ -115,6 +115,7 @@ public static class GlbViewerImporter
 
         // Parse Materials
         var materials = new List<SceneMaterial>();
+        var linearBaseColors = new List<Vector3d>();
         if (root.TryGetProperty("materials", out var materialsEl))
         {
             int matIdx = 0;
@@ -126,16 +127,19 @@ public static class GlbViewerImporter
                     Name = matEl.TryGetProperty("name", out var mn) ? mn.GetString() ?? "Material" : $"Material {matIdx}"
                 };
 
+                var linearBaseColor = new Vector3d(1, 1, 1);
                 if (matEl.TryGetProperty("pbrMetallicRoughness", out var pbr))
                 {
                     if (pbr.TryGetProperty("baseColorFactor", out var bcf) && bcf.GetArrayLength() >= 4)
                     {
                         // glTF's factor is linear; a scene colour has sRGB channels and a straight linear alpha.
                         var arr = bcf.EnumerateArray().ToArray();
-                        mat.Color = new RgbaColor(Srgb(arr[0].GetDouble()), Srgb(arr[1].GetDouble()), Srgb(arr[2].GetDouble()), Byte(arr[3].GetDouble()));
+                        linearBaseColor = new Vector3d(arr[0].GetDouble(), arr[1].GetDouble(), arr[2].GetDouble());
+                        mat.Color = new RgbaColor(Srgb(linearBaseColor.X), Srgb(linearBaseColor.Y), Srgb(linearBaseColor.Z), Byte(arr[3].GetDouble()));
                     }
                 }
                 materials.Add(mat);
+                linearBaseColors.Add(linearBaseColor);
                 doc.Materials.Add(mat);
             }
         }
@@ -169,6 +173,13 @@ public static class GlbViewerImporter
                     continue;
                 }
 
+                int? matId = null;
+                if (prim.TryGetProperty("material", out var mProp))
+                {
+                    int mid = mProp.GetInt32();
+                    if (mid >= 0 && mid < materials.Count) matId = mid;
+                }
+
                 if (!geometryIds.TryGetValue((meshIndex, primIndex), out int? geometryId))
                 {
                     var positions = ReadVec3Accessor(posAccIdx.GetInt32(), accessors, bufferViews, binBuffer, ref implicitBytesRemaining);
@@ -199,6 +210,15 @@ public static class GlbViewerImporter
                         }
 
                         geometryId = doc.Geometries.Count;
+                        if (topology == SceneTopology.Points && attrs.TryGetProperty("COLOR_0", out var colorAccIdx))
+                        {
+                            // Point payload colors are sRGB bytes and the point renderer uses a white multiplier.
+                            // Bake the unchanged linear material factor into the glTF vertex RGB before encoding.
+                            var factor = matId is int materialIndex ? linearBaseColors[materialIndex] : new Vector3d(1, 1, 1);
+                            viewer.PointColors[geometryId.Value] = ReadPointColors(colorAccIdx.GetInt32(), positions.Count,
+                                factor, accessors, bufferViews, binBuffer, ref implicitBytesRemaining);
+                        }
+
                         doc.Geometries.Add(new SceneGeometry
                         {
                             Id = geometryId.Value,
@@ -213,13 +233,6 @@ public static class GlbViewerImporter
                 }
 
                 if (geometryId is null) continue;
-
-                int? matId = null;
-                if (prim.TryGetProperty("material", out var mProp))
-                {
-                    int mid = mProp.GetInt32();
-                    if (mid >= 0 && mid < materials.Count) matId = mid;
-                }
 
                 if (element is null)
                 {
@@ -413,6 +426,53 @@ public static class GlbViewerImporter
                 BinaryPrimitives.ReadSingleLittleEndian(data.AsSpan(offset, 4)),
                 BinaryPrimitives.ReadSingleLittleEndian(data.AsSpan(offset + 4, 4)),
                 BinaryPrimitives.ReadSingleLittleEndian(data.AsSpan(offset + 8, 4))));
+    }
+
+    private static byte[] ReadPointColors(int accIndex, int vertexCount, Vector3d factor,
+        JsonElement[] accessors, JsonElement[] bufferViews, byte[] bin, ref long implicitBytesRemaining)
+    {
+        if (accIndex < 0 || accIndex >= accessors.Length)
+            throw new InvalidDataException("glTF point color accessor is missing.");
+        var accessor = accessors[accIndex];
+        if (accessor.GetProperty("count").GetInt32() != vertexCount)
+            throw new InvalidDataException("glTF point color count does not match its positions.");
+        int components = accessor.GetProperty("type").GetString() switch
+        {
+            "VEC3" => 3,
+            "VEC4" => 4,
+            _ => throw new InvalidDataException("glTF point colors require VEC3 or VEC4."),
+        };
+        int componentType = accessor.GetProperty("componentType").GetInt32();
+        bool normalized = accessor.TryGetProperty("normalized", out var flag) && flag.GetBoolean();
+        int width = componentType switch
+        {
+            5121 when normalized => 1,
+            5123 when normalized => 2,
+            5126 => 4,
+            _ => throw new NotSupportedException("glTF point colors require float or normalized unsigned byte/short values."),
+        };
+
+        // The point payload has RGB only; a VEC4's alpha is not a separate point channel.
+        var samples = ReadAccessor(accessor, bufferViews, bin, width * components, useStride: true,
+            ref implicitBytesRemaining, (data, offset) => new RgbaColor(
+                Srgb(ReadComponent(data, offset) * factor.X),
+                Srgb(ReadComponent(data, offset + width) * factor.Y),
+                Srgb(ReadComponent(data, offset + 2 * width) * factor.Z)));
+        var colors = new byte[checked(samples.Count * 3)];
+        for (int i = 0; i < samples.Count; i++)
+        {
+            colors[3 * i] = samples[i].R;
+            colors[3 * i + 1] = samples[i].G;
+            colors[3 * i + 2] = samples[i].B;
+        }
+        return colors;
+
+        double ReadComponent(byte[] data, int offset) => componentType switch
+        {
+            5121 => data[offset] / 255.0,
+            5123 => BinaryPrimitives.ReadUInt16LittleEndian(data.AsSpan(offset, 2)) / 65535.0,
+            _ => Math.Clamp(BinaryPrimitives.ReadSingleLittleEndian(data.AsSpan(offset, 4)), 0, 1),
+        };
     }
 
     private static List<int> ReadIndicesAccessor(
