@@ -146,10 +146,10 @@ public static class GlbViewerImporter
                     ? alphaModeEl.GetString() : "OPAQUE";
                 byte opacity = alphaMode switch
                 {
-                    "OPAQUE" => 255,
+                    "BLEND" => Byte(alpha),
                     "MASK" => Math.Clamp(alpha, 0, 1) >= (matEl.TryGetProperty("alphaCutoff", out var cutoff) ? cutoff.GetDouble() : 0.5)
                         ? (byte)255 : (byte)0,
-                    _ => Byte(alpha)
+                    _ => 255
                 };
                 mat.Color = mat.Color with { A = opacity };
                 materials.Add(mat);
