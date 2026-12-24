@@ -88,6 +88,62 @@ public class ObjNormalTests
         Assert.Equal([Vector3d.UnitZ, Vector3d.UnitZ, Vector3d.UnitZ, Vector3d.UnitZ], mesh.Normals);
     }
 
+    [Fact]
+    public void IdenticalNormalizedDirectionsShareCornersAcrossNormalRecords()
+    {
+        const string obj = """
+            v 0 0 0
+            v 1 0 0
+            v 1 1 0
+            v 0 1 0
+            vn 0 0 1
+            vn 0 0 3
+            f 1//1 2//1 3//1
+            f 1//-1 3//-1 4//-1
+            """;
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(obj));
+        using var control = new MemoryStream(Encoding.UTF8.GetBytes(obj.Replace("//-1", "//1", StringComparison.Ordinal)));
+        var document = ObjViewerImporter.Load(stream);
+        var expected = ObjViewerImporter.Load(control);
+        var mesh = Assert.Single(document.Scene.Geometries);
+        var expectedMesh = Assert.Single(expected.Scene.Geometries);
+        Assert.Equal(4, mesh.Vertices.Count);
+        Assert.Equal([0, 1, 2, 0, 2, 3], mesh.Indices);
+        Assert.Equal(expectedMesh.Vertices, mesh.Vertices);
+        Assert.Equal(expectedMesh.Normals, mesh.Normals);
+        var html = ViewerHtml.Export(document);
+        var reference = ViewerHtml.Export(expected);
+        var g = Assert.Single(html.Geometries.EnumerateArray());
+        var r = Assert.Single(reference.Geometries.EnumerateArray());
+        Assert.Equal(reference.Normals(r), html.Normals(g));
+    }
+
+    [Fact]
+    public void DistinctVertexRecordsAndNearbyDirectionsStayDistinct()
+    {
+        const string obj = """
+            v 0 0 0
+            v 1 0 0
+            v 0 1 0
+            v 0 0 0
+            vn 0 0 1
+            vn 0 0 2
+            vn 0.000001 0 1
+            f 1//1 2//1 3//1
+            f 4//2 2//2 3//2
+            f 1//3 2//3 3//3
+            """;
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(obj));
+        var mesh = Assert.Single(ObjViewerImporter.Load(stream).Scene.Geometries);
+        Assert.Equal(7, mesh.Vertices.Count);
+        Assert.Equal([0, 1, 2, 3, 1, 2, 4, 5, 6], mesh.Indices);
+        Assert.Equal(mesh.Vertices[0], mesh.Vertices[3]);
+        Assert.Equal(mesh.Vertices[0], mesh.Vertices[4]);
+        Assert.NotNull(mesh.Normals);
+        Assert.Equal(mesh.Normals[0], mesh.Normals[3]);
+        Assert.NotEqual(mesh.Normals[0], mesh.Normals[4]);
+    }
+
     [Theory]
     [InlineData("1 2 3")]
     [InlineData("1//1 2 3//1")]
