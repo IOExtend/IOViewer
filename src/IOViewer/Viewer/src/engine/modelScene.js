@@ -483,7 +483,7 @@ export class ModelScene {
     return this._slotInstance[slot];
   }
 
-  // Picking uses every shown triangle. Section stencils use the same ranges as the visible frame.
+  // Picking uses shown triangles with nonzero authored opacity. Section stencils use the same ranges as the visible frame.
   withMaterial(material, fn, { pickCamera = null, section = false } = {}) {
     this._picking = !section;
     if (pickCamera && this._pickBounds && this._units.length > this._chunkCount) {
@@ -1260,7 +1260,7 @@ export class ModelScene {
   // except while picking (faces are picked, as before).
   _showUnit(unit) {
     const wire = this._mode === 'wireframe' && !this._picking;
-    unit.mesh.visible = unit.shown > 0 && !wire;
+    unit.mesh.visible = unit.shown > 0 && !wire && (!this._picking || unit.bucket.opacity > 0);
     if (unit.lines) unit.lines.visible = unit.shown > 0 && wire;
   }
 
