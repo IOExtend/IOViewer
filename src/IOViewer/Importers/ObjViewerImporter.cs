@@ -8,7 +8,8 @@ namespace IOViewer.Importers;
 /// <summary>
 /// Imports Wavefront OBJ models (.obj) into a ViewerDocument whose scene has one model: each object or group
 /// (<c>o</c>/<c>g</c>) becomes one element drawn by one geometry per topology (faces, lines and points),
-/// containing only the vertices its primitives use, without changing the up axis. Material (<c>.mtl</c>) files are not read.
+/// containing only the vertices its primitives use, without changing the up axis. Complete face corner normals
+/// are retained. Material (<c>.mtl</c>) files are not read.
 /// </summary>
 public static class ObjViewerImporter
 {
@@ -31,7 +32,8 @@ public static class ObjViewerImporter
         using var reader = new StreamReader(stream, System.Text.Encoding.UTF8);
 
         var vertices = new List<Vector3d>();
-        var meshIndices = new List<int>();
+        var normals = new List<Vector3d>();
+        var meshIndices = new List<Corner>();
         var lineIndices = new List<int>();
         var pointIndices = new List<int>();
         var currentMeshName = "DefaultMesh";
@@ -49,10 +51,10 @@ public static class ObjViewerImporter
             int tokenEnd = trimmed.AsSpan().IndexOfAny(' ', '\t');
             var kind = tokenEnd < 0 ? trimmed.AsSpan() : trimmed.AsSpan(0, tokenEnd);
             // The trailing continuation marker can immediately follow a keyword.
-            if (tokenEnd < 0 && kind.Length == 2 && kind[1] == '\\')
-                kind = kind[..1];
+            if (tokenEnd < 0 && kind.EndsWith("\\"))
+                kind = kind[..^1];
             bool named = kind.SequenceEqual("o") || kind.SequenceEqual("g");
-            bool numeric = kind.SequenceEqual("v") || kind.SequenceEqual("f") ||
+            bool numeric = kind.SequenceEqual("v") || kind.SequenceEqual("vn") || kind.SequenceEqual("f") ||
                 kind.SequenceEqual("l") || kind.SequenceEqual("p");
             if (!named && !numeric) continue;
 
@@ -64,9 +66,13 @@ public static class ObjViewerImporter
                 case "v":
                     if (TryParseVector(parts, out var vertex)) vertices.Add(vertex);
                     break;
+                case "vn":
+                    // Keep the normal record's index even if it cannot supply a direction.
+                    normals.Add(TryParseVector(parts, out var normal) ? NormalizeDirection(normal) : Vector3d.Zero);
+                    break;
                 case "f":
                     if (parts.Length >= 4)
-                        AddFace(parts, vertices, meshIndices);
+                        AddFace(parts, vertices, normals.Count, meshIndices);
                     break;
                 case "l":
                     // Each adjacent pair of vertices is one line segment.
@@ -107,57 +113,70 @@ public static class ObjViewerImporter
 
             int id = ++elementCounter;
             doc.Elements.Add(new SceneElement { Id = id, ModelId = 1, Name = currentMeshName, Category = "OBJ" });
-            AddGeometry(meshIndices, SceneTopology.Triangles, "face", id);
-            AddGeometry(lineIndices, SceneTopology.Lines, "line", id);
-            AddGeometry(pointIndices, SceneTopology.Points, "point", id);
+            // SceneGeometry normals are all-or-none. Retain the existing position-only result
+            // when any face corner does not supply a usable normal.
+            bool hasNormals = meshIndices.All(c =>
+                (uint)c.Normal < (uint)normals.Count && normals[c.Normal] != Vector3d.Zero);
+            if (hasNormals)
+                AddGeometry(meshIndices.Count, i => meshIndices[i], static c => c.Vertex, c => normals[c.Normal], SceneTopology.Triangles, "face", id);
+            else
+                AddGeometry(meshIndices.Count, i => meshIndices[i].Vertex, static v => v, null, SceneTopology.Triangles, "face", id);
+            AddGeometry(lineIndices.Count, i => lineIndices[i], static v => v, null, SceneTopology.Lines, "line", id);
+            AddGeometry(pointIndices.Count, i => pointIndices[i], static v => v, null, SceneTopology.Points, "point", id);
+            meshIndices.Clear();
+            lineIndices.Clear();
+            pointIndices.Clear();
         }
 
-        void AddGeometry(List<int> primitiveIndices, SceneTopology topology, string primitiveName, int elementId)
+        void AddGeometry<T>(int count, Func<int, T> keyAt, Func<T, int> vertexOf, Func<T, Vector3d>? normalOf,
+            SceneTopology topology, string primitiveName, int elementId) where T : notnull
         {
-            if (primitiveIndices.Count == 0) return;
+            if (count == 0) return;
 
             // Compact each topology independently, keeping only the vertices its primitives use.
             var meshVertices = new List<Vector3d>();
-            var localIndex = new Dictionary<int, int>();
-            var indices = new int[primitiveIndices.Count];
+            var meshNormals = normalOf is not null ? new List<Vector3d>() : null;
+            var localIndex = new Dictionary<T, int>();
+            var indices = new int[count];
             for (int i = 0; i < indices.Length; i++)
             {
-                int v = primitiveIndices[i];
+                var key = keyAt(i);
+                int v = vertexOf(key);
                 if (v >= vertices.Count)
                 {
                     throw new InvalidDataException($"OBJ object '{currentMeshName}': {primitiveName} vertex {v + 1} is outside the {vertices.Count} vertices read so far.");
                 }
 
-                if (!localIndex.TryGetValue(v, out int local))
+                if (!localIndex.TryGetValue(key, out int local))
                 {
                     local = meshVertices.Count;
-                    localIndex.Add(v, local);
+                    localIndex.Add(key, local);
                     meshVertices.Add(vertices[v]);
+                    if (normalOf is not null) meshNormals!.Add(normalOf(key));
                 }
                 indices[i] = local;
             }
 
             int geometryId = doc.Geometries.Count + 1;
-            doc.Geometries.Add(new SceneGeometry { Id = geometryId, Topology = topology, Vertices = meshVertices, Indices = indices });
+            doc.Geometries.Add(new SceneGeometry { Id = geometryId, Topology = topology, Vertices = meshVertices, Indices = indices, Normals = meshNormals });
             doc.Instances.Add(new SceneInstance { ElementId = elementId, GeometryId = geometryId, Color = new RgbaColor(180, 180, 180), Name = currentMeshName });
-            primitiveIndices.Clear();
         }
     }
 
-    // Match IOScene.Formats' bounded triangulation path, retaining this importer's position-only corners.
+    // Match IOScene.Formats' bounded triangulation path, keeping the original face corner attributes.
     private const int MaxEarClippingVertices = 256;
 
-    private static void AddFace(string[] parts, List<Vector3d> vertices, List<int> indices)
+    private static void AddFace(string[] parts, List<Vector3d> vertices, int normalCount, List<Corner> indices)
     {
         int count = parts.Length - 1;
         if (count is > 3 and <= MaxEarClippingVertices)
         {
-            Span<int> face = stackalloc int[count];
+            Span<Corner> face = stackalloc Corner[count];
             bool allResolved = true;
             for (int i = 0; i < count; i++)
             {
-                face[i] = ParseVertexReference(parts[i + 1], vertices.Count);
-                allResolved &= (uint)face[i] < (uint)vertices.Count;
+                face[i] = ParseCorner(parts[i + 1], vertices.Count, normalCount);
+                allResolved &= (uint)face[i].Vertex < (uint)vertices.Count;
             }
 
             if (allResolved && TryAddConcaveFace(face, vertices, indices)) return;
@@ -167,33 +186,33 @@ public static class ObjViewerImporter
         }
 
         // Preserve the original fan for triangles, large faces and the fallback path.
-        int first = ParseVertexReference(parts[1], vertices.Count);
-        int previous = ParseVertexReference(parts[2], vertices.Count);
+        var first = ParseCorner(parts[1], vertices.Count, normalCount);
+        var previous = ParseCorner(parts[2], vertices.Count, normalCount);
         for (int i = 3; i < parts.Length; i++)
         {
-            int current = ParseVertexReference(parts[i], vertices.Count);
+            var current = ParseCorner(parts[i], vertices.Count, normalCount);
             AddTriangle(first, previous, current, indices);
             previous = current;
         }
     }
 
-    private static void AddTriangle(int first, int second, int third, List<int> indices)
+    private static void AddTriangle(Corner first, Corner second, Corner third, List<Corner> indices)
     {
-        if (first < 0 || second < 0 || third < 0) return;
+        if (first.Vertex < 0 || second.Vertex < 0 || third.Vertex < 0) return;
         indices.Add(first);
         indices.Add(second);
         indices.Add(third);
     }
 
-    private static bool TryAddConcaveFace(ReadOnlySpan<int> face, List<Vector3d> vertices, List<int> indices)
+    private static bool TryAddConcaveFace(ReadOnlySpan<Corner> face, List<Vector3d> vertices, List<Corner> indices)
     {
         int count = face.Length;
         // Sum the signed area vectors locally, then drop the dominant normal axis.
         // The original 3D positions and the face's authored order are used for output.
-        var origin = vertices[face[0]];
+        var origin = vertices[face[0].Vertex];
         var normal = Vector3d.Zero;
         for (int i = 1; i < count - 1; i++)
-            normal += Vector3d.Cross(vertices[face[i]] - origin, vertices[face[i + 1]] - origin);
+            normal += Vector3d.Cross(vertices[face[i].Vertex] - origin, vertices[face[i + 1].Vertex] - origin);
 
         double nx = Math.Abs(normal.X), ny = Math.Abs(normal.Y), nz = Math.Abs(normal.Z);
         double dominant = Math.Max(nx, Math.Max(ny, nz));
@@ -204,7 +223,7 @@ public static class ObjViewerImporter
         Span<(double X, double Y)> points = stackalloc (double, double)[count];
         for (int i = 0; i < count; i++)
         {
-            var v = vertices[face[i]] - origin;
+            var v = vertices[face[i].Vertex] - origin;
             points[i] = axis == 0 ? (v.Y, v.Z) : axis == 1 ? (v.Z, v.X) : (v.X, v.Y);
         }
 
@@ -216,7 +235,7 @@ public static class ObjViewerImporter
         // Buffer the result: a face that cannot be clipped still follows the original fallback,
         // without leaving partial triangles in the mesh.
         Span<int> ring = stackalloc int[count];
-        Span<int> triangles = stackalloc int[(count - 2) * 3];
+        Span<Corner> triangles = stackalloc Corner[(count - 2) * 3];
         for (int i = 0; i < count; i++) ring[i] = i;
         int written = 0;
         for (int remaining = count; remaining > 3; remaining--)
@@ -301,6 +320,25 @@ public static class ObjViewerImporter
 
         vector = default;
         return false;
+    }
+
+    private readonly record struct Corner(int Vertex, int Normal);
+
+    private static Corner ParseCorner(string token, int vertexCount, int normalCount)
+    {
+        int firstSlash = token.IndexOf('/');
+        int secondSlash = firstSlash < 0 ? -1 : token.IndexOf('/', firstSlash + 1);
+        int normal = secondSlash < 0 ? -1 : ParseVertexReference(token[(secondSlash + 1)..], normalCount);
+        // Resolve relative references at the face, rather than at the end of the object.
+        if ((uint)normal >= (uint)normalCount) normal = -1;
+        return new Corner(ParseVertexReference(token, vertexCount), normal);
+    }
+
+    private static Vector3d NormalizeDirection(Vector3d normal)
+    {
+        double scale = Math.Max(Math.Abs(normal.X), Math.Max(Math.Abs(normal.Y), Math.Abs(normal.Z)));
+        if (!(scale > 0) || !double.IsFinite(scale)) return Vector3d.Zero;
+        return new Vector3d(normal.X / scale, normal.Y / scale, normal.Z / scale).Normalized();
     }
 
     private static int ParseVertexReference(string token, int totalVerts)
