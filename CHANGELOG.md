@@ -17,6 +17,9 @@ API between minor releases.
 
 ### Changed
 
+- OBJ face compaction shares corners with the same source vertex and identical normalized direction,
+  even when the normal records differ. Distinct directions and vertex records remain separate.
+
 - The HTML and clustered mesh exporters read the vertices, indices, normals and texture coordinates of each geometry once
   while they validate it and measure the scene bounds, and copy the lists they write to arrays once, so scenes that keep
   geometry in scratch storage are read far less often. The pages written are unchanged.
