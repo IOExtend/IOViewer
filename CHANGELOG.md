@@ -30,7 +30,7 @@ API between minor releases.
 
 ### Fixed
 
-- Interpret GLB constant material alpha using OPAQUE, BLEND and MASK (with alphaCutoff) instead of always blending; texture and vertex alpha masking remain unsupported.
+- Interpret GLB constant material alpha using OPAQUE, BLEND and MASK (with alphaCutoff) instead of always blending; texture and vertex alpha masking remain unsupported. Fully transparent triangles no longer intercept picks.
 - Keep GLB point primitive RGB from COLOR_0 in the viewer and JSON, including indexed point order and linear material color factors.
   A point primitive whose COLOR_0 accessor is missing, has a count that differs from POSITION, is not VEC3 or VEC4, or uses an
   unsupported component type (including non-normalized integer colors) is rejected with an error.

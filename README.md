@@ -36,7 +36,9 @@ Built clean-room under the [IOExtend](https://github.com/IOExtend) organization.
   - saved viewpoints with a viewpoint tour, clash results, a 4D schedule player and linked-file visibility, each shown only when the document has that data.
 - Imports binary glTF 2.0 (`.glb`), Wavefront OBJ (`.obj`), and JSON: viewer JSON, IOScene scene files and IOViewer 0.1/0.2 snapshots.
   GLB import preserves point, line and triangle primitives, including loops, strips and triangle fans.
-  Material opacity follows glTF OPAQUE (default), BLEND and constant-factor MASK modes; texture and vertex alpha masking are not supported.
+  Material opacity follows glTF OPAQUE (default, also used for unknown modes), BLEND and constant-factor MASK modes.
+  Texture and vertex alpha masking are not supported; line rendering uses only global opacity.
+  Fully transparent triangle materials do not intercept 3D clicks; their elements remain in the model tree.
   Point primitives retain RGB from float or normalized unsigned byte/short COLOR_0, multiplied by the base color factor; per-point alpha and mesh/line vertex colors are not supported.
 - Displays point clouds with source RGB when available and a top-down minimap. The CLI includes Leica LGSx camera panoramas, legacy Leica LGS JPEG XR panoramas on Windows, FARO FLS colour panoramas and registered sets of E57 camera images. Select a station or use **Open photo panorama…** at the bottom of the minimap.
 
