@@ -118,7 +118,13 @@ public static class ObjViewerImporter
             bool hasNormals = meshIndices.All(c =>
                 (uint)c.Normal < (uint)normals.Count && normals[c.Normal] != Vector3d.Zero);
             if (hasNormals)
-                AddGeometry(meshIndices.Count, i => meshIndices[i], static c => c.Vertex, c => normals[c.Normal], SceneTopology.Triangles, "face", id);
+            {
+                // Different OBJ normal records can describe exactly the same normalized direction.
+                // Compact those corners without welding distinct vertex records or real normal seams.
+                AddGeometry(meshIndices.Count,
+                    i => (meshIndices[i].Vertex, Direction: normals[meshIndices[i].Normal]),
+                    static c => c.Vertex, static c => c.Direction, SceneTopology.Triangles, "face", id);
+            }
             else
                 AddGeometry(meshIndices.Count, i => meshIndices[i].Vertex, static v => v, null, SceneTopology.Triangles, "face", id);
             AddGeometry(lineIndices.Count, i => lineIndices[i], static v => v, null, SceneTopology.Lines, "line", id);
