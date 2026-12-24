@@ -400,6 +400,26 @@ test('cell wireframe: three\'s wireframe over the cell\'s geometry and matrices;
   assert.deepEqual([m.opacity, m.transparent, m.depthWrite, m.clipIntersection, m.clippingPlanes.length], [0.5, true, false, true, 1]);
 });
 
+test('fully transparent material cannot occlude the pick pass in merged or instanced geometry', () => {
+  const materials = [0, 0.25, 1].map((opacity) => ({ color: [0.2, 0.4, 0.6], opacity, texture: null }));
+  for (const options of [{}, INSTANCED]) {
+    const scene = model([{ x: 0 }, { x: 0, material: 1 }, { x: 0, material: 2 }], { materials, options });
+    const meshes = [0, 1, 2].map(i => scene.instance(i).mesh);
+    assert.equal(new Set(meshes).size, 3);
+    const pick = new THREE.MeshBasicMaterial();
+    scene.withMaterial(pick, () => assert.deepEqual(meshes.map(m => m.visible), [false, true, true]));
+    assert.deepEqual(meshes.map(m => m.visible), [true, true, true]);
+    // Preserve the model-tree state and picking through the global opacity slider.
+    assert.ok(scene.isInstanceVisible(0));
+    scene.setOpacity(0);
+    scene.withMaterial(pick, () => assert.deepEqual(meshes.map(m => m.visible), [false, true, true]));
+    scene.setVisible([2], false);
+    scene.withMaterial(pick, () => assert.deepEqual(meshes.map(m => m.visible), [false, true, false]));
+    scene.setDisplayMode('wireframe');
+    scene.withMaterial(pick, () => assert.deepEqual(meshes.map(m => m.visible), [false, true, false]));
+  }
+});
+
 test('a pick draws only through the last cell slot intersecting its tile, in original order', () => {
   const scene = model([{ x: 0 }, { x: 4 }, { x: 8 }, { x: 12 }], { options: { ...INSTANCED, cellExtent: 1 } });
   const { mesh } = scene.instance(0);
