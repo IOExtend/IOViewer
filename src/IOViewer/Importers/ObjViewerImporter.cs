@@ -64,7 +64,10 @@ public static class ObjViewerImporter
             switch (parts[0])
             {
                 case "v":
-                    if (TryParseVector(parts, out var vertex)) vertices.Add(vertex);
+                    // Dropping the record would shift every later face index onto the wrong vertex.
+                    if (!TryParseVector(parts, out var vertex))
+                        throw new InvalidDataException($"OBJ vertex record {vertices.Count + 1} cannot be read.");
+                    vertices.Add(vertex);
                     break;
                 case "vn":
                     // Keep the normal record's index even if it cannot supply a direction.

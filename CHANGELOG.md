@@ -35,6 +35,8 @@ API between minor releases.
   `NotSupportedException` instead of misread geometry or a misleading buffer error.
 - GLB import accepts exact integer values in decimal and exponent notation for standard scene, primitive and accessor fields,
   without rounding fractional values to integer indices or changing the private element ID convention.
+- OBJ import rejects a `v` record it cannot read with `InvalidDataException` instead of dropping it, which made every
+  later face use the wrong vertices.
 - Interpret GLB constant material alpha using OPAQUE, BLEND and MASK (with alphaCutoff) instead of always blending; texture and vertex alpha masking remain unsupported. Fully transparent triangles no longer intercept picks.
 - Keep GLB point primitive RGB from COLOR_0 in the viewer and JSON, including indexed point order and linear material color factors.
   A point primitive whose COLOR_0 accessor is missing, has a count that differs from POSITION, is not VEC3 or VEC4, or uses an
