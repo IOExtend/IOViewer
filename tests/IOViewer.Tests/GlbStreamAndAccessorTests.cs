@@ -45,6 +45,17 @@ public class GlbStreamAndAccessorTests
         Assert.Contains("POSITION", error.Message);
     }
 
+    [Fact]
+    public void Load_RejectsNormalsThatAreNotFloatVec3()
+    {
+        // float positions with normalized byte normals, as KHR_mesh_quantization writes them
+        const string byteNormals = """{"bufferView":0,"componentType":5120,"normalized":true,"count":3,"type":"VEC3"}""";
+        using var glb = Glb(FloatPositions, FloatTriangle(), byteNormals);
+
+        var error = Assert.Throws<NotSupportedException>(() => GlbViewerImporter.Load(glb));
+        Assert.Contains("NORMAL", error.Message);
+    }
+
     private static byte[] FloatTriangle()
     {
         using var bin = new MemoryStream();
@@ -55,15 +66,17 @@ public class GlbStreamAndAccessorTests
         return bin.ToArray();
     }
 
-    private static MemoryStream Glb(string positionAccessor, byte[] bin)
+    private static MemoryStream Glb(string positionAccessor, byte[] bin, string? normalAccessor = null)
     {
+        string accessors = normalAccessor is null ? positionAccessor : positionAccessor + "," + normalAccessor;
+        string attributes = normalAccessor is null ? "\"POSITION\":0" : "\"POSITION\":0,\"NORMAL\":1";
         string json = $$$"""
             {
               "asset":{"version":"2.0"},
               "buffers":[{"byteLength":{{{bin.Length}}}}],
               "bufferViews":[{"buffer":0,"byteLength":{{{bin.Length}}},"target":34962}],
-              "accessors":[{{{positionAccessor}}}],
-              "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+              "accessors":[{{{accessors}}}],
+              "meshes":[{"primitives":[{"attributes":{{{{attributes}}}}}]}],
               "nodes":[{"mesh":0}],"scenes":[{"nodes":[0]}],"scene":0
             }
             """;
