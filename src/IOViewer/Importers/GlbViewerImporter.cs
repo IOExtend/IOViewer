@@ -64,9 +64,11 @@ public static class GlbViewerImporter
         byte[] jsonBytes = reader.ReadBytes((int)jsonChunkLength);
         string jsonText = Encoding.UTF8.GetString(jsonBytes);
 
-        // Chunk 1: BIN (optional)
+        // Chunk 1: BIN (optional). The bytes read so far are counted rather than taken from the stream's position,
+        // which a forward-only stream does not have and which a stream that starts mid-file offsets.
+        long consumed = 12 + 8 + (long)jsonChunkLength;
         byte[] binBuffer = [];
-        if (stream.Position < totalLength)
+        if (consumed < totalLength)
         {
             uint binChunkLength = reader.ReadUInt32();
             uint binChunkType = reader.ReadUInt32();
@@ -196,7 +198,7 @@ public static class GlbViewerImporter
 
                 if (!geometryIds.TryGetValue((meshIndex, primIndex), out int? geometryId))
                 {
-                    var positions = ReadVec3Accessor(posAccIdx.GetInt32(), accessors, bufferViews, binBuffer, ref implicitBytesRemaining);
+                    var positions = ReadVec3Accessor("POSITION", posAccIdx.GetInt32(), accessors, bufferViews, binBuffer, ref implicitBytesRemaining);
                     if (positions.Count == 0)
                     {
                         geometryId = null;
@@ -220,7 +222,7 @@ public static class GlbViewerImporter
                         List<Vector3d>? normals = null;
                         if (attrs.TryGetProperty("NORMAL", out var normAccIdx))
                         {
-                            normals = ReadVec3Accessor(normAccIdx.GetInt32(), accessors, bufferViews, binBuffer, ref implicitBytesRemaining);
+                            normals = ReadVec3Accessor("NORMAL", normAccIdx.GetInt32(), accessors, bufferViews, binBuffer, ref implicitBytesRemaining);
                         }
 
                         geometryId = doc.Geometries.Count;
@@ -431,11 +433,20 @@ public static class GlbViewerImporter
         return v;
     }
 
-    private static List<Vector3d> ReadVec3Accessor(
+    private static List<Vector3d> ReadVec3Accessor(string attribute,
         int accIndex, JsonElement[] accessors, JsonElement[] bufferViews, byte[] bin, ref long implicitBytesRemaining)
     {
         if (accIndex < 0 || accIndex >= accessors.Length) return [];
-        return ReadAccessor(accessors[accIndex], bufferViews, bin, 12, useStride: true, ref implicitBytesRemaining,
+        var accessor = accessors[accIndex];
+
+        // Only float VEC3 values are read; quantized ones (KHR_mesh_quantization) would be read as floats.
+        bool isVec3 = accessor.TryGetProperty("type", out var type) && type.ValueEquals("VEC3");
+        bool isFloat = accessor.TryGetProperty("componentType", out var componentType)
+            && componentType.TryGetInt32(out int component) && component == 5126;
+        if (!isVec3 || !isFloat)
+            throw new NotSupportedException($"glTF {attribute} accessors must be float VEC3; quantized or other formats are not supported.");
+
+        return ReadAccessor(accessor, bufferViews, bin, 12, useStride: true, ref implicitBytesRemaining,
             static (data, offset) => new Vector3d(
                 BinaryPrimitives.ReadSingleLittleEndian(data.AsSpan(offset, 4)),
                 BinaryPrimitives.ReadSingleLittleEndian(data.AsSpan(offset + 4, 4)),

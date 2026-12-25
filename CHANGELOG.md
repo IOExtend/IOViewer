@@ -30,6 +30,9 @@ API between minor releases.
 
 ### Fixed
 
+- GLB import reads a forward-only stream and a stream that starts after other data; the BIN chunk was found from the
+  stream position. `POSITION` and `NORMAL` accessors that are not float VEC3, such as quantized ones, give a
+  `NotSupportedException` instead of misread geometry or a misleading buffer error.
 - Interpret GLB constant material alpha using OPAQUE, BLEND and MASK (with alphaCutoff) instead of always blending; texture and vertex alpha masking remain unsupported. Fully transparent triangles no longer intercept picks.
 - Keep GLB point primitive RGB from COLOR_0 in the viewer and JSON, including indexed point order and linear material color factors.
   A point primitive whose COLOR_0 accessor is missing, has a count that differs from POSITION, is not VEC3 or VEC4, or uses an
