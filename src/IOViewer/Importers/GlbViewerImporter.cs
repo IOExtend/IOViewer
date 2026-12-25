@@ -97,7 +97,7 @@ public static class GlbViewerImporter
         int sceneIndex = 0;
         if (root.TryGetProperty("scene", out var defaultScene))
         {
-            if (defaultScene.ValueKind != JsonValueKind.Number || !defaultScene.TryGetInt32(out sceneIndex))
+            if (!TryGetGltfInt(defaultScene, out sceneIndex))
                 throw new InvalidDataException("glTF default scene index must be a 32-bit integer.");
             if (sceneIndex < 0 || !hasScenes || scenes.ValueKind != JsonValueKind.Array || sceneIndex >= scenes.GetArrayLength())
                 throw new InvalidDataException($"glTF default scene index {sceneIndex} does not reference a scene.");
@@ -192,13 +192,13 @@ public static class GlbViewerImporter
                 int? matId = null;
                 if (prim.TryGetProperty("material", out var mProp))
                 {
-                    int mid = mProp.GetInt32();
+                    int mid = ReadGltfInt(mProp, "primitive.material");
                     if (mid >= 0 && mid < materials.Count) matId = mid;
                 }
 
                 if (!geometryIds.TryGetValue((meshIndex, primIndex), out int? geometryId))
                 {
-                    var positions = ReadVec3Accessor("POSITION", posAccIdx.GetInt32(), accessors, bufferViews, binBuffer, ref implicitBytesRemaining);
+                    var positions = ReadVec3Accessor("POSITION", ReadGltfInt(posAccIdx, "POSITION accessor"), accessors, bufferViews, binBuffer, ref implicitBytesRemaining);
                     if (positions.Count == 0)
                     {
                         geometryId = null;
@@ -208,7 +208,7 @@ public static class GlbViewerImporter
                         List<int> indices;
                         if (prim.TryGetProperty("indices", out var indAccIdx))
                         {
-                            indices = ReadIndicesAccessor(indAccIdx.GetInt32(), accessors, bufferViews, binBuffer, ref implicitBytesRemaining);
+                            indices = ReadIndicesAccessor(ReadGltfInt(indAccIdx, "primitive.indices"), accessors, bufferViews, binBuffer, ref implicitBytesRemaining);
                         }
                         else
                         {
@@ -216,13 +216,13 @@ public static class GlbViewerImporter
                             for (int i = 0; i < positions.Count; i++) indices.Add(i);
                         }
 
-                        int mode = prim.TryGetProperty("mode", out var modeProp) ? modeProp.GetInt32() : 4;
+                        int mode = prim.TryGetProperty("mode", out var modeProp) ? ReadGltfInt(modeProp, "primitive.mode") : 4;
                         var (topology, drawIndices) = ExpandPrimitive(mode, indices);
 
                         List<Vector3d>? normals = null;
                         if (attrs.TryGetProperty("NORMAL", out var normAccIdx))
                         {
-                            normals = ReadVec3Accessor("NORMAL", normAccIdx.GetInt32(), accessors, bufferViews, binBuffer, ref implicitBytesRemaining);
+                            normals = ReadVec3Accessor("NORMAL", ReadGltfInt(normAccIdx, "NORMAL accessor"), accessors, bufferViews, binBuffer, ref implicitBytesRemaining);
                         }
 
                         geometryId = doc.Geometries.Count;
@@ -231,7 +231,7 @@ public static class GlbViewerImporter
                             // Point payload colors are sRGB bytes and the point renderer uses a white multiplier.
                             // Bake the unchanged linear material factor into the glTF vertex RGB before encoding.
                             var factor = matId is int materialIndex ? linearBaseColors[materialIndex] : new Vector3d(1, 1, 1);
-                            viewer.PointColors[geometryId.Value] = ReadPointColors(colorAccIdx.GetInt32(), positions.Count,
+                            viewer.PointColors[geometryId.Value] = ReadPointColors(ReadGltfInt(colorAccIdx, "COLOR_0 accessor"), positions.Count,
                                 factor, accessors, bufferViews, binBuffer, ref implicitBytesRemaining);
                         }
 
@@ -285,7 +285,7 @@ public static class GlbViewerImporter
                 // glTF node hierarchy is a strict tree: reaching a node twice (shared child, repeated root, cycle) is invalid.
                 var visited = new HashSet<int>();
                 var stack = new Stack<(int Node, Transform3d ParentWorld)>();
-                foreach (var rootNode in rootNodes.EnumerateArray().Reverse()) stack.Push((rootNode.GetInt32(), Transform3d.Identity));
+                foreach (var rootNode in rootNodes.EnumerateArray().Reverse()) stack.Push((ReadGltfInt(rootNode, "scene.nodes"), Transform3d.Identity));
 
                 while (stack.Count > 0)
                 {
@@ -310,13 +310,13 @@ public static class GlbViewerImporter
                     }
                     if (node.TryGetProperty("mesh", out var meshProp))
                     {
-                        Instantiate(meshProp.GetInt32(), world,
+                        Instantiate(ReadGltfInt(meshProp, "node.mesh"), world,
                             node.TryGetProperty("name", out var nodeName) ? nodeName.GetString() : null, sourceId);
                     }
 
                     if (node.TryGetProperty("children", out var children))
                     {
-                        foreach (var child in children.EnumerateArray().Reverse()) stack.Push((child.GetInt32(), world));
+                        foreach (var child in children.EnumerateArray().Reverse()) stack.Push((ReadGltfInt(child, "node.children"), world));
                     }
                 }
             }
@@ -442,7 +442,7 @@ public static class GlbViewerImporter
         // Only float VEC3 values are read; quantized ones (KHR_mesh_quantization) would be read as floats.
         bool isVec3 = accessor.TryGetProperty("type", out var type) && type.ValueEquals("VEC3");
         bool isFloat = accessor.TryGetProperty("componentType", out var componentType)
-            && componentType.TryGetInt32(out int component) && component == 5126;
+            && TryGetGltfInt(componentType, out int component) && component == 5126;
         if (!isVec3 || !isFloat)
             throw new NotSupportedException($"glTF {attribute} accessors must be float VEC3; quantized or other formats are not supported.");
 
@@ -459,7 +459,7 @@ public static class GlbViewerImporter
         if (accIndex < 0 || accIndex >= accessors.Length)
             throw new InvalidDataException("glTF point color accessor is missing.");
         var accessor = accessors[accIndex];
-        if (accessor.GetProperty("count").GetInt32() != vertexCount)
+        if (ReadGltfInt(accessor.GetProperty("count"), "accessor.count") != vertexCount)
             throw new InvalidDataException("glTF point color count does not match its positions.");
         int components = accessor.GetProperty("type").GetString() switch
         {
@@ -467,7 +467,7 @@ public static class GlbViewerImporter
             "VEC4" => 4,
             _ => throw new InvalidDataException("glTF point colors require VEC3 or VEC4."),
         };
-        int componentType = accessor.GetProperty("componentType").GetInt32();
+        int componentType = ReadGltfInt(accessor.GetProperty("componentType"), "accessor.componentType");
         bool normalized = accessor.TryGetProperty("normalized", out var flag) && flag.GetBoolean();
         int width = componentType switch
         {
@@ -505,7 +505,7 @@ public static class GlbViewerImporter
     {
         if (accIndex < 0 || accIndex >= accessors.Length) return [];
         var accessor = accessors[accIndex];
-        int width = IndexWidth(accessor.GetProperty("componentType").GetInt32());
+        int width = IndexWidth(ReadGltfInt(accessor.GetProperty("componentType"), "accessor.componentType"));
         if (width == 0) return [];
         return ReadAccessor(accessor, bufferViews, bin, width, useStride: false, ref implicitBytesRemaining,
             (data, offset) => (int)ReadIndex(data, offset, width));
@@ -514,7 +514,7 @@ public static class GlbViewerImporter
     private static List<T> ReadAccessor<T>(JsonElement accessor, JsonElement[] bufferViews, byte[] bin,
         int width, bool useStride, ref long implicitBytesRemaining, Func<byte[], int, T> read) where T : struct
     {
-        int count = accessor.GetProperty("count").GetInt32();
+        int count = ReadGltfInt(accessor.GetProperty("count"), "accessor.count");
         if (count <= 0 || count > Array.MaxLength)
             throw new InvalidDataException("Invalid glTF accessor count.");
 
@@ -523,8 +523,8 @@ public static class GlbViewerImporter
         bool hasBase = accessor.TryGetProperty("bufferView", out var viewIndex);
         if (hasBase)
         {
-            var view = GetBufferView(viewIndex.GetInt32(), bufferViews);
-            if (useStride && view.TryGetProperty("byteStride", out var bs)) stride = bs.GetInt32();
+            var view = GetBufferView(ReadGltfInt(viewIndex, "accessor.bufferView"), bufferViews);
+            if (useStride && view.TryGetProperty("byteStride", out var bs)) stride = ReadGltfInt(bs, "bufferView.byteStride");
             start = AccessorStart(accessor, view, bin.Length, count, width, stride);
         }
 
@@ -563,15 +563,15 @@ public static class GlbViewerImporter
     private static (int Count, int IndexStart, int IndexWidth, int ValueStart) ValidateSparse(
         JsonElement sparse, JsonElement[] bufferViews, byte[] bin, int accessorCount, int valueWidth)
     {
-        int count = sparse.GetProperty("count").GetInt32();
+        int count = ReadGltfInt(sparse.GetProperty("count"), "sparse.count");
         var indices = sparse.GetProperty("indices");
         var values = sparse.GetProperty("values");
-        int indexWidth = IndexWidth(indices.GetProperty("componentType").GetInt32());
+        int indexWidth = IndexWidth(ReadGltfInt(indices.GetProperty("componentType"), "sparse.indices.componentType"));
         if (indexWidth == 0 || count <= 0 || count > accessorCount)
             throw new InvalidDataException("Invalid glTF sparse accessor count or index component type.");
 
-        var indexView = GetBufferView(indices.GetProperty("bufferView").GetInt32(), bufferViews);
-        var valueView = GetBufferView(values.GetProperty("bufferView").GetInt32(), bufferViews);
+        var indexView = GetBufferView(ReadGltfInt(indices.GetProperty("bufferView"), "sparse.indices.bufferView"), bufferViews);
+        var valueView = GetBufferView(ReadGltfInt(values.GetProperty("bufferView"), "sparse.values.bufferView"), bufferViews);
         int indexStart = AccessorStart(indices, indexView, bin.Length, count, indexWidth, indexWidth);
         int valueStart = AccessorStart(values, valueView, bin.Length, count, valueWidth, valueWidth);
         int previous = -1;
@@ -590,7 +590,7 @@ public static class GlbViewerImporter
         if (index < 0 || index >= bufferViews.Length)
             throw new InvalidDataException("glTF accessor references a missing buffer view.");
         var view = bufferViews[index];
-        if (view.GetProperty("buffer").GetInt32() != 0)
+        if (ReadGltfInt(view.GetProperty("buffer"), "bufferView.buffer") != 0)
             throw new InvalidDataException("glTF geometry must use the embedded binary buffer.");
         return view;
     }
@@ -600,14 +600,62 @@ public static class GlbViewerImporter
         int viewOffset = ByteOffset(view);
         int offset = ByteOffset(data);
         long length = (long)(count - 1) * stride + width;
-        int viewLength = view.GetProperty("byteLength").GetInt32();
+        int viewLength = ReadGltfInt(view.GetProperty("byteLength"), "bufferView.byteLength");
         if (stride < width || viewOffset < 0 || offset < 0 || offset + length > viewLength
             || (long)viewOffset + viewLength > binLength)
             throw new InvalidDataException("glTF accessor data exceeds its buffer view.");
         return viewOffset + offset;
     }
 
-    private static int ByteOffset(JsonElement data) => data.TryGetProperty("byteOffset", out var offset) ? offset.GetInt32() : 0;
+    private static int ByteOffset(JsonElement data) => data.TryGetProperty("byteOffset", out var offset) ? ReadGltfInt(offset, "byteOffset") : 0;
+
+    private static int ReadGltfInt(JsonElement token, string property)
+    {
+        if (TryGetGltfInt(token, out int value)) return value;
+        throw new InvalidDataException($"glTF {property} must be a 32-bit integer.");
+    }
+
+    private static bool TryGetGltfInt(JsonElement token, out int value)
+    {
+        value = 0;
+        if (token.ValueKind != JsonValueKind.Number) return false;
+        if (token.TryGetInt32(out value)) return true;
+
+        // glTF integers may use fractions of zero and exponent notation. Work with decimal digits
+        // so fractional values cannot round into a valid integer.
+        var raw = token.GetRawText().AsSpan();
+        bool negative = raw[0] == '-';
+        if (negative) raw = raw[1..];
+        int exponentIndex = raw.IndexOfAny('e', 'E');
+        var mantissa = exponentIndex < 0 ? raw : raw[..exponentIndex];
+        int point = mantissa.IndexOf('.');
+        int fractionalDigits = point < 0 ? 0 : mantissa.Length - point - 1;
+        var digits = point < 0 ? mantissa : string.Concat(mantissa[..point], mantissa[(point + 1)..]).AsSpan();
+        digits = digits.TrimStart('0');
+        if (digits.IsEmpty) return true;
+
+        int exponent = 0;
+        if (exponentIndex >= 0 && !int.TryParse(raw[(exponentIndex + 1)..], NumberStyles.AllowLeadingSign,
+            CultureInfo.InvariantCulture, out exponent))
+            return false;
+
+        long zeros = (long)exponent - fractionalDigits;
+        if (zeros < 0)
+        {
+            if (-zeros >= digits.Length || digits[^((int)-zeros)..].IndexOfAnyExcept('0') >= 0) return false;
+            digits = digits[..^((int)-zeros)];
+            zeros = 0;
+        }
+        if (digits.Length + zeros > 10) return false;
+
+        Span<char> integer = stackalloc char[11];
+        integer[0] = '-';
+        int start = negative ? 1 : 0;
+        int length = start + digits.Length + (int)zeros;
+        digits.CopyTo(integer[start..]);
+        integer[(start + digits.Length)..length].Fill('0');
+        return int.TryParse(integer[..length], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out value);
+    }
 
     private static int IndexWidth(int componentType) => componentType switch { 5121 => 1, 5123 => 2, 5125 => 4, _ => 0 };
 
