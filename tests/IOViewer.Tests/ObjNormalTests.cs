@@ -159,4 +159,17 @@ public class ObjNormalTests
         Assert.Equal([0, 1, 2], scene.Geometries[0].Indices);
         Assert.Equal([Vector3d.UnitZ, Vector3d.UnitZ, Vector3d.UnitZ], scene.Geometries[1].Normals);
     }
+
+    [Theory]
+    [InlineData("v 1,5 0 0")]
+    [InlineData("v 1 0")]
+    public void Load_RejectsAVertexRecordThatCannotBeRead(string badVertex)
+    {
+        // Skipping the record would make face 1 2 3 use vertices 1, 3 and 4.
+        string obj = $"v 0 0 0\n{badVertex}\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(obj));
+
+        var error = Assert.Throws<InvalidDataException>(() => ObjViewerImporter.Load(stream));
+        Assert.Contains("vertex record 2", error.Message);
+    }
 }
