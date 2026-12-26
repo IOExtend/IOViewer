@@ -539,6 +539,56 @@ public class JsonAndImportTests
         Assert.Equal([0, 1, 2, 0, 1, 2], box2.Indices);
     }
 
+    [Theory]
+    [InlineData("g")]
+    [InlineData("g   ")]
+    [InlineData("g\t")]
+    [InlineData("o")]
+    [InlineData("o   ")]
+    [InlineData("g \\\n  ")]
+    public void ObjViewerImporter_UnnamedDeclarationsKeepSeparateSelectableElements(string declaration)
+    {
+        string obj = $$"""
+            v 0 0 0
+            v 1 0 0
+            v 0 1 0
+            v 10 0 0
+            v 11 0 0
+            v 10 1 0
+            vn 0 0 1
+            g Named
+            f 1//1 2//1 3//1
+            {{declaration}}
+            f -3//1 -2//1 -1//1
+            l -3 -2
+            p -1
+            g Next
+            p 1
+            o
+            g
+            """;
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(obj));
+        var document = ObjViewerImporter.Load(stream);
+        var scene = document.Scene;
+
+        Assert.Empty(scene.Validate());
+        Assert.Equal(["Named", "DefaultMesh", "Next"], scene.Elements.Select(e => e.Name));
+        var named = Assert.Single(scene.Instances, i => i.ElementId == scene.Elements[0].Id);
+        Assert.Equal([Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY],
+            Assert.Single(scene.Geometries, g => g.Id == named.GeometryId).Vertices);
+        var unnamed = scene.Instances.Where(i => i.ElementId == scene.Elements[1].Id)
+            .Select(i => scene.Geometries.Single(g => g.Id == i.GeometryId)).ToArray();
+        Assert.Equal([SceneTopology.Triangles, SceneTopology.Lines, SceneTopology.Points], unnamed.Select(g => g.Topology));
+        Assert.All(unnamed, g => Assert.All(g.Vertices, v => Assert.InRange(v.X, 10, 11)));
+        Assert.Equal([Vector3d.UnitZ, Vector3d.UnitZ, Vector3d.UnitZ], unnamed[0].Normals);
+
+        var html = ViewerHtml.Export(document);
+        Assert.Equal(2, html.InstanceCount);
+        Assert.Equal([0d, 1d], html.Instances("element"));
+        Assert.Equal([1d], html.Read(html.Meta.GetProperty("lines").GetProperty("element")));
+        Assert.Equal([1d, 2d], html.Read(html.Meta.GetProperty("points").GetProperty("element")));
+    }
+
     [Fact]
     public void ObjViewerImporter_TabsSeparateTokensLikeSpaces()
     {
