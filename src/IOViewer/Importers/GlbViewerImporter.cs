@@ -131,6 +131,11 @@ public static class GlbViewerImporter
             {
                 binBuffer = ReadBinChunk(stream, chunkLength, totalLength - consumed);
             }
+            else if (chunkType is ChunkJson or ChunkBin)
+            {
+                // A GLB holds one JSON chunk, first, and at most one BIN chunk, right after it
+                throw new InvalidDataException($"GLB has a {(chunkType == ChunkJson ? "JSON" : "BIN")} chunk out of its place.");
+            }
             else
             {
                 SkipChunk(stream, chunkLength, totalLength - consumed);

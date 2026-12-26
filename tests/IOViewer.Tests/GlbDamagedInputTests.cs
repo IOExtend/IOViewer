@@ -166,6 +166,24 @@ public class GlbDamagedInputTests
         Assert.Equal(prefixed.Length, prefixed.Position);
     }
 
+    [Theory]
+    [InlineData("second JSON")]
+    [InlineData("second BIN")]
+    [InlineData("BIN after an unknown chunk")]
+    public void Load_RejectsAJsonOrBinChunkOutOfItsPlace(string layout)
+    {
+        // A complete, aligned chunk of a known type after the slots it may take
+        byte[] glb = layout switch
+        {
+            "second JSON" => WithTrailing(Triangle(), [.. Chunk(0x4E4F534A, 4)[..8], .. "{}  "u8]),
+            "second BIN" => WithTrailing(Triangle(), Chunk(0x004E4942, 12)),
+            _ => WithTrailing(Triangle(), [.. Chunk(0x54534554, 4), .. Chunk(0x004E4942, 12)]),
+        };
+
+        Assert.IsType<InvalidDataException>(Record.Exception(() => LoadSeekable(glb)));
+        Assert.IsType<InvalidDataException>(Record.Exception(() => LoadForwardOnly(glb)));
+    }
+
     [Fact]
     public void Load_RejectsChunksThatDoNotEndAtTheDeclaredLength()
     {
