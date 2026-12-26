@@ -119,4 +119,136 @@ public class GlbDamagedInputTests
 
         Assert.IsType<InvalidDataException>(Record.Exception(() => GlbViewerImporter.Load(glb)));
     }
+
+    // The shared triangle GLB with chunks appended after its BIN chunk, the declared length covering them
+    private static byte[] WithTrailing(byte[] glb, byte[] trailing, int extraDeclared = 0)
+    {
+        var result = new byte[glb.Length + trailing.Length];
+        glb.CopyTo(result, 0);
+        trailing.CopyTo(result, glb.Length);
+        BinaryPrimitives.WriteUInt32LittleEndian(result.AsSpan(8), (uint)(result.Length + extraDeclared));
+        return result;
+    }
+
+    private static byte[] Triangle()
+    {
+        using var glb = GlbSharedGeometryTests.BuildGlb("""{ "mesh": 0 }""", """ "scenes": [{ "nodes": [0] }] """);
+        return glb.ToArray();
+    }
+
+    private static byte[] Chunk(uint type, int length)
+    {
+        var chunk = new byte[8 + length];
+        BinaryPrimitives.WriteUInt32LittleEndian(chunk, (uint)length);
+        BinaryPrimitives.WriteUInt32LittleEndian(chunk.AsSpan(4), type);
+        return chunk;
+    }
+
+    [Fact]
+    public void Load_SkipsACompleteUnknownChunkOnEveryKindOfStream()
+    {
+        byte[] glb = WithTrailing(Triangle(), Chunk(0x54534554, 12));
+        Assert.Single(GlbViewerImporter.Load(new MemoryStream(glb)).Scene.Geometries);
+        Assert.Single(GlbViewerImporter.Load(new ShortReadingStream(glb)).Scene.Geometries);
+
+        using var prefixed = new MemoryStream();
+        prefixed.Write(new byte[100]);
+        prefixed.Write(glb);
+        prefixed.Position = 100;
+        Assert.Single(GlbViewerImporter.Load(prefixed).Scene.Geometries);
+    }
+
+    [Fact]
+    public void Load_RejectsChunksThatDoNotEndAtTheDeclaredLength()
+    {
+        byte[] triangle = Triangle();
+        // four declared bytes after the BIN chunk, too few for a chunk header
+        byte[] shortTail = WithTrailing(triangle, new byte[4]);
+        // a trailing chunk whose declared length runs past the declared end
+        byte[] cutChunk = WithTrailing(triangle, Chunk(0x54534554, 4), extraDeclared: -2);
+        // a JSON-only file that declares four more bytes than its JSON chunk
+        int jsonLength = (int)BinaryPrimitives.ReadUInt32LittleEndian(triangle.AsSpan(12));
+        byte[] jsonOnly = triangle[..(20 + jsonLength)];
+        BinaryPrimitives.WriteUInt32LittleEndian(jsonOnly.AsSpan(8), (uint)(jsonOnly.Length + 4));
+        jsonOnly = [.. jsonOnly, 0, 0, 0, 0];
+
+        foreach (byte[] glb in new[] { shortTail, cutChunk, jsonOnly })
+        {
+            Assert.IsType<InvalidDataException>(Record.Exception(() => GlbViewerImporter.Load(new MemoryStream(glb))));
+            Assert.IsType<InvalidDataException>(Record.Exception(() => GlbViewerImporter.Load(new ShortReadingStream(glb))));
+        }
+    }
+
+    // The shared triangle GLB with its BIN chunk padded to binLength bytes
+    private static byte[] LargeBin(int binLength)
+    {
+        byte[] triangle = Triangle();
+        int binHeader = 20 + (int)BinaryPrimitives.ReadUInt32LittleEndian(triangle.AsSpan(12));
+        int oldLength = (int)BinaryPrimitives.ReadUInt32LittleEndian(triangle.AsSpan(binHeader));
+        var glb = new byte[triangle.Length - oldLength + binLength];
+        triangle.CopyTo(glb, 0);
+        BinaryPrimitives.WriteUInt32LittleEndian(glb.AsSpan(8), (uint)glb.Length);
+        BinaryPrimitives.WriteUInt32LittleEndian(glb.AsSpan(binHeader), (uint)binLength);
+        return glb;
+    }
+
+    [Fact]
+    public void Load_ReadsALargeBinChunkWithOneAllocationOnASeekableStream()
+    {
+        byte[] glb = LargeBin(8 * 1024 * 1024 + 4);
+        using var stream = new MemoryStream(glb);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        Assert.Single(GlbViewerImporter.Load(stream).Scene.Geometries);
+        Assert.True(GC.GetAllocatedBytesForCurrentThread() - before < 12L << 20);
+    }
+
+    [Fact]
+    public void Load_ReadsALargeBinChunkFromAShortReadingStreamAndRejectsOneCutShort()
+    {
+        byte[] glb = LargeBin(3 * 1024 * 1024 + 4);
+        Assert.Single(GlbViewerImporter.Load(new ShortReadingStream(glb)).Scene.Geometries);
+        Assert.IsType<InvalidDataException>(Record.Exception(() => GlbViewerImporter.Load(new ShortReadingStream(glb[..(glb.Length - 1024 * 1024)]))));
+    }
+
+    [Fact]
+    public void Load_KeepsTheTypeOfAnErrorFromTheCallersStream()
+    {
+        Assert.IsType<InvalidOperationException>(Record.Exception(() => GlbViewerImporter.Load(new FailingStream())));
+    }
+
+    // Forward-only, and returns at most 1000 bytes a read
+    private sealed class ShortReadingStream(byte[] data) : Stream
+    {
+        private int _position;
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            int n = Math.Min(Math.Min(count, 1000), data.Length - _position);
+            Array.Copy(data, _position, buffer, offset, n);
+            _position += n;
+            return n;
+        }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    private sealed class FailingStream : Stream
+    {
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override int Read(byte[] buffer, int offset, int count) => throw new InvalidOperationException("The stream is paused.");
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
 }
