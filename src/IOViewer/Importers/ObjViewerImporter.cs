@@ -98,9 +98,9 @@ public static class ObjViewerImporter
                         if (point >= 0) pointIndices.Add(point);
                     }
                     break;
-                case "o" or "g" when parts.Length >= 2:
+                case "o" or "g":
                     AddObject();
-                    currentMeshName = trimmed.Substring(parts[0].Length).Trim();
+                    currentMeshName = parts.Length >= 2 ? trimmed.Substring(parts[0].Length).Trim() : "DefaultMesh";
                     break;
             }
         }
