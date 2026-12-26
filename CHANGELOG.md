@@ -30,6 +30,7 @@ API between minor releases.
 
 ### Fixed
 
+- Keep unnamed OBJ object and group declarations as separate selectable elements, matching IOScene.Formats.
 - GLB import reads a forward-only stream and a stream that starts after other data; the BIN chunk was found from the
   stream position. `POSITION` and `NORMAL` accessors that are not float VEC3, such as quantized ones, give a
   `NotSupportedException` instead of misread geometry or a misleading buffer error.
