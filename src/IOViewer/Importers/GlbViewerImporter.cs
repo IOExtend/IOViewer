@@ -685,6 +685,11 @@ public static class GlbViewerImporter
     private static byte[] ReadChunk(Stream stream, uint length, long room, string name)
     {
         CheckChunk(stream, length, room, name);
+        if (length > Array.MaxLength)
+        {
+            throw new InvalidDataException($"GLB {name} chunk length {length} is larger than this importer can hold.");
+        }
+
         if (stream.CanSeek || length <= ChunkStep)
         {
             var exact = new byte[length];
@@ -692,18 +697,26 @@ public static class GlbViewerImporter
             return exact;
         }
 
-        using var buffer = new MemoryStream();
-        var block = new byte[ChunkStep];
+        // A forward-only stream may end early: keep 1 MiB blocks as they arrive and copy them once at the end.
+        var blocks = new List<byte[]>();
         long left = length;
         while (left > 0)
         {
-            int part = (int)Math.Min(ChunkStep, left);
-            stream.ReadExactly(block, 0, part);
-            buffer.Write(block, 0, part);
-            left -= part;
+            var block = new byte[(int)Math.Min(ChunkStep, left)];
+            stream.ReadExactly(block);
+            blocks.Add(block);
+            left -= block.Length;
         }
 
-        return buffer.ToArray();
+        var result = new byte[length];
+        int offset = 0;
+        foreach (var block in blocks)
+        {
+            block.CopyTo(result, offset);
+            offset += block.Length;
+        }
+
+        return result;
     }
 
     /// <summary>Steps over a complete chunk this importer does not read.</summary>
@@ -728,7 +741,7 @@ public static class GlbViewerImporter
 
     private static void CheckChunk(Stream stream, uint length, long room, string name)
     {
-        if (length > room || length > Array.MaxLength)
+        if (length > room)
         {
             throw new InvalidDataException($"GLB {name} chunk length {length} exceeds the {Math.Max(room, 0)} bytes the file declares after it.");
         }

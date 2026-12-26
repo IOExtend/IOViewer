@@ -207,7 +207,62 @@ public class GlbDamagedInputTests
     {
         byte[] glb = LargeBin(3 * 1024 * 1024 + 4);
         Assert.Single(GlbViewerImporter.Load(new ShortReadingStream(glb)).Scene.Geometries);
+
+        byte[] large = LargeBin(8 * 1024 * 1024 + 4);
+        GlbViewerImporter.Load(new ShortReadingStream(large));
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        Assert.Single(GlbViewerImporter.Load(new ShortReadingStream(large)).Scene.Geometries);
+        Assert.True(GC.GetAllocatedBytesForCurrentThread() - before < 20L << 20);
         Assert.IsType<InvalidDataException>(Record.Exception(() => GlbViewerImporter.Load(new ShortReadingStream(glb[..(glb.Length - 1024 * 1024)]))));
+    }
+
+    [Fact]
+    public void Load_SkipsALargeCompleteUnknownChunkWithoutReadingIt()
+    {
+        byte[] triangle = Triangle();
+        const uint unknown = 2u * 1024 * 1024 * 1024;
+        byte[] header = Chunk(0x54534554, 0)[..8];
+        BinaryPrimitives.WriteUInt32LittleEndian(header, unknown);
+        byte[] prefix = [.. triangle, .. header];
+        BinaryPrimitives.WriteUInt32LittleEndian(prefix.AsSpan(8), (uint)(prefix.Length + unknown));
+
+        Assert.Single(GlbViewerImporter.Load(new VirtualTailStream(prefix, prefix.Length + (long)unknown)).Scene.Geometries);
+        Assert.IsType<InvalidDataException>(Record.Exception(() =>
+            GlbViewerImporter.Load(new VirtualTailStream(prefix, prefix.Length + (long)unknown - 1))));
+    }
+
+    // Seekable: the given bytes, then zeros up to the given length, never allocated
+    private sealed class VirtualTailStream(byte[] prefix, long length) : Stream
+    {
+        private long _position;
+        public override bool CanRead => true;
+        public override bool CanSeek => true;
+        public override bool CanWrite => false;
+        public override long Length => length;
+        public override long Position { get => _position; set => _position = value; }
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            int n = (int)Math.Min(count, Math.Max(0, length - _position));
+            for (int i = 0; i < n; i++)
+            {
+                long at = _position + i;
+                buffer[offset + i] = at < prefix.Length ? prefix[at] : (byte)0;
+            }
+
+            _position += n;
+            return n;
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) => _position = origin switch
+        {
+            SeekOrigin.Begin => offset,
+            SeekOrigin.Current => _position + offset,
+            _ => length + offset,
+        };
+
+        public override void Flush() { }
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
     [Fact]
