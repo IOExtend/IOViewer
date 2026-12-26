@@ -430,10 +430,39 @@ public class GlbDamagedInputTests
         BinaryPrimitives.WriteUInt32LittleEndian(glb.AsSpan(8), (uint)glb.Length);
         BinaryPrimitives.WriteUInt32LittleEndian(glb.AsSpan(12), padded);
 
+        // Steady state, after the parser's pool holds its arrays: the forward-only load holds the chunk once and
+        // allocates less than one more chunk for the buffers it grew through.
         Assert.Single(LoadForwardOnly(glb).Scene.Geometries);
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        Assert.Single(LoadForwardOnly(glb).Scene.Geometries);
-        Assert.True(GC.GetAllocatedBytesForCurrentThread() - before < 20L << 20);
         Assert.Single(LoadSeekable(glb).Scene.Geometries);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        Assert.Single(LoadSeekable(glb).Scene.Geometries);
+        long seekable = GC.GetAllocatedBytesForCurrentThread() - before;
+        before = GC.GetAllocatedBytesForCurrentThread();
+        Assert.Single(LoadForwardOnly(glb).Scene.Geometries);
+        long forwardOnly = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.True(forwardOnly - seekable < padded, $"forward-only {forwardOnly} vs seekable {seekable} bytes");
+    }
+
+    [Theory]
+    [InlineData(8 * 1024 * 1024 + 4)]
+    [InlineData(3 * 1024 * 1024)]
+    [InlineData(1024 * 1024 + 4)]
+    public void ReadJsonChunk_HandsTheParserOneExactArrayFromAForwardOnlyStream(int length)
+    {
+        // JsonDocument parses one array in place but copies a multi-segment input into a rented array of its own,
+        // whether or not the pool already holds one, so the chunk must reach it as a single exact array.
+        var json = new byte[length];
+        json.AsSpan().Fill((byte)' ');
+        json[0] = (byte)'{';
+        json[^1] = (byte)'}';
+
+        // A first small read compiles the code path, so the measured read counts only its own buffers
+        GlbViewerImporter.ReadJsonChunk(new ShortReadingStream([(byte)'{', (byte)'}', (byte)' ', (byte)' ']), 4, 4);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        byte[] read = GlbViewerImporter.ReadJsonChunk(new ShortReadingStream(json), (uint)length, length);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(json, read);
+        Assert.True(allocated < 2L * length + 4096, $"reading a {length}-byte chunk allocated {allocated} bytes");
     }
 }

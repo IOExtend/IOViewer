@@ -74,7 +74,7 @@ public static class GlbViewerImporter
     /// length. The bytes read are counted rather than taken from the stream's position, which a forward-only stream
     /// does not have and which a stream that starts mid-file offsets.
     /// </summary>
-    private static (List<byte[]> Json, GlbBin Bin) ReadContainer(Stream stream)
+    private static (byte[] Json, GlbBin Bin) ReadContainer(Stream stream)
     {
         var word = new byte[4];
         uint ReadUInt32()
@@ -110,7 +110,7 @@ public static class GlbViewerImporter
             throw new InvalidDataException("Expected JSON chunk as first chunk in GLB file.");
         }
 
-        var jsonBytes = ReadBlocks(stream, jsonChunkLength, totalLength - 20, "JSON");
+        var jsonBytes = ReadJsonChunk(stream, jsonChunkLength, totalLength - 20);
         long consumed = 20 + (long)jsonChunkLength;
 
         // Chunk 1: BIN (optional), then any other chunks up to the declared length
@@ -145,24 +145,19 @@ public static class GlbViewerImporter
 
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
-    /// <summary>Checks that the blocks hold valid UTF-8, decoding them into a small scratch buffer that is thrown away,
-    /// so a sequence split across two blocks is still read whole.</summary>
-    private static void EnsureUtf8(List<byte[]> blocks)
+    /// <summary>Checks that the JSON chunk is valid UTF-8, decoding it into a small scratch buffer that is thrown away.</summary>
+    private static void EnsureUtf8(byte[] json)
     {
         var decoder = StrictUtf8.GetDecoder();
         var scratch = new char[4096];
+        ReadOnlySpan<byte> bytes = json;
         try
         {
-            for (int i = 0; i < blocks.Count; i++)
+            bool completed = false;
+            while (!completed)
             {
-                ReadOnlySpan<byte> bytes = blocks[i];
-                bool last = i == blocks.Count - 1;
-                bool completed = false;
-                while (!completed)
-                {
-                    decoder.Convert(bytes, scratch, last, out int used, out _, out completed);
-                    bytes = bytes[used..];
-                }
+                decoder.Convert(bytes, scratch, flush: true, out int used, out _, out completed);
+                bytes = bytes[used..];
             }
         }
         catch (DecoderFallbackException e)
@@ -171,30 +166,7 @@ public static class GlbViewerImporter
         }
     }
 
-    private sealed class BlockSegment : ReadOnlySequenceSegment<byte>
-    {
-        private BlockSegment(byte[] block, long start)
-        {
-            Memory = block;
-            RunningIndex = start;
-        }
-
-        public static ReadOnlySequence<byte> Sequence(List<byte[]> blocks)
-        {
-            var first = new BlockSegment(blocks[0], 0);
-            var last = first;
-            for (int i = 1; i < blocks.Count; i++)
-            {
-                var next = new BlockSegment(blocks[i], last.RunningIndex + last.Memory.Length);
-                last.Next = next;
-                last = next;
-            }
-
-            return new ReadOnlySequence<byte>(first, 0, last, last.Memory.Length);
-        }
-    }
-
-    private static ViewerDocument Interpret(List<byte[]> jsonBytes, GlbBin binBuffer, string documentTitle, string modelKey, string? path)
+    private static ViewerDocument Interpret(byte[] jsonBytes, GlbBin binBuffer, string documentTitle, string modelKey, string? path)
     {
         EnsureUtf8(jsonBytes);
 
@@ -202,10 +174,8 @@ public static class GlbViewerImporter
         doc.Models.Add(new SceneModel { Id = 1, Key = modelKey, Name = documentTitle, Path = path, SourceFormat = "glb" });
         var viewer = new ViewerDocument(doc);
 
-        // Parse the UTF-8 blocks as they were read; a single block is parsed in place.
-        using var jsonDoc = jsonBytes.Count == 1
-            ? JsonDocument.Parse(jsonBytes[0].AsMemory())
-            : JsonDocument.Parse(BlockSegment.Sequence(jsonBytes));
+        // The chunk is one exact array, which JsonDocument parses in place.
+        using var jsonDoc = JsonDocument.Parse(jsonBytes.AsMemory());
         var root = jsonDoc.RootElement;
         if (root.TryGetProperty("extensionsRequired", out var extensionsRequired))
         {
@@ -754,6 +724,46 @@ public static class GlbViewerImporter
     /// truncated without allocating the declared size first.
     /// </summary>
     private static GlbBin ReadBinChunk(Stream stream, uint length, long room) => new(ReadBlocks(stream, length, room, "BIN"), (int)length);
+
+    /// <summary>
+    /// Reads the JSON chunk into one exact array, which the JSON parser needs to parse it without a second copy. A
+    /// seekable stream that holds the bytes, or a chunk of at most 1 MiB, is read straight into it. On a forward-only
+    /// stream a larger chunk is read into a buffer that starts at 1 MiB and doubles as the bytes arrive, so a tiny
+    /// input that declares a huge chunk fails as truncated without allocating the declared size; once a quarter of
+    /// the chunk has arrived the exact array is allocated, and the buffer before it is dropped once its bytes are copied.
+    /// </summary>
+    internal static byte[] ReadJsonChunk(Stream stream, uint length, long room)
+    {
+        CheckChunk(stream, length, room, "JSON");
+        if (length > Array.MaxLength)
+        {
+            throw new InvalidDataException($"GLB JSON chunk length {length} is larger than this importer can hold.");
+        }
+
+        if (stream.CanSeek || length <= ChunkStep)
+        {
+            var exact = new byte[length];
+            ReadFully(stream, exact);
+            return exact;
+        }
+
+        var buffer = new byte[ChunkStep];
+        ReadFully(stream, buffer);
+        int filled = buffer.Length;
+        while (filled < length)
+        {
+            // Double until the buffer holds a quarter of the chunk, then take the exact length: the smaller buffers
+            // add up to less than the chunk, and at most half of it is live beside the exact array.
+            long size = (long)buffer.Length * 4 >= length ? length : (long)buffer.Length * 2;
+            var next = new byte[(int)size];
+            buffer.AsSpan(0, filled).CopyTo(next);
+            buffer = next;
+            ReadFully(stream, buffer.AsSpan(filled));
+            filled = buffer.Length;
+        }
+
+        return buffer;
+    }
 
     /// <summary>
     /// Reads a chunk into one exact array when a seekable stream shows it is all there or it is at most 1 MiB, and
