@@ -30,6 +30,12 @@ API between minor releases.
 
 ### Fixed
 
+- `GlbViewerImporter.Load` rejects a damaged GLB with `InvalidDataException`. A JSON or BIN chunk length of 2 GiB or more
+  failed with `ArgumentOutOfRangeException`, a length the file does not hold allocated the declared size (up to 2 GiB from
+  a 20-byte file) before failing, a truncated file escaped as `EndOfStreamException`, broken JSON as a JSON reader
+  exception, and a missing value or a value of the wrong JSON type (for example a string in `baseColorFactor` or a node
+  translation, or an accessor without `count`) as `InvalidOperationException` or `KeyNotFoundException`. Chunk lengths
+  are now checked against the declared GLB length and, on a seekable stream, the bytes left.
 - Keep unnamed OBJ object and group declarations as separate selectable elements, matching IOScene.Formats.
 - GLB import reads a forward-only stream and a stream that starts after other data; the BIN chunk was found from the
   stream position. `POSITION` and `NORMAL` accessors that are not float VEC3, such as quantized ones, give a

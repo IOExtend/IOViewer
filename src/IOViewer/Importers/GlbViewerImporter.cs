@@ -35,6 +35,28 @@ public static class GlbViewerImporter
 
     private static ViewerDocument Load(Stream stream, string documentTitle, string modelKey, string? path)
     {
+        try
+        {
+            return LoadCore(stream, documentTitle, modelKey, path);
+        }
+        catch (EndOfStreamException e)
+        {
+            throw new InvalidDataException("GLB file is truncated.", e);
+        }
+        catch (JsonException e)
+        {
+            throw new InvalidDataException($"GLB JSON chunk is not valid JSON: {e.Message}", e);
+        }
+        catch (Exception e) when (e is KeyNotFoundException or FormatException ||
+            (e is InvalidOperationException && e is not ObjectDisposedException))
+        {
+            // JsonElement's getters throw these for a missing property or a value of the wrong JSON type
+            throw new InvalidDataException($"GLB JSON chunk has a missing value or a value of the wrong type: {e.Message}", e);
+        }
+    }
+
+    private static ViewerDocument LoadCore(Stream stream, string documentTitle, string modelKey, string? path)
+    {
 
         using var reader = new BinaryReader(stream, Encoding.UTF8, leaveOpen: true);
 
@@ -52,6 +74,10 @@ public static class GlbViewerImporter
         }
 
         uint totalLength = reader.ReadUInt32();
+        if (totalLength < 20)
+        {
+            throw new InvalidDataException($"GLB length {totalLength} is shorter than its header and first chunk header.");
+        }
 
         // Chunk 0: JSON
         uint jsonChunkLength = reader.ReadUInt32();
@@ -61,20 +87,20 @@ public static class GlbViewerImporter
             throw new InvalidDataException("Expected JSON chunk as first chunk in GLB file.");
         }
 
-        byte[] jsonBytes = reader.ReadBytes((int)jsonChunkLength);
+        byte[] jsonBytes = ReadChunk(stream, jsonChunkLength, totalLength - 20, "JSON");
         string jsonText = Encoding.UTF8.GetString(jsonBytes);
 
         // Chunk 1: BIN (optional). The bytes read so far are counted rather than taken from the stream's position,
         // which a forward-only stream does not have and which a stream that starts mid-file offsets.
         long consumed = 12 + 8 + (long)jsonChunkLength;
         byte[] binBuffer = [];
-        if (consumed < totalLength)
+        if (consumed + 8 <= totalLength)
         {
             uint binChunkLength = reader.ReadUInt32();
             uint binChunkType = reader.ReadUInt32();
             if (binChunkType == ChunkBin)
             {
-                binBuffer = reader.ReadBytes((int)binChunkLength);
+                binBuffer = ReadChunk(stream, binChunkLength, totalLength - consumed - 8, "BIN");
             }
         }
 
@@ -613,6 +639,45 @@ public static class GlbViewerImporter
     {
         if (TryGetGltfInt(token, out int value)) return value;
         throw new InvalidDataException($"glTF {property} must be a 32-bit integer.");
+    }
+
+    /// <summary>
+    /// Reads a chunk of <paramref name="length"/> bytes that must fit in the <paramref name="room"/> the declared GLB
+    /// length leaves. The buffer grows with the bytes actually read, so a tiny file that declares a huge chunk fails as
+    /// truncated without allocating the declared size first.
+    /// </summary>
+    private static byte[] ReadChunk(Stream stream, uint length, long room, string name)
+    {
+        if (length > room || length > Array.MaxLength)
+        {
+            throw new InvalidDataException($"GLB {name} chunk length {length} exceeds the {Math.Max(room, 0)} bytes the file declares after it.");
+        }
+
+        if (stream.CanSeek && length > stream.Length - stream.Position)
+        {
+            throw new EndOfStreamException();
+        }
+
+        const int Step = 1 << 20;
+        if (length <= Step)
+        {
+            var small = new byte[length];
+            stream.ReadExactly(small);
+            return small;
+        }
+
+        using var buffer = new MemoryStream();
+        var block = new byte[Step];
+        long left = length;
+        while (left > 0)
+        {
+            int part = (int)Math.Min(Step, left);
+            stream.ReadExactly(block, 0, part);
+            buffer.Write(block, 0, part);
+            left -= part;
+        }
+
+        return buffer.ToArray();
     }
 
     private static bool TryGetGltfInt(JsonElement token, out int value)
