@@ -291,10 +291,13 @@ public class GlbDamagedInputTests
         public override bool CanWrite => false;
         public override long Length => throw new NotSupportedException();
         public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
-        public override int Read(byte[] buffer, int offset, int count)
+        public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
+
+        // A span read of its own, as FileStream and MemoryStream have, so the base class rents no buffer
+        public override int Read(Span<byte> buffer)
         {
-            int n = Math.Min(Math.Min(count, 1000), data.Length - _position);
-            Array.Copy(data, _position, buffer, offset, n);
+            int n = Math.Min(Math.Min(buffer.Length, 1000), data.Length - _position);
+            data.AsSpan(_position, n).CopyTo(buffer);
             _position += n;
             return n;
         }
