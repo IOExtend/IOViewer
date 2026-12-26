@@ -212,7 +212,13 @@ public class GlbDamagedInputTests
         GlbViewerImporter.Load(new ShortReadingStream(large));
         long before = GC.GetAllocatedBytesForCurrentThread();
         Assert.Single(GlbViewerImporter.Load(new ShortReadingStream(large)).Scene.Geometries);
-        Assert.True(GC.GetAllocatedBytesForCurrentThread() - before < 20L << 20);
+        Assert.True(GC.GetAllocatedBytesForCurrentThread() - before < 12L << 20);
+
+        // A valid 32 MiB BIN is held once, as on a seekable stream
+        byte[] huge = LargeBin(32 * 1024 * 1024);
+        before = GC.GetAllocatedBytesForCurrentThread();
+        Assert.Single(GlbViewerImporter.Load(new ShortReadingStream(huge)).Scene.Geometries);
+        Assert.True(GC.GetAllocatedBytesForCurrentThread() - before < 36L << 20);
         Assert.IsType<InvalidDataException>(Record.Exception(() => GlbViewerImporter.Load(new ShortReadingStream(glb[..(glb.Length - 1024 * 1024)]))));
     }
 
@@ -301,6 +307,92 @@ public class GlbDamagedInputTests
         public override long Length => throw new NotSupportedException();
         public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
         public override int Read(byte[] buffer, int offset, int count) => throw new InvalidOperationException("The stream is paused.");
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    [Fact]
+    public void Load_RejectsAChunkWhoseLengthIsNotAMultipleOfFour()
+    {
+        // an unknown three-byte chunk that ends exactly at the declared length, so only its alignment is wrong
+        byte[] unaligned = WithTrailing(Triangle(), Chunk(0x54534554, 3));
+        Assert.IsType<InvalidDataException>(Record.Exception(() => GlbViewerImporter.Load(new MemoryStream(unaligned))));
+        Assert.IsType<InvalidDataException>(Record.Exception(() => GlbViewerImporter.Load(new ShortReadingStream(unaligned))));
+        Assert.Single(GlbViewerImporter.Load(new MemoryStream(WithTrailing(Triangle(), Chunk(0x54534554, 4)))).Scene.Geometries);
+    }
+
+    [Fact]
+    public void Load_KeepsAnEndOfStreamExceptionThrownByTheCallersStream()
+    {
+        Assert.IsType<EndOfStreamException>(Record.Exception(() => GlbViewerImporter.Load(new ThrowingStream(new EndOfStreamException()))));
+        Assert.IsType<InvalidDataException>(Record.Exception(() => GlbViewerImporter.Load(new ShortReadingStream(Triangle()[..30]))));
+    }
+
+    [Fact]
+    public void Load_RejectsJsonThatIsNotValidUtf8()
+    {
+        static byte[] Named(string name)
+        {
+            using var glb = GlbSharedGeometryTests.BuildGlb($$"""{ "mesh": 0, "name": "{{name}}" }""", """ "scenes": [{ "nodes": [0] }] """);
+            return glb.ToArray();
+        }
+
+        Assert.Single(GlbViewerImporter.Load(new MemoryStream(Named("\uFFFD"))).Scene.Geometries);
+        byte[] invalid = Named("AB");
+        int at = invalid.AsSpan().IndexOf("\"AB\""u8) + 1;
+        invalid[at] = 0xC3;
+        invalid[at + 1] = 0x28;
+        Assert.IsType<InvalidDataException>(Record.Exception(() => GlbViewerImporter.Load(new MemoryStream(invalid))));
+    }
+
+    [Fact]
+    public void Load_DecodesAnAccessorThatCrossesA1MiBBlockOnAForwardOnlyStream()
+    {
+        const int shift = 1024 * 1024 - 8;
+        var bin = new byte[shift + 44];
+        float[] pos = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+        for (int i = 0; i < 9; i++) BinaryPrimitives.WriteSingleLittleEndian(bin.AsSpan(shift + i * 4, 4), pos[i]);
+        for (int i = 0; i < 3; i++) BinaryPrimitives.WriteUInt16LittleEndian(bin.AsSpan(shift + 36 + i * 2, 2), (ushort)i);
+        string json = $$"""
+        { "asset": { "version": "2.0" }, "buffers": [{ "byteLength": {{bin.Length}} }],
+          "bufferViews": [{ "buffer": 0, "byteOffset": {{shift}}, "byteLength": 36 }, { "buffer": 0, "byteOffset": {{shift + 36}}, "byteLength": 6 }],
+          "accessors": [{ "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3" }, { "bufferView": 1, "componentType": 5123, "count": 3, "type": "SCALAR" }],
+          "meshes": [{ "primitives": [{ "attributes": { "POSITION": 0 }, "indices": 1 }] }],
+          "nodes": [{ "mesh": 0 }], "scenes": [{ "nodes": [0] }] }
+        """;
+        byte[] text = System.Text.Encoding.UTF8.GetBytes(json);
+        var jsonChunk = new byte[(text.Length + 3) / 4 * 4];
+        Array.Fill(jsonChunk, (byte)' ');
+        text.CopyTo(jsonChunk, 0);
+        var glb = new byte[12 + 8 + jsonChunk.Length + 8 + bin.Length];
+        BinaryPrimitives.WriteUInt32LittleEndian(glb, 0x46546C67);
+        BinaryPrimitives.WriteUInt32LittleEndian(glb.AsSpan(4), 2);
+        BinaryPrimitives.WriteUInt32LittleEndian(glb.AsSpan(8), (uint)glb.Length);
+        BinaryPrimitives.WriteUInt32LittleEndian(glb.AsSpan(12), (uint)jsonChunk.Length);
+        BinaryPrimitives.WriteUInt32LittleEndian(glb.AsSpan(16), 0x4E4F534A);
+        jsonChunk.CopyTo(glb, 20);
+        int binHeader = 20 + jsonChunk.Length;
+        BinaryPrimitives.WriteUInt32LittleEndian(glb.AsSpan(binHeader), (uint)bin.Length);
+        BinaryPrimitives.WriteUInt32LittleEndian(glb.AsSpan(binHeader + 4), 0x004E4942);
+        bin.CopyTo(glb, binHeader + 8);
+
+        foreach (Stream stream in new Stream[] { new MemoryStream(glb), new ShortReadingStream(glb) })
+        {
+            var geometry = Assert.Single(GlbViewerImporter.Load(stream).Scene.Geometries);
+            Assert.Equal([new IOScene.Vector3d(1, 2, 3), new IOScene.Vector3d(4, 5, 6), new IOScene.Vector3d(7, 8, 9)], geometry.Vertices.Take(3));
+        }
+    }
+
+    private sealed class ThrowingStream(Exception error) : Stream
+    {
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override int Read(byte[] buffer, int offset, int count) => throw error;
         public override void Flush() { }
         public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
         public override void SetLength(long value) => throw new NotSupportedException();
