@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Text;
 using System.Text.Json.Nodes;
 using IOViewer.Importers;
+using IOViewer.Model;
 using Xunit;
 
 namespace IOViewer.Tests;
@@ -72,7 +73,7 @@ public class GlbDamagedInputTests
         {
             BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(binHeader), length);
             long before = GC.GetAllocatedBytesForCurrentThread();
-            Assert.IsType<InvalidDataException>(Record.Exception(() => GlbViewerImporter.Load(new MemoryStream(bytes))));
+            Assert.IsType<InvalidDataException>(Record.Exception(() => LoadSeekable(bytes)));
             Assert.True(GC.GetAllocatedBytesForCurrentThread() - before < 16 << 20);
         }
     }
@@ -87,19 +88,21 @@ public class GlbDamagedInputTests
         byte[] bytes = glb.ToArray();
         // the declared lengths still fit, but the JSON chunk ends early: cut inside it on a stream with no length
         int jsonLength = (int)BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(12));
-        Assert.IsType<InvalidDataException>(Record.Exception(() => GlbViewerImporter.Load(new MemoryStream(bytes[..(20 + jsonLength / 2)]))));
+        Assert.IsType<InvalidDataException>(Record.Exception(() => LoadSeekable(bytes[..(20 + jsonLength / 2)])));
     }
 
     [Fact]
     public void Load_RejectsAJsonChunkThatIsNotJson()
     {
-        byte[] text = Encoding.UTF8.GetBytes("{\"accessors\": [");
+        // padded to a whole number of words, so only the JSON itself is wrong
+        byte[] text = Encoding.UTF8.GetBytes("{\"accessors\": [ ");
         using var glb = new MemoryStream();
         glb.Write(Words(Magic, 2, (uint)(20 + text.Length), (uint)text.Length, Json).ToArray());
         glb.Write(text);
         glb.Position = 0;
 
-        Assert.IsType<InvalidDataException>(Record.Exception(() => GlbViewerImporter.Load(glb)));
+        var error = Assert.IsType<InvalidDataException>(Record.Exception(() => GlbViewerImporter.Load(glb)));
+        Assert.IsAssignableFrom<System.Text.Json.JsonException>(error.InnerException);
     }
 
     [Theory]
@@ -148,8 +151,8 @@ public class GlbDamagedInputTests
     public void Load_SkipsACompleteUnknownChunkOnEveryKindOfStream()
     {
         byte[] glb = WithTrailing(Triangle(), Chunk(0x54534554, 12));
-        Assert.Single(GlbViewerImporter.Load(new MemoryStream(glb)).Scene.Geometries);
-        Assert.Single(GlbViewerImporter.Load(new ShortReadingStream(glb)).Scene.Geometries);
+        Assert.Single(LoadSeekable(glb).Scene.Geometries);
+        Assert.Single(LoadForwardOnly(glb).Scene.Geometries);
 
         using var prefixed = new MemoryStream();
         prefixed.Write(new byte[100]);
@@ -174,8 +177,8 @@ public class GlbDamagedInputTests
 
         foreach (byte[] glb in new[] { shortTail, cutChunk, jsonOnly })
         {
-            Assert.IsType<InvalidDataException>(Record.Exception(() => GlbViewerImporter.Load(new MemoryStream(glb))));
-            Assert.IsType<InvalidDataException>(Record.Exception(() => GlbViewerImporter.Load(new ShortReadingStream(glb))));
+            Assert.IsType<InvalidDataException>(Record.Exception(() => LoadSeekable(glb)));
+            Assert.IsType<InvalidDataException>(Record.Exception(() => LoadForwardOnly(glb)));
         }
     }
 
@@ -206,20 +209,20 @@ public class GlbDamagedInputTests
     public void Load_ReadsALargeBinChunkFromAShortReadingStreamAndRejectsOneCutShort()
     {
         byte[] glb = LargeBin(3 * 1024 * 1024 + 4);
-        Assert.Single(GlbViewerImporter.Load(new ShortReadingStream(glb)).Scene.Geometries);
+        Assert.Single(LoadForwardOnly(glb).Scene.Geometries);
 
         byte[] large = LargeBin(8 * 1024 * 1024 + 4);
-        GlbViewerImporter.Load(new ShortReadingStream(large));
+        LoadForwardOnly(large);
         long before = GC.GetAllocatedBytesForCurrentThread();
-        Assert.Single(GlbViewerImporter.Load(new ShortReadingStream(large)).Scene.Geometries);
+        Assert.Single(LoadForwardOnly(large).Scene.Geometries);
         Assert.True(GC.GetAllocatedBytesForCurrentThread() - before < 12L << 20);
 
         // A valid 32 MiB BIN is held once, as on a seekable stream
         byte[] huge = LargeBin(32 * 1024 * 1024);
         before = GC.GetAllocatedBytesForCurrentThread();
-        Assert.Single(GlbViewerImporter.Load(new ShortReadingStream(huge)).Scene.Geometries);
+        Assert.Single(LoadForwardOnly(huge).Scene.Geometries);
         Assert.True(GC.GetAllocatedBytesForCurrentThread() - before < 36L << 20);
-        Assert.IsType<InvalidDataException>(Record.Exception(() => GlbViewerImporter.Load(new ShortReadingStream(glb[..(glb.Length - 1024 * 1024)]))));
+        Assert.IsType<InvalidDataException>(Record.Exception(() => LoadForwardOnly(glb[..(glb.Length - 1024 * 1024)])));
     }
 
     [Fact]
@@ -232,9 +235,10 @@ public class GlbDamagedInputTests
         byte[] prefix = [.. triangle, .. header];
         BinaryPrimitives.WriteUInt32LittleEndian(prefix.AsSpan(8), (uint)(prefix.Length + unknown));
 
-        Assert.Single(GlbViewerImporter.Load(new VirtualTailStream(prefix, prefix.Length + (long)unknown)).Scene.Geometries);
-        Assert.IsType<InvalidDataException>(Record.Exception(() =>
-            GlbViewerImporter.Load(new VirtualTailStream(prefix, prefix.Length + (long)unknown - 1))));
+        using var complete = new VirtualTailStream(prefix, prefix.Length + (long)unknown);
+        Assert.Single(GlbViewerImporter.Load(complete).Scene.Geometries);
+        using var cut = new VirtualTailStream(prefix, prefix.Length + (long)unknown - 1);
+        Assert.IsType<InvalidDataException>(Record.Exception(() => GlbViewerImporter.Load(cut)));
     }
 
     // Seekable: the given bytes, then zeros up to the given length, never allocated
@@ -274,7 +278,8 @@ public class GlbDamagedInputTests
     [Fact]
     public void Load_KeepsTheTypeOfAnErrorFromTheCallersStream()
     {
-        Assert.IsType<InvalidOperationException>(Record.Exception(() => GlbViewerImporter.Load(new FailingStream())));
+        using var failing = new FailingStream();
+        Assert.IsType<InvalidOperationException>(Record.Exception(() => GlbViewerImporter.Load(failing)));
     }
 
     // Forward-only, and returns at most 1000 bytes a read
@@ -318,16 +323,17 @@ public class GlbDamagedInputTests
     {
         // an unknown three-byte chunk that ends exactly at the declared length, so only its alignment is wrong
         byte[] unaligned = WithTrailing(Triangle(), Chunk(0x54534554, 3));
-        Assert.IsType<InvalidDataException>(Record.Exception(() => GlbViewerImporter.Load(new MemoryStream(unaligned))));
-        Assert.IsType<InvalidDataException>(Record.Exception(() => GlbViewerImporter.Load(new ShortReadingStream(unaligned))));
-        Assert.Single(GlbViewerImporter.Load(new MemoryStream(WithTrailing(Triangle(), Chunk(0x54534554, 4)))).Scene.Geometries);
+        Assert.IsType<InvalidDataException>(Record.Exception(() => LoadSeekable(unaligned)));
+        Assert.IsType<InvalidDataException>(Record.Exception(() => LoadForwardOnly(unaligned)));
+        Assert.Single(LoadSeekable(WithTrailing(Triangle(), Chunk(0x54534554, 4))).Scene.Geometries);
     }
 
     [Fact]
     public void Load_KeepsAnEndOfStreamExceptionThrownByTheCallersStream()
     {
-        Assert.IsType<EndOfStreamException>(Record.Exception(() => GlbViewerImporter.Load(new ThrowingStream(new EndOfStreamException()))));
-        Assert.IsType<InvalidDataException>(Record.Exception(() => GlbViewerImporter.Load(new ShortReadingStream(Triangle()[..30]))));
+        using var throwing = new ThrowingStream(new EndOfStreamException());
+        Assert.IsType<EndOfStreamException>(Record.Exception(() => GlbViewerImporter.Load(throwing)));
+        Assert.IsType<InvalidDataException>(Record.Exception(() => LoadForwardOnly(Triangle()[..30])));
     }
 
     [Fact]
@@ -339,12 +345,12 @@ public class GlbDamagedInputTests
             return glb.ToArray();
         }
 
-        Assert.Single(GlbViewerImporter.Load(new MemoryStream(Named("\uFFFD"))).Scene.Geometries);
+        Assert.Single(LoadSeekable(Named("\uFFFD")).Scene.Geometries);
         byte[] invalid = Named("AB");
         int at = invalid.AsSpan().IndexOf("\"AB\""u8) + 1;
         invalid[at] = 0xC3;
         invalid[at + 1] = 0x28;
-        Assert.IsType<InvalidDataException>(Record.Exception(() => GlbViewerImporter.Load(new MemoryStream(invalid))));
+        Assert.IsType<InvalidDataException>(Record.Exception(() => LoadSeekable(invalid)));
     }
 
     [Fact]
@@ -378,9 +384,9 @@ public class GlbDamagedInputTests
         BinaryPrimitives.WriteUInt32LittleEndian(glb.AsSpan(binHeader + 4), 0x004E4942);
         bin.CopyTo(glb, binHeader + 8);
 
-        foreach (Stream stream in new Stream[] { new MemoryStream(glb), new ShortReadingStream(glb) })
+        foreach (var load in new Func<byte[], ViewerDocument>[] { LoadSeekable, LoadForwardOnly })
         {
-            var geometry = Assert.Single(GlbViewerImporter.Load(stream).Scene.Geometries);
+            var geometry = Assert.Single(load(glb).Scene.Geometries);
             Assert.Equal([new IOScene.Vector3d(1, 2, 3), new IOScene.Vector3d(4, 5, 6), new IOScene.Vector3d(7, 8, 9)], geometry.Vertices.Take(3));
         }
     }
@@ -397,5 +403,37 @@ public class GlbDamagedInputTests
         public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
         public override void SetLength(long value) => throw new NotSupportedException();
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    private static ViewerDocument LoadSeekable(byte[] glb)
+    {
+        using var stream = new MemoryStream(glb);
+        return GlbViewerImporter.Load(stream);
+    }
+
+    private static ViewerDocument LoadForwardOnly(byte[] glb)
+    {
+        using var stream = new ShortReadingStream(glb);
+        return GlbViewerImporter.Load(stream);
+    }
+
+    [Fact]
+    public void Load_ReadsALargeJsonChunkFromAShortReadingStreamWithoutASecondCopy()
+    {
+        byte[] triangle = Triangle();
+        int jsonLength = (int)BinaryPrimitives.ReadUInt32LittleEndian(triangle.AsSpan(12));
+        const int padded = 8 * 1024 * 1024 + 4;
+        var glb = new byte[triangle.Length - jsonLength + padded];
+        triangle.AsSpan(0, 20 + jsonLength).CopyTo(glb);
+        glb.AsSpan(20 + jsonLength, padded - jsonLength).Fill((byte)' ');
+        triangle.AsSpan(20 + jsonLength).CopyTo(glb.AsSpan(20 + padded));
+        BinaryPrimitives.WriteUInt32LittleEndian(glb.AsSpan(8), (uint)glb.Length);
+        BinaryPrimitives.WriteUInt32LittleEndian(glb.AsSpan(12), padded);
+
+        Assert.Single(LoadForwardOnly(glb).Scene.Geometries);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        Assert.Single(LoadForwardOnly(glb).Scene.Geometries);
+        Assert.True(GC.GetAllocatedBytesForCurrentThread() - before < 20L << 20);
+        Assert.Single(LoadSeekable(glb).Scene.Geometries);
     }
 }

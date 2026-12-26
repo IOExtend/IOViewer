@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Globalization;
 using System.Runtime.CompilerServices;
@@ -20,6 +21,12 @@ public static class GlbViewerImporter
     private const uint ChunkBin = 0x004E4942; // "BIN\0"
     private const long MaxImplicitAccessorBytes = 256L * 1024 * 1024;
 
+    /// <exception cref="InvalidDataException">The file is not a well-formed GLB: a damaged or truncated container, JSON that
+    /// is not valid UTF-8 or JSON, or values that are missing, of the wrong type or out of range.</exception>
+    /// <exception cref="NotSupportedException">The file is a valid GLB that uses a version or feature this importer does
+    /// not read.</exception>
+    /// <remarks>An exception thrown by the stream itself, including <see cref="EndOfStreamException"/>, is not
+    /// translated.</remarks>
     public static ViewerDocument Load(string filePath)
     {
         ArgumentNullException.ThrowIfNull(filePath);
@@ -27,6 +34,12 @@ public static class GlbViewerImporter
         return Load(fs, Path.GetFileNameWithoutExtension(filePath), Path.GetFileName(filePath), filePath);
     }
 
+    /// <exception cref="InvalidDataException">The file is not a well-formed GLB: a damaged or truncated container, JSON that
+    /// is not valid UTF-8 or JSON, or values that are missing, of the wrong type or out of range.</exception>
+    /// <exception cref="NotSupportedException">The file is a valid GLB that uses a version or feature this importer does
+    /// not read.</exception>
+    /// <remarks>An exception thrown by the stream itself, including <see cref="EndOfStreamException"/>, is not
+    /// translated.</remarks>
     public static ViewerDocument Load(Stream stream, string documentTitle = "Imported GLB Model")
     {
         ArgumentNullException.ThrowIfNull(stream);
@@ -61,7 +74,7 @@ public static class GlbViewerImporter
     /// length. The bytes read are counted rather than taken from the stream's position, which a forward-only stream
     /// does not have and which a stream that starts mid-file offsets.
     /// </summary>
-    private static (byte[] Json, GlbBin Bin) ReadContainer(Stream stream)
+    private static (List<byte[]> Json, GlbBin Bin) ReadContainer(Stream stream)
     {
         var word = new byte[4];
         uint ReadUInt32()
@@ -97,7 +110,7 @@ public static class GlbViewerImporter
             throw new InvalidDataException("Expected JSON chunk as first chunk in GLB file.");
         }
 
-        byte[] jsonBytes = ReadChunk(stream, jsonChunkLength, totalLength - 20, "JSON");
+        var jsonBytes = ReadBlocks(stream, jsonChunkLength, totalLength - 20, "JSON");
         long consumed = 20 + (long)jsonChunkLength;
 
         // Chunk 1: BIN (optional), then any other chunks up to the declared length
@@ -132,23 +145,67 @@ public static class GlbViewerImporter
 
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
-    private static ViewerDocument Interpret(byte[] jsonBytes, GlbBin binBuffer, string documentTitle, string modelKey, string? path)
+    /// <summary>Checks that the blocks hold valid UTF-8, decoding them into a small scratch buffer that is thrown away,
+    /// so a sequence split across two blocks is still read whole.</summary>
+    private static void EnsureUtf8(List<byte[]> blocks)
     {
-        string jsonText;
+        var decoder = StrictUtf8.GetDecoder();
+        var scratch = new char[4096];
         try
         {
-            jsonText = StrictUtf8.GetString(jsonBytes);
+            for (int i = 0; i < blocks.Count; i++)
+            {
+                ReadOnlySpan<byte> bytes = blocks[i];
+                bool last = i == blocks.Count - 1;
+                bool completed = false;
+                while (!completed)
+                {
+                    decoder.Convert(bytes, scratch, last, out int used, out _, out completed);
+                    bytes = bytes[used..];
+                }
+            }
         }
         catch (DecoderFallbackException e)
         {
             throw new InvalidDataException("GLB JSON chunk is not valid UTF-8.", e);
         }
+    }
+
+    private sealed class BlockSegment : ReadOnlySequenceSegment<byte>
+    {
+        private BlockSegment(byte[] block, long start)
+        {
+            Memory = block;
+            RunningIndex = start;
+        }
+
+        public static ReadOnlySequence<byte> Sequence(List<byte[]> blocks)
+        {
+            var first = new BlockSegment(blocks[0], 0);
+            var last = first;
+            for (int i = 1; i < blocks.Count; i++)
+            {
+                var next = new BlockSegment(blocks[i], last.RunningIndex + last.Memory.Length);
+                last.Next = next;
+                last = next;
+            }
+
+            return new ReadOnlySequence<byte>(first, 0, last, last.Memory.Length);
+        }
+    }
+
+    private static ViewerDocument Interpret(List<byte[]> jsonBytes, GlbBin binBuffer, string documentTitle, string modelKey, string? path)
+    {
+        EnsureUtf8(jsonBytes);
 
         var doc = new SceneDocument { Title = documentTitle };
         doc.Models.Add(new SceneModel { Id = 1, Key = modelKey, Name = documentTitle, Path = path, SourceFormat = "glb" });
         var viewer = new ViewerDocument(doc);
 
-        using var jsonDoc = JsonDocument.Parse(jsonText);
+        // Parse the UTF-8 blocks as they were read; a single block is parsed in place.
+        using var jsonDoc = jsonBytes.Count == 1
+            ? JsonDocument.Parse(jsonBytes[0].AsMemory())
+            : JsonDocument.Parse(BlockSegment.Sequence(jsonBytes));
         var root = jsonDoc.RootElement;
         if (root.TryGetProperty("extensionsRequired", out var extensionsRequired))
         {
@@ -513,10 +570,10 @@ public static class GlbViewerImporter
             throw new NotSupportedException($"glTF {attribute} accessors must be float VEC3; quantized or other formats are not supported.");
 
         return ReadAccessor(accessor, bufferViews, bin, 12, useStride: true, ref implicitBytesRemaining,
-            static (data, offset) => new Vector3d(
-                BinaryPrimitives.ReadSingleLittleEndian(data.Slice(offset, 4)),
-                BinaryPrimitives.ReadSingleLittleEndian(data.Slice(offset + 4, 4)),
-                BinaryPrimitives.ReadSingleLittleEndian(data.Slice(offset + 8, 4))));
+            static element => new Vector3d(
+                BinaryPrimitives.ReadSingleLittleEndian(element),
+                BinaryPrimitives.ReadSingleLittleEndian(element[4..]),
+                BinaryPrimitives.ReadSingleLittleEndian(element[8..])));
     }
 
     private static byte[] ReadPointColors(int accIndex, int vertexCount, Vector3d factor,
@@ -545,10 +602,10 @@ public static class GlbViewerImporter
 
         // The point payload has RGB only; a VEC4's alpha is not a separate point channel.
         var samples = ReadAccessor(accessor, bufferViews, bin, width * components, useStride: true,
-            ref implicitBytesRemaining, (data, offset) => new RgbaColor(
-                Srgb(ReadComponent(data, offset) * factor.X),
-                Srgb(ReadComponent(data, offset + width) * factor.Y),
-                Srgb(ReadComponent(data, offset + 2 * width) * factor.Z)));
+            ref implicitBytesRemaining, element => new RgbaColor(
+                Srgb(ReadComponent(element) * factor.X),
+                Srgb(ReadComponent(element[width..]) * factor.Y),
+                Srgb(ReadComponent(element[(2 * width)..]) * factor.Z)));
         var colors = new byte[checked(samples.Count * 3)];
         for (int i = 0; i < samples.Count; i++)
         {
@@ -558,11 +615,11 @@ public static class GlbViewerImporter
         }
         return colors;
 
-        double ReadComponent(GlbBin data, int offset) => componentType switch
+        double ReadComponent(ReadOnlySpan<byte> component) => componentType switch
         {
-            5121 => data.Slice(offset, 1)[0] / 255.0,
-            5123 => BinaryPrimitives.ReadUInt16LittleEndian(data.Slice(offset, 2)) / 65535.0,
-            _ => Math.Clamp(BinaryPrimitives.ReadSingleLittleEndian(data.Slice(offset, 4)), 0, 1),
+            5121 => component[0] / 255.0,
+            5123 => BinaryPrimitives.ReadUInt16LittleEndian(component) / 65535.0,
+            _ => Math.Clamp(BinaryPrimitives.ReadSingleLittleEndian(component), 0, 1),
         };
     }
 
@@ -574,11 +631,11 @@ public static class GlbViewerImporter
         int width = IndexWidth(ReadGltfInt(accessor.GetProperty("componentType"), "accessor.componentType"));
         if (width == 0) return [];
         return ReadAccessor(accessor, bufferViews, bin, width, useStride: false, ref implicitBytesRemaining,
-            (data, offset) => (int)ReadIndex(data, offset, width));
+            element => (int)ReadIndex(element, width));
     }
 
     private static List<T> ReadAccessor<T>(JsonElement accessor, JsonElement[] bufferViews, GlbBin bin,
-        int width, bool useStride, ref long implicitBytesRemaining, Func<GlbBin, int, T> read) where T : struct
+        int width, bool useStride, ref long implicitBytesRemaining, ElementReader<T> read) where T : struct
     {
         int count = ReadGltfInt(accessor.GetProperty("count"), "accessor.count");
         if (count <= 0 || count > Array.MaxLength)
@@ -602,7 +659,14 @@ public static class GlbViewerImporter
         var list = new List<T>(count);
         if (hasBase)
         {
-            for (int i = 0; i < count; i++) list.Add(read(bin, start + i * stride));
+            if (bin.Contiguous is { } array)
+            {
+                for (int i = 0; i < count; i++) list.Add(read(array.AsSpan(start + i * stride, width)));
+            }
+            else
+            {
+                for (int i = 0; i < count; i++) list.Add(read(bin.Slice(start + i * stride, width)));
+            }
         }
         else
         {
@@ -611,8 +675,8 @@ public static class GlbViewerImporter
 
         for (int i = 0; i < sparse.Count; i++)
         {
-            int slot = (int)ReadIndex(bin, sparse.IndexStart + i * sparse.IndexWidth, sparse.IndexWidth);
-            list[slot] = read(bin, sparse.ValueStart + i * width);
+            int slot = (int)ReadIndex(bin.Slice(sparse.IndexStart + i * sparse.IndexWidth, sparse.IndexWidth), sparse.IndexWidth);
+            list[slot] = read(bin.Slice(sparse.ValueStart + i * width, width));
         }
         return list;
     }
@@ -643,7 +707,7 @@ public static class GlbViewerImporter
         int previous = -1;
         for (int i = 0; i < count; i++)
         {
-            uint index = ReadIndex(bin, indexStart + i * indexWidth, indexWidth);
+            uint index = ReadIndex(bin.Slice(indexStart + i * indexWidth, indexWidth), indexWidth);
             if (index >= accessorCount || index <= previous)
                 throw new InvalidDataException("glTF sparse accessor indices must be strictly increasing and in range.");
             previous = (int)index;
@@ -689,21 +753,6 @@ public static class GlbViewerImporter
     /// stream a chunk over 1 MiB is read in 1 MiB steps, so a tiny input that declares a huge chunk fails as
     /// truncated without allocating the declared size first.
     /// </summary>
-    private static byte[] ReadChunk(Stream stream, uint length, long room, string name)
-    {
-        var blocks = ReadBlocks(stream, length, room, name);
-        if (blocks.Count == 1) return blocks[0];
-        var result = new byte[length];
-        int offset = 0;
-        foreach (var block in blocks)
-        {
-            block.CopyTo(result, offset);
-            offset += block.Length;
-        }
-
-        return result;
-    }
-
     private static GlbBin ReadBinChunk(Stream stream, uint length, long room) => new(ReadBlocks(stream, length, room, "BIN"), (int)length);
 
     /// <summary>
@@ -834,12 +883,15 @@ public static class GlbViewerImporter
 
     private static int IndexWidth(int componentType) => componentType switch { 5121 => 1, 5123 => 2, 5125 => 4, _ => 0 };
 
-    private static uint ReadIndex(GlbBin data, int offset, int width) => width switch
+    private static uint ReadIndex(ReadOnlySpan<byte> index, int width) => width switch
     {
-        1 => data.Slice(offset, 1)[0],
-        2 => BinaryPrimitives.ReadUInt16LittleEndian(data.Slice(offset, 2)),
-        _ => BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(offset, 4)),
+        1 => index[0],
+        2 => BinaryPrimitives.ReadUInt16LittleEndian(index),
+        _ => BinaryPrimitives.ReadUInt32LittleEndian(index),
     };
+
+    /// <summary>Reads one accessor element from its bytes.</summary>
+    private delegate T ElementReader<T>(ReadOnlySpan<byte> element);
 
     /// <summary>
     /// The BIN chunk, held as one array or as the 1 MiB blocks a forward-only stream delivered. An element that
@@ -852,6 +904,9 @@ public static class GlbViewerImporter
         private readonly byte[] _scratch = new byte[16];
 
         public int Length { get; } = length;
+
+        /// <summary>The whole chunk when it is one array, so readers can index it directly.</summary>
+        public byte[]? Contiguous { get; } = blocks.Count == 1 ? blocks[0] : null;
 
         public ReadOnlySpan<byte> Slice(int offset, int count)
         {
