@@ -169,19 +169,40 @@ public class GlbDamagedInputTests
     [Theory]
     [InlineData("second JSON")]
     [InlineData("second BIN")]
-    [InlineData("BIN after an unknown chunk")]
+    [InlineData("only BIN after an unknown chunk")]
     public void Load_RejectsAJsonOrBinChunkOutOfItsPlace(string layout)
     {
-        // A complete, aligned chunk of a known type after the slots it may take
+        // A complete, aligned chunk of a known type after the slots it may take. The JSON-only file needs no BIN, so
+        // with an unknown chunk alone it loads, and only the place of its one BIN chunk can fail it
         byte[] glb = layout switch
         {
             "second JSON" => WithTrailing(Triangle(), [.. Chunk(0x4E4F534A, 4)[..8], .. "{}  "u8]),
             "second BIN" => WithTrailing(Triangle(), Chunk(0x004E4942, 12)),
-            _ => WithTrailing(Triangle(), [.. Chunk(0x54534554, 4), .. Chunk(0x004E4942, 12)]),
+            _ => WithTrailing(JsonOnly(), [.. Chunk(0x54534554, 4), .. Chunk(0x004E4942, 12)]),
         };
+        if (layout == "only BIN after an unknown chunk")
+        {
+            byte[] control = WithTrailing(JsonOnly(), Chunk(0x54534554, 4));
+            Assert.Empty(LoadSeekable(control).Scene.Geometries);
+            Assert.Empty(LoadForwardOnly(control).Scene.Geometries);
+        }
 
         Assert.IsType<InvalidDataException>(Record.Exception(() => LoadSeekable(glb)));
         Assert.IsType<InvalidDataException>(Record.Exception(() => LoadForwardOnly(glb)));
+    }
+
+    // A GLB whose JSON chunk describes no geometry, so it needs no BIN chunk
+    private static byte[] JsonOnly()
+    {
+        byte[] json = """{"asset":{"version":"2.0"}}    """u8.ToArray()[..28];
+        var glb = new byte[20 + json.Length];
+        "glTF"u8.CopyTo(glb);
+        BinaryPrimitives.WriteUInt32LittleEndian(glb.AsSpan(4), 2);
+        BinaryPrimitives.WriteUInt32LittleEndian(glb.AsSpan(8), (uint)glb.Length);
+        BinaryPrimitives.WriteUInt32LittleEndian(glb.AsSpan(12), (uint)json.Length);
+        BinaryPrimitives.WriteUInt32LittleEndian(glb.AsSpan(16), 0x4E4F534A);
+        json.CopyTo(glb, 20);
+        return glb;
     }
 
     [Fact]
