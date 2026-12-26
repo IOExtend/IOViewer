@@ -154,11 +154,16 @@ public class GlbDamagedInputTests
         Assert.Single(LoadSeekable(glb).Scene.Geometries);
         Assert.Single(LoadForwardOnly(glb).Scene.Geometries);
 
+        // The read stops at the declared end, past the skipped payload, so a second GLB after it loads as it is
         using var prefixed = new MemoryStream();
         prefixed.Write(new byte[100]);
         prefixed.Write(glb);
+        prefixed.Write(Triangle());
         prefixed.Position = 100;
         Assert.Single(GlbViewerImporter.Load(prefixed).Scene.Geometries);
+        Assert.Equal(100 + glb.Length, prefixed.Position);
+        Assert.Single(GlbViewerImporter.Load(prefixed).Scene.Geometries);
+        Assert.Equal(prefixed.Length, prefixed.Position);
     }
 
     [Fact]
@@ -342,18 +347,20 @@ public class GlbDamagedInputTests
     [Fact]
     public void Load_RejectsJsonThatIsNotValidUtf8()
     {
-        static byte[] Named(string name)
+        // The bytes sit in a string the importer never reads, so only the check of the whole chunk can catch them
+        static byte[] Named(string note)
         {
-            using var glb = GlbSharedGeometryTests.BuildGlb($$"""{ "mesh": 0, "name": "{{name}}" }""", """ "scenes": [{ "nodes": [0] }] """);
+            using var glb = GlbSharedGeometryTests.BuildGlb($$"""{ "mesh": 0, "extras": { "note": "{{note}}" } }""", """ "scenes": [{ "nodes": [0] }] """);
             return glb.ToArray();
         }
 
-        Assert.Single(LoadSeekable(Named("\uFFFD")).Scene.Geometries);
+        Assert.Single(LoadSeekable(Named("\u00E9\u20AC")).Scene.Geometries);
         byte[] invalid = Named("AB");
         int at = invalid.AsSpan().IndexOf("\"AB\""u8) + 1;
         invalid[at] = 0xC3;
         invalid[at + 1] = 0x28;
         Assert.IsType<InvalidDataException>(Record.Exception(() => LoadSeekable(invalid)));
+        Assert.IsType<InvalidDataException>(Record.Exception(() => LoadForwardOnly(invalid)));
     }
 
     [Fact]
