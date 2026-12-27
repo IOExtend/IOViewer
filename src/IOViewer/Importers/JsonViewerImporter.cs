@@ -117,7 +117,7 @@ public static class JsonViewerImporter
                         if (next == 1)
                         {
                             kind = reader.TokenType == JsonTokenType.String
-                                ? reader.GetString()
+                                ? KindText(ref reader)
                                 : throw new InvalidDataException("Not a readable IOViewer JSON file: Kind is not a string.");
                         }
                         else if (reader.TokenType == JsonTokenType.Number && reader.TryGetInt32(out int number))
@@ -144,6 +144,20 @@ public static class JsonViewerImporter
         catch (JsonException e)
         {
             throw new InvalidDataException($"Not a readable IOViewer JSON file: {e.Message}", e);
+        }
+    }
+
+    // The reader checks a string's UTF-8 only when it decodes it, and reports bytes that are not UTF-8 as an invalid
+    // operation rather than as damaged JSON
+    private static string KindText(ref Utf8JsonReader reader)
+    {
+        try
+        {
+            return reader.GetString()!;
+        }
+        catch (InvalidOperationException e)
+        {
+            throw new InvalidDataException("Not a readable IOViewer JSON file: Kind is not valid UTF-8.", e);
         }
     }
 }
