@@ -30,6 +30,8 @@ API between minor releases.
 
 ### Fixed
 
+- `JsonViewerImporter.Load` rejects a file whose `Kind` holds bytes that are not UTF-8 with `InvalidDataException`, as it
+  does other damaged JSON. It threw `InvalidOperationException` from the JSON reader, which `Load` does not document.
 - `GlbViewerImporter.Load` rejects a damaged GLB with `InvalidDataException`. A JSON or BIN chunk length of 2 GiB or more
   failed with `ArgumentOutOfRangeException`, a length the file does not hold allocated the declared size (up to 2 GiB from
   a 20-byte file) before failing, a truncated file escaped as `EndOfStreamException`, broken JSON as a JSON reader

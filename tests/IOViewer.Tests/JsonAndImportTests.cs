@@ -254,6 +254,23 @@ public class JsonAndImportTests
         Assert.Contains(message, ex.Message, StringComparison.Ordinal);
     }
 
+    // Bytes that are not UTF-8 in a string, in Kind and further in, are damaged JSON like any other
+    [Theory]
+    [InlineData(true, "Kind is not valid UTF-8")]
+    [InlineData(false, "Not a readable IOViewer JSON file")]
+    public void Json_WithBytesThatAreNotUtf8InAString_IsRejectedAsDamaged(bool inKind, string message)
+    {
+        byte[] json = Encoding.UTF8.GetBytes(JsonViewerExporter.ExportToString(SampleDocument(), indented: false));
+        string target = inKind ? "\"ioviewer\"" : "\"mep.rvt\"";
+        int at = json.AsSpan().IndexOf(Encoding.UTF8.GetBytes(target));
+        Assert.True(at > 0);
+        json[at + 3] = 0xFF;
+        using var ms = new MemoryStream(json);
+
+        var ex = Assert.Throws<InvalidDataException>(() => JsonViewerImporter.Load(ms));
+        Assert.Contains(message, ex.Message, StringComparison.Ordinal);
+    }
+
     // A member larger than the read buffer before Kind, a BOM, and a stream that cannot seek.
     [Theory]
     [InlineData(false, false)]
