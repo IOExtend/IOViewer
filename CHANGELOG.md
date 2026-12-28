@@ -30,6 +30,8 @@ API between minor releases.
 
 ### Fixed
 
+- Reject an invalid or not-yet-defined OBJ position index in a face, line or point record instead of silently emitting partial geometry or accepting forward references in the same object. Optional unusable corner normals retain the position-only fallback.
+
 - `JsonViewerImporter.Load` rejects a file whose `Kind` holds bytes that are not UTF-8 with `InvalidDataException`, as it
   does other damaged JSON. It threw `InvalidOperationException` from the JSON reader, which `Load` does not document.
 - `GlbViewerImporter.Load` rejects a damaged GLB with `InvalidDataException`. A JSON or BIN chunk length of 2 GiB or more
