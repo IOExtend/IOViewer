@@ -777,6 +777,17 @@ public class JsonAndImportTests
     }
 
     [Theory]
+    [InlineData("f 1 0")]
+    [InlineData("f 1 5")]
+    public void ObjViewerImporter_RejectsFaceRecordWithFewerThanThreeCorners(string face)
+    {
+        string obj = "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 1 1 0\nf 1 2 3\n" + face + "\n";
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(obj));
+        var error = Assert.Throws<InvalidDataException>(() => ObjViewerImporter.Load(stream));
+        Assert.Contains("face record has fewer than three corners", error.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
     [InlineData("f 1 2 3 0 4", "face")]
     [InlineData("f 1 2 3 -5 4", "face")]
     [InlineData("f 1 2 3 bad 4", "face")]

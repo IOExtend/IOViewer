@@ -74,8 +74,9 @@ public static class ObjViewerImporter
                     normals.Add(TryParseVector(parts, out var normal) ? NormalizeDirection(normal) : Vector3d.Zero);
                     break;
                 case "f":
-                    if (parts.Length >= 4)
-                        AddFace(parts, vertices, normals.Count, meshIndices, currentMeshName);
+                    if (parts.Length < 4)
+                        throw new InvalidDataException($"OBJ object '{currentMeshName}': face record has fewer than three corners.");
+                    AddFace(parts, vertices, normals.Count, meshIndices, currentMeshName);
                     break;
                 case "l":
                     // Each adjacent pair of vertices is one line segment.
