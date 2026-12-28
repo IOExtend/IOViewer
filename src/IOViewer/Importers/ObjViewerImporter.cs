@@ -75,15 +75,15 @@ public static class ObjViewerImporter
                     break;
                 case "f":
                     if (parts.Length >= 4)
-                        AddFace(parts, vertices, normals.Count, meshIndices);
+                        AddFace(parts, vertices, normals.Count, meshIndices, currentMeshName);
                     break;
                 case "l":
                     // Each adjacent pair of vertices is one line segment.
                     int previous = -1;
                     for (int i = 1; i < parts.Length; i++)
                     {
-                        int current = ParseVertexReference(parts[i], vertices.Count);
-                        if (previous >= 0 && current >= 0)
+                        int current = ParseRequiredVertexReference(parts[i], vertices.Count, currentMeshName, "line");
+                        if (previous >= 0)
                         {
                             lineIndices.Add(previous);
                             lineIndices.Add(current);
@@ -94,8 +94,8 @@ public static class ObjViewerImporter
                 case "p":
                     for (int i = 1; i < parts.Length; i++)
                     {
-                        int point = ParseVertexReference(parts[i], vertices.Count);
-                        if (point >= 0) pointIndices.Add(point);
+                        int point = ParseRequiredVertexReference(parts[i], vertices.Count, currentMeshName, "point");
+                        pointIndices.Add(point);
                     }
                     break;
                 case "o" or "g":
@@ -175,31 +175,29 @@ public static class ObjViewerImporter
     // Match IOScene.Formats' bounded triangulation path, keeping the original face corner attributes.
     private const int MaxEarClippingVertices = 256;
 
-    private static void AddFace(string[] parts, List<Vector3d> vertices, int normalCount, List<Corner> indices)
+    private static void AddFace(string[] parts, List<Vector3d> vertices, int normalCount, List<Corner> indices, string objectName)
     {
         int count = parts.Length - 1;
         if (count is > 3 and <= MaxEarClippingVertices)
         {
             Span<Corner> face = stackalloc Corner[count];
-            bool allResolved = true;
             for (int i = 0; i < count; i++)
             {
-                face[i] = ParseCorner(parts[i + 1], vertices.Count, normalCount);
-                allResolved &= (uint)face[i].Vertex < (uint)vertices.Count;
+                face[i] = ParseCorner(parts[i + 1], vertices.Count, normalCount, objectName);
             }
 
-            if (allResolved && TryAddConcaveFace(face, vertices, indices)) return;
+            if (TryAddConcaveFace(face, vertices, indices)) return;
             for (int i = 2; i < count; i++)
                 AddTriangle(face[0], face[i - 1], face[i], indices);
             return;
         }
 
         // Preserve the original fan for triangles, large faces and the fallback path.
-        var first = ParseCorner(parts[1], vertices.Count, normalCount);
-        var previous = ParseCorner(parts[2], vertices.Count, normalCount);
+        var first = ParseCorner(parts[1], vertices.Count, normalCount, objectName);
+        var previous = ParseCorner(parts[2], vertices.Count, normalCount, objectName);
         for (int i = 3; i < parts.Length; i++)
         {
-            var current = ParseCorner(parts[i], vertices.Count, normalCount);
+            var current = ParseCorner(parts[i], vertices.Count, normalCount, objectName);
             AddTriangle(first, previous, current, indices);
             previous = current;
         }
@@ -207,7 +205,6 @@ public static class ObjViewerImporter
 
     private static void AddTriangle(Corner first, Corner second, Corner third, List<Corner> indices)
     {
-        if (first.Vertex < 0 || second.Vertex < 0 || third.Vertex < 0) return;
         indices.Add(first);
         indices.Add(second);
         indices.Add(third);
@@ -333,14 +330,14 @@ public static class ObjViewerImporter
 
     private readonly record struct Corner(int Vertex, int Normal);
 
-    private static Corner ParseCorner(string token, int vertexCount, int normalCount)
+    private static Corner ParseCorner(string token, int vertexCount, int normalCount, string objectName)
     {
         int firstSlash = token.IndexOf('/');
         int secondSlash = firstSlash < 0 ? -1 : token.IndexOf('/', firstSlash + 1);
         int normal = secondSlash < 0 ? -1 : ParseVertexReference(token[(secondSlash + 1)..], normalCount);
         // Resolve relative references at the face, rather than at the end of the object.
         if ((uint)normal >= (uint)normalCount) normal = -1;
-        return new Corner(ParseVertexReference(token, vertexCount), normal);
+        return new Corner(ParseRequiredVertexReference(token, vertexCount, objectName, "face"), normal);
     }
 
     private static Vector3d NormalizeDirection(Vector3d normal)
@@ -348,6 +345,16 @@ public static class ObjViewerImporter
         double scale = Math.Max(Math.Abs(normal.X), Math.Max(Math.Abs(normal.Y), Math.Abs(normal.Z)));
         if (!(scale > 0) || !double.IsFinite(scale)) return Vector3d.Zero;
         return new Vector3d(normal.X / scale, normal.Y / scale, normal.Z / scale).Normalized();
+    }
+
+    private static int ParseRequiredVertexReference(string token, int vertexCount, string objectName, string primitiveName)
+    {
+        int vertex = ParseVertexReference(token, vertexCount);
+        if (vertex < 0)
+            throw new InvalidDataException($"OBJ object '{objectName}': {primitiveName} has an invalid vertex reference.");
+        if (vertex >= vertexCount)
+            throw new InvalidDataException($"OBJ object '{objectName}': {primitiveName} vertex {vertex + 1} is outside the {vertexCount} vertices read so far.");
+        return vertex;
     }
 
     private static int ParseVertexReference(string token, int totalVerts)
