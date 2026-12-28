@@ -13,6 +13,9 @@ namespace IOViewer.Importers;
 /// </summary>
 public static class ObjViewerImporter
 {
+    /// <exception cref="InvalidDataException">
+    /// The OBJ data contains a malformed record or a required position reference that is invalid or not yet defined.
+    /// </exception>
     public static ViewerDocument Load(string filePath)
     {
         ArgumentNullException.ThrowIfNull(filePath);
@@ -20,6 +23,9 @@ public static class ObjViewerImporter
         return Load(fs, Path.GetFileNameWithoutExtension(filePath), Path.GetFileName(filePath), filePath);
     }
 
+    /// <exception cref="InvalidDataException">
+    /// The OBJ data contains a malformed record or a required position reference that is invalid or not yet defined.
+    /// </exception>
     public static ViewerDocument Load(Stream stream, string documentTitle = "Imported OBJ Model")
     {
         ArgumentNullException.ThrowIfNull(stream);
