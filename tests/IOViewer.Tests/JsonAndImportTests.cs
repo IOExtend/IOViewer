@@ -787,6 +787,27 @@ public class JsonAndImportTests
         Assert.Contains("face record has fewer than three corners", error.Message, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void ObjViewerImporter_AcceptsPlainPositionReference()
+    {
+        const string obj = "o Panel\nv 0 0 0\nv 1 0 0\nv 0 1 0\nv 1 1 0\np 4\n";
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(obj));
+        var point = Assert.Single(ObjViewerImporter.Load(stream).Scene.Geometries);
+        Assert.Equal(new Vector3d(1, 1, 0), Assert.Single(point.Vertices));
+    }
+
+    [Theory]
+    [InlineData("f 1 2 4\0")]
+    [InlineData("l 1 4\0")]
+    [InlineData("p 4\0")]
+    public void ObjViewerImporter_RejectsTrailingNulInPositionReference(string primitive)
+    {
+        string obj = "o Panel\nv 0 0 0\nv 1 0 0\nv 0 1 0\nv 1 1 0\n" + primitive + "\n";
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(obj));
+        var error = Assert.Throws<InvalidDataException>(() => ObjViewerImporter.Load(stream));
+        Assert.Contains("invalid vertex reference", error.Message, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData("f 1 2 3 0 4", "face")]
     [InlineData("f 1 2 3 -5 4", "face")]

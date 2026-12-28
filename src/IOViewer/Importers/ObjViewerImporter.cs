@@ -350,12 +350,26 @@ public static class ObjViewerImporter
 
     private static int ParseRequiredVertexReference(string token, int vertexCount, string objectName, string primitiveName)
     {
-        int vertex = ParseVertexReference(token, vertexCount);
+        int slash = token.IndexOf('/');
+        string position = slash >= 0 ? token.Substring(0, slash) : token;
+        int vertex = IsSignedDecimalInteger(position) ? ParseVertexReference(token, vertexCount) : -1;
         if (vertex < 0)
             throw new InvalidDataException($"OBJ object '{objectName}': {primitiveName} has an invalid vertex reference.");
         if (vertex >= vertexCount)
             throw new InvalidDataException($"OBJ object '{objectName}': {primitiveName} vertex {vertex + 1} is outside the {vertexCount} vertices read so far.");
         return vertex;
+    }
+
+    private static bool IsSignedDecimalInteger(string text)
+    {
+        if (text.Length == 0) return false;
+        int start = text[0] is '+' or '-' ? 1 : 0;
+        if (start == text.Length) return false;
+        for (int i = start; i < text.Length; i++)
+        {
+            if (!char.IsAsciiDigit(text[i])) return false;
+        }
+        return true;
     }
 
     private static int ParseVertexReference(string token, int totalVerts)
