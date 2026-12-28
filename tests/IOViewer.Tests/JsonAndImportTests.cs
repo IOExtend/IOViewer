@@ -776,6 +776,96 @@ public class JsonAndImportTests
         Assert.Contains("face vertex 3 is outside the 2 vertices", ex.Message, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("f 1 0")]
+    [InlineData("f 1 5")]
+    public void ObjViewerImporter_RejectsFaceRecordWithFewerThanThreeCorners(string face)
+    {
+        string obj = "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 1 1 0\nf 1 2 3\n" + face + "\n";
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(obj));
+        var error = Assert.Throws<InvalidDataException>(() => ObjViewerImporter.Load(stream));
+        Assert.Contains("face record has fewer than three corners", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ObjViewerImporter_AcceptsPlainPositionReference()
+    {
+        const string obj = "o Panel\nv 0 0 0\nv 1 0 0\nv 0 1 0\nv 1 1 0\np 4\n";
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(obj));
+        var point = Assert.Single(ObjViewerImporter.Load(stream).Scene.Geometries);
+        Assert.Equal(new Vector3d(1, 1, 0), Assert.Single(point.Vertices));
+    }
+
+    [Theory]
+    [InlineData("f 1 2 4\0")]
+    [InlineData("l 1 4\0")]
+    [InlineData("p 4\0")]
+    public void ObjViewerImporter_RejectsTrailingNulInPositionReference(string primitive)
+    {
+        string obj = "o Panel\nv 0 0 0\nv 1 0 0\nv 0 1 0\nv 1 1 0\n" + primitive + "\n";
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(obj));
+        var error = Assert.Throws<InvalidDataException>(() => ObjViewerImporter.Load(stream));
+        Assert.Contains("invalid vertex reference", error.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("f 1 2 3 0 4", "face")]
+    [InlineData("f 1 2 3 -5 4", "face")]
+    [InlineData("f 1 2 3 bad 4", "face")]
+    [InlineData("l 1 2 0 3 4", "line")]
+    [InlineData("l 1 2 -5 3 4", "line")]
+    [InlineData("p 1 0 4", "point")]
+    [InlineData("p 1 bad 4", "point")]
+    [InlineData("f 1 2 5", "face")]
+    [InlineData("l 1 5", "line")]
+    [InlineData("p 5", "point")]
+    public void ObjViewerImporter_RejectsInvalidMandatoryVertexReferences(string primitive, string kind)
+    {
+        // A later vertex in the same object must not retroactively repair a forward reference.
+        string obj = "o Panel\nv 0 0 0\nv 2 0 0\nv 2 2 0\nv 0 2 0\n" + primitive + "\nv 9 9 9\n";
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(obj));
+        var error = Assert.Throws<InvalidDataException>(() => ObjViewerImporter.Load(stream));
+        Assert.Contains("OBJ object 'Panel': " + kind, error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ObjViewerImporter_RejectsInvalidCornerInLargeFace()
+    {
+        string obj = string.Concat(Enumerable.Repeat("v 0 0 0\n", 257)) + "f " +
+            string.Join(" ", Enumerable.Range(1, 257)) + " 0";
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(obj));
+        Assert.Throws<InvalidDataException>(() => ObjViewerImporter.Load(stream));
+    }
+
+    [Fact]
+    public void ObjViewerImporter_ValidRelativeReferencesAndMissingNormalsStillExport()
+    {
+        const string obj = """
+            o Panel
+            v 0 0 0
+            v 2 0 0
+            v 2 2 0
+            v 0 2 0
+            f -4//1 -3 -2 -1
+            l -4 -3 -2
+            p -1 -4
+            v 99 99 99
+            """;
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(obj));
+        var document = ObjViewerImporter.Load(stream);
+        Assert.Empty(document.Scene.Validate());
+        Assert.Equal(3, document.Scene.Geometries.Count);
+        Assert.Equal([0, 1, 2, 0, 2, 3], document.Scene.Geometries[0].Indices);
+        Assert.Null(document.Scene.Geometries[0].Normals);
+        Assert.Equal([0, 1, 1, 2], document.Scene.Geometries[1].Indices);
+        Assert.Equal([new Vector3d(0, 2, 0), Vector3d.Zero], document.Scene.Geometries[2].Vertices);
+        Assert.Equal(new Vector3d(2, 2, 0), document.Scene.ComputeBounds().Max);
+        var html = ViewerHtml.Export(document);
+        Assert.Equal(1, html.InstanceCount);
+        Assert.Equal(1, html.Meta.GetProperty("lines").GetProperty("count").GetInt32());
+        Assert.Equal(1, html.Meta.GetProperty("points").GetProperty("count").GetInt32());
+    }
+
     [Fact]
     public void ObjImport_ExportedInstancesReferenceElements()
     {
