@@ -19,6 +19,7 @@ API between minor releases.
 
 - OBJ face compaction shares corners with the same source vertex and identical normalized direction,
   even when the normal records differ. Distinct directions and vertex records remain separate.
+- Parse OBJ position and normal indices directly from token spans, avoiding temporary index strings on slash-separated references.
 
 - The HTML and clustered mesh exporters read the vertices, indices, normals and texture coordinates of each geometry once
   while they validate it and measure the scene bounds, and copy the lists they write to arrays once, so scenes that keep

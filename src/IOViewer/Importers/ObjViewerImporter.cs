@@ -341,7 +341,7 @@ public static class ObjViewerImporter
     {
         int firstSlash = token.IndexOf('/');
         int secondSlash = firstSlash < 0 ? -1 : token.IndexOf('/', firstSlash + 1);
-        int normal = secondSlash < 0 ? -1 : ParseVertexReference(token[(secondSlash + 1)..], normalCount);
+        int normal = secondSlash < 0 ? -1 : ParseVertexReference(BeforeSlash(token.AsSpan(secondSlash + 1)), normalCount);
         // Resolve relative references at the face, rather than at the end of the object.
         if ((uint)normal >= (uint)normalCount) normal = -1;
         return new Corner(ParseRequiredVertexReference(token, vertexCount, objectName, "face"), normal);
@@ -356,9 +356,8 @@ public static class ObjViewerImporter
 
     private static int ParseRequiredVertexReference(string token, int vertexCount, string objectName, string primitiveName)
     {
-        int slash = token.IndexOf('/');
-        string position = slash >= 0 ? token.Substring(0, slash) : token;
-        int vertex = IsSignedDecimalInteger(position) ? ParseVertexReference(token, vertexCount) : -1;
+        var position = BeforeSlash(token.AsSpan());
+        int vertex = IsSignedDecimalInteger(position) ? ParseVertexReference(position, vertexCount) : -1;
         if (vertex < 0)
             throw new InvalidDataException($"OBJ object '{objectName}': {primitiveName} has an invalid vertex reference.");
         if (vertex >= vertexCount)
@@ -366,7 +365,7 @@ public static class ObjViewerImporter
         return vertex;
     }
 
-    private static bool IsSignedDecimalInteger(string text)
+    private static bool IsSignedDecimalInteger(ReadOnlySpan<char> text)
     {
         if (text.Length == 0) return false;
         int start = text[0] is '+' or '-' ? 1 : 0;
@@ -378,11 +377,15 @@ public static class ObjViewerImporter
         return true;
     }
 
-    private static int ParseVertexReference(string token, int totalVerts)
+    private static ReadOnlySpan<char> BeforeSlash(ReadOnlySpan<char> token)
     {
         int slash = token.IndexOf('/');
-        string numStr = slash >= 0 ? token.Substring(0, slash) : token;
-        if (int.TryParse(numStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out int idx))
+        return slash >= 0 ? token[..slash] : token;
+    }
+
+    private static int ParseVertexReference(ReadOnlySpan<char> number, int totalVerts)
+    {
+        if (int.TryParse(number, NumberStyles.Integer, CultureInfo.InvariantCulture, out int idx))
         {
             if (idx > 0) return idx - 1; // 1-based
             if (idx < 0) return totalVerts + idx; // negative relative
