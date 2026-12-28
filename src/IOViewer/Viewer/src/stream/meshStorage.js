@@ -1,9 +1,9 @@
-import { buildMeshPagesFromSource, buildOverviewPage } from './meshBuilder.js';
+import { buildMeshPagesFromSource, buildWorkerPage } from './meshBuilder.js';
 
-export { buildOverviewPage, overviewReady } from './meshBuilder.js';
+export { buildOverviewPage, buildWorkerPage, overviewReady } from './meshBuilder.js';
 
 const WINDOW_BYTES = 64 * 1024;
-const overviewWorkerLimit = 12;
+const overviewWorkerLimit = 20;
 
 function blobSource(file) {
   const reader = new FileReaderSync();
@@ -68,29 +68,32 @@ function startOverviewWorkers(url) {
     close();
     return undefined;
   }
+  // The buffers go to the worker, so a page its worker did not build is prepared again and built here.
+  async function run(slot, prepare, buffersOf) {
+    const worker = workers[slot];
+    const message = prepare();
+    if (!worker) return buildWorkerPage(message);
+    try {
+      return await new Promise((resolve, reject) => {
+        worker.onmessage = ({ data }) => data?.page ? resolve(data.page) : reject(new Error(data?.error ?? 'Invalid overview worker response.'));
+        worker.onerror = reject;
+        worker.onmessageerror = reject;
+        worker.postMessage(message, buffersOf(message));
+      });
+    } catch {
+      discard(slot);
+      return buildWorkerPage(prepare());
+    } finally {
+      if (workers[slot]) waitForJob(worker, slot);
+    }
+  }
   return {
     size: count,
     close,
-    async build(slot, assemble, bounds) {
-      const worker = workers[slot];
-      const mesh = assemble();
-      if (!worker) return buildOverviewPage(mesh, bounds);
-      try {
-        return await new Promise((resolve, reject) => {
-          worker.onmessage = ({ data }) => data?.page ? resolve(data.page) : reject(new Error(data?.error ?? 'Invalid overview worker response.'));
-          worker.onerror = reject;
-          worker.onmessageerror = reject;
-          worker.postMessage({ mesh, bounds }, [
-            mesh.position.buffer, mesh.normal.buffer, mesh.color.buffer, mesh.opaque.buffer, mesh.blended.buffer,
-          ]);
-        });
-      } catch {
-        discard(slot);
-        return buildOverviewPage(assemble(), bounds);
-      } finally {
-        if (workers[slot]) waitForJob(worker, slot);
-      }
-    },
+    build: (slot, assemble, bounds) => run(slot, () => ({ mesh: assemble(), bounds }), ({ mesh }) => [
+      mesh.position.buffer, mesh.normal.buffer, mesh.color.buffer, mesh.opaque.buffer, mesh.blended.buffer,
+    ]),
+    buildLeaf: (slot, prepare) => run(slot, () => ({ leaf: prepare() }), ({ leaf }) => [leaf.bytes.buffer]),
   };
 }
 

@@ -148,6 +148,17 @@ public static class ClusterSourceWriter
     public static long Export(ViewerDocument document, Stream destination, HtmlViewerOptions? options = null)
         => ExportCore(document, destination, options).Triangles;
 
+    /// <summary>Writes the element property records that <see cref="Export"/> puts at the end of its source, so that a host can
+    /// export without <see cref="HtmlViewerOptions.IncludeProperties"/>, show the model, and add the properties afterwards.
+    /// Each record is the element ID (int64), the length of the JSON (int32), both little-endian, and the JSON in UTF-8.</summary>
+    public static void WriteProperties(ViewerDocument document, Stream destination)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        ArgumentNullException.ThrowIfNull(destination);
+        using var writer = new BinaryWriter(destination, System.Text.Encoding.UTF8, leaveOpen: true);
+        WriteElements(document.Scene, writer);
+    }
+
     private static (long Triangles, int Skipped) ExportCore(
         ViewerDocument document, Stream destination, HtmlViewerOptions? options)
     {
@@ -304,7 +315,10 @@ public static class ClusterSourceWriter
                     if (hasNormals)
                     {
                         var n = normalArray[index];
-                        var normal = ((nx * n.X + ny * n.Y + nz * n.Z) * (mirrored ? -1 : 1)).Normalized();
+                        // In coordinates, because the browser build calls every operator of the vector type for each vertex.
+                        double sign = mirrored ? -1 : 1;
+                        var normal = new Vector3d((nx.X * n.X + ny.X * n.Y + nz.X * n.Z) * sign,
+                            (nx.Y * n.X + ny.Y * n.Y + nz.Y * n.Z) * sign, (nx.Z * n.X + ny.Z * n.Y + nz.Z * n.Z) * sign).Normalized();
                         normalAt = Put(payload, normalAt, normal);
                     }
                     if (useUvs)
@@ -464,7 +478,7 @@ public static class ClusterSourceWriter
     // Tessellation can duplicate vertices at normal and UV seams.
     private static bool IsClosed(ReadOnlySpan<Vector3d> points, ReadOnlySpan<int> indices, int count, Span<int> vertices)
     {
-        var welded = new Dictionary<Vector3d, int>();
+        var welded = new Dictionary<Vector3d, int>(vertices.Length);
         for (int i = 0; i < vertices.Length; i++)
         {
             var p = points[i];
@@ -473,11 +487,13 @@ public static class ClusterSourceWriter
             vertices[i] = id;
         }
         if (welded.Count < 4) return false;
-        var edges = new Dictionary<(int, int), int>();
+        // The two ends in one number: the browser build compares a tuple through its generic comparer. The hash of a long is
+        // one half xor the other, almost the same for all edges of neighbours, so an odd factor spreads the keys and keeps them apart.
+        var edges = new Dictionary<long, int>(count / 2);
         int open = 0;
         bool AddEdge(int a, int b)
         {
-            var key = a < b ? (a, b) : (b, a);
+            long key = unchecked((a < b ? ((long)a << 32) | (uint)b : ((long)b << 32) | (uint)a) * -7046029254386353131L);
             int direction = a < b ? 1 : -1;
             ref int previous = ref CollectionsMarshal.GetValueRefOrAddDefault(edges, key, out bool found);
             if (!found) { previous = direction; open++; return true; }

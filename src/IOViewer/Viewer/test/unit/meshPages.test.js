@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { buildMeshPages, focusBounds } from '../../build-mesh-pages.js';
-import { buildMeshPagesFromSource, buildOverviewPage } from '../../src/stream/meshBuilder.js';
+import { buildMeshPagesFromSource, buildOverviewPage, buildWorkerPage } from '../../src/stream/meshBuilder.js';
 import { INSTANCE_BYTES, MAX_PAGE_BYTES, MESH_FORMAT, meshPendingLimit, meshUploadLimit,
   pageBytes, readPlacements, trimLocalTransfers, validateMeshPages, viewsOfPage } from '../../src/stream/meshPages.js';
 import { openMeshPackage } from '../../src/stream/meshSource.js';
@@ -220,6 +220,75 @@ test('concurrent overview pages are written in the same order and bytes as seque
   // Slot 1 takes the next group while slot 0 is still busy with its first, and the pages are committed in order anyway.
   assert.deepEqual(completed.slice(0, 3), [1, 2, 1]);
   assert.deepEqual(concurrent, sequential);
+});
+
+test('full pages built by workers equal those built in place', async () => {
+  const records = 52, triangles = 4200, bytes = 56 + triangles * 9 * 4 + triangles * 3 * 4;
+  const start = 36, end = start + records * bytes, review = Buffer.from('{"elements":[]}');
+  const sourceBytes = Buffer.alloc(end + 4 + review.length);
+  sourceBytes.write('IMS3');
+  sourceBytes.writeBigInt64LE(BigInt(end), 28);
+  sourceBytes.writeUInt32LE(review.length, end);
+  review.copy(sourceBytes, end + 4);
+  for (let i = 0; i < records; i++) {
+    const at = start + i * bytes;
+    sourceBytes.writeFloatLE(i, at);
+    sourceBytes.writeFloatLE(i + 1, at + 12);
+    sourceBytes.writeFloatLE(1, at + 16);
+    sourceBytes.writeUInt32LE(triangles * 3, at + 24);
+    sourceBytes.writeUInt32LE(triangles * 3, at + 28);
+    sourceBytes.writeUInt32LE(i % 3 ? 0xFF000000 + i : 0x80000000 + i, at + 32);
+    sourceBytes.writeBigInt64LE(BigInt(i % 7 + 1), at + 40);
+    sourceBytes.writeInt32LE(-1, at + 48);
+    sourceBytes.writeUInt32LE(i % 2, at + 52);
+    for (let v = 0; v < triangles * 3; v++) {
+      sourceBytes.writeFloatLE(i + (v % 3 === 1 ? 1 : v / triangles / 3), at + 56 + v * 12);
+      sourceBytes.writeFloatLE(v % 3 === 2 ? 1 : 0, at + 60 + v * 12);
+      sourceBytes.writeUInt32LE(v, at + 56 + triangles * 36 + v * 4);
+    }
+  }
+  function copy(from, target, offset) {
+    const part = from.subarray(offset, offset + target.length);
+    target.set(part);
+    return part.length;
+  }
+  async function build(workers) {
+    const files = new Map();
+    const input = { length: sourceBytes.length, read: (target, offset) => copy(sourceBytes, target, offset) };
+    const manifest = await buildMeshPagesFromSource(input, name => {
+      let written = Buffer.alloc(0);
+      return {
+        read: (target, offset) => copy(written, target, offset),
+        write: data => { written = Buffer.concat([written, data]); },
+        close: () => { files.set(name, written); },
+      };
+    }, true, undefined, workers);
+    return { manifest, files };
+  }
+  const completed = [], started = [];
+  const workers = {
+    size: 6,
+    async build(slot, assemble, bounds) {
+      started.push('overview');
+      return buildOverviewPage(assemble(), bounds);
+    },
+    async buildLeaf(slot, prepare) {
+      started.push('full');
+      const message = structuredClone({ leaf: prepare() });
+      for (let turn = slot === 0 ? 2 : 1; turn; turn--) await new Promise(resolve => setImmediate(resolve));
+      completed.push(slot);
+      return buildWorkerPage(message);
+    },
+  };
+  const inPlace = await build();
+  assert.deepEqual(await build(workers), inPlace);
+  assert.ok(completed.length > 3);
+  assert.deepEqual(completed.slice(0, 5), [1, 2, 3, 4, 5]);
+  // An overview page does not wait for full pages that are not its own.
+  assert.ok(started.indexOf('overview') < started.lastIndexOf('full'));
+
+  sourceBytes.writeUInt32LE(triangles * 3, end - 4);
+  await assert.rejects(build(workers), /Invalid mesh positions or indices/);
 });
 
 test('mesh pages reject invalid indices, positions and supplied normals', async () => {
