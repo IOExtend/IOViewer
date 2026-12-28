@@ -809,6 +809,49 @@ public class JsonAndImportTests
     }
 
     [Theory]
+    [InlineData("f 1/1/1 2/1/1 3\0/1/1")]
+    [InlineData("l 1/1 +/1")]
+    [InlineData("p /1")]
+    [InlineData("p 2147483648/1")]
+    [InlineData("p １/1")]
+    [InlineData("p -0/1")]
+    public void ObjViewerImporter_RejectsMalformedPositionBeforeSlash(string primitive)
+    {
+        string obj = "o Panel\nv 0 0 0\nv 1 0 0\nv 0 1 0\nvn 0 0 1\n" + primitive + "\n";
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(obj));
+        var error = Assert.Throws<InvalidDataException>(() => ObjViewerImporter.Load(stream));
+        Assert.Contains("invalid vertex reference", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ObjViewerImporter_SignedSlashReferencesKeepPositionsNormalsAndTopologies()
+    {
+        const string obj = """
+            v 0 0 0
+            v 1 0 0
+            v 0 1 0
+            vt 0 0
+            vn 0 0 1
+            f +1/1/+1 -2//-1 003/1/1
+            l +1/1 -2/1
+            p -1/1 +1/1
+            g InvalidNormal
+            f 1//bad 2//1 3//1
+            """;
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(obj));
+        var scene = ObjViewerImporter.Load(stream).Scene;
+        Assert.Empty(scene.Validate());
+        Assert.Equal(4, scene.Geometries.Count);
+        Assert.Equal([Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY], scene.Geometries[0].Vertices);
+        Assert.Equal([Vector3d.UnitZ, Vector3d.UnitZ, Vector3d.UnitZ], scene.Geometries[0].Normals);
+        Assert.Equal([Vector3d.Zero, Vector3d.UnitX], scene.Geometries[1].Vertices);
+        Assert.Equal([Vector3d.UnitY, Vector3d.Zero], scene.Geometries[2].Vertices);
+        Assert.Equal([0, 1, 2], scene.Geometries[3].Indices);
+        Assert.Null(scene.Geometries[3].Normals);
+        Assert.Equal(scene.Geometries[0].Vertices, scene.Geometries[3].Vertices);
+    }
+
+    [Theory]
     [InlineData("f 1 2 3 0 4", "face")]
     [InlineData("f 1 2 3 -5 4", "face")]
     [InlineData("f 1 2 3 bad 4", "face")]
