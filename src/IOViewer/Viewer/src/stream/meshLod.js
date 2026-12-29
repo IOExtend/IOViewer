@@ -174,8 +174,8 @@ async function start(manifest, context) {
       map = textures.get(textureId);
     }
     // Source faces may be wound either way or be open sheets (tree crowns): draw both sides, as the standalone viewer does.
-    // One pass: two would make three switch the program twice for every transparent draw.
-    material = new THREE.MeshLambertMaterial({ side: THREE.DoubleSide, forceSinglePass: true, vertexColors: placed || tagged || !white,
+    // Transparent surfaces keep three's back-face-first passes, so overlapping faces blend by depth, not index order.
+    material = new THREE.MeshLambertMaterial({ side: THREE.DoubleSide, vertexColors: placed || tagged || !white,
       color: white && !tagged && !placed ? 0xfafafa : 0xffffff, wireframe: scene.mode === 'wireframe', map });
     material.userData.blended = blended;
     if (placed || tagged) scene.patchMaterial(material, { white, placed, tagged });

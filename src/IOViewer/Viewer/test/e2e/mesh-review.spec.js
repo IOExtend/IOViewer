@@ -23,10 +23,37 @@ test.beforeAll(async () => {
   measure.Meshes[1].Transform = { ...measure.Meshes[0].Transform, Translation: { X: 5, Y: 0, Z: 0 } };
   const repeated = join(folder, 'repeated.json');
   await writeFile(repeated, JSON.stringify(measure));
+  // A red sheet in front of a blue back-facing sheet; the record order matches: red first, blue second.
+  const surfaces = join(folder, 'surfaces.json');
+  const sheet = (Id, z, indices, flipped) => ({
+    Id, Topology: 0,
+    Vertices: [-1, -1, z, 1, -1, z, 1, 1, z, -1, 1, z],
+    Indices: flipped ? [0, 2, 1, 0, 3, 2] : indices,
+    Normals: [0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1],
+  });
+  await writeFile(surfaces, JSON.stringify({
+    Kind: 'ioviewer', Format: 2,
+    Scene: {
+      Kind: 'ioscene', Format: 1, Title: 'Two sides',
+      Models: [{ Id: 1, Key: 'model', Name: 'Two sides' }],
+      Geometries: [sheet(1, 0.5, [0, 1, 2, 0, 2, 3], false), sheet(2, -0.5, null, true)],
+      Elements: [
+        { Id: 2, ModelId: 1, Kind: 0, Name: 'Red Sheet', Category: 'Walls', TypeName: 'Sheet', LevelId: 1, PropertySetIds: [] },
+        { Id: 3, ModelId: 1, Kind: 0, Name: 'Blue Sheet', Category: 'Walls', TypeName: 'Sheet', LevelId: 1, PropertySetIds: [] },
+      ],
+      Instances: [
+        { ElementId: 2, GeometryId: 1, Color: [230, 0, 0, 255], Name: 'Red Sheet' },
+        { ElementId: 3, GeometryId: 2, Color: [0, 0, 230, 255], Name: 'Blue Sheet' },
+      ],
+      Grids: [], Viewpoints: [], Schedules: [], ClashTests: [],
+    },
+    SectionPlanes: [], HiddenModelKeys: [],
+  }));
   for (const [name, input, ...args] of [
     ['review', join(generated, 'bcf-model.json'), '--bcf', join(fixturesDir, '../bcf/review.bcfzip')],
     ['textures', join(fixturesDir, 'textured.json')],
     ['measure', repeated],
+    ['surfaces', surfaces],
   ]) {
     const source = join(folder, `${name}.ivmesh`);
     execFileSync('dotnet', [cli, input, '-o', source, ...args], { stdio: 'pipe' });
@@ -37,7 +64,8 @@ test.beforeAll(async () => {
 test.afterAll(async () => {
   if (!folder) return;
   await rm(join(folder, 'repeated.json'), { force: true });
-  for (const name of ['review', 'textures', 'measure']) {
+  await rm(join(folder, 'surfaces.json'), { force: true });
+  for (const name of ['review', 'textures', 'measure', 'surfaces']) {
     await rm(join(folder, `${name}.ivmesh`), { force: true });
     for (const file of ['meshes.bin', 'shapes.bin', 'manifest.json', 'elements.bin']) await rm(join(folder, name, file), { force: true });
     await rmdir(join(folder, name)).catch((error) => { if (error.code !== 'ENOENT') throw error; });
@@ -210,6 +238,23 @@ test('stream textures retain UVs and the standard display toolbar controls their
     await page.locator('.ioviewer-opacity-slider').fill('40');
     await frame(page);
     expect(await sample(page, [640, 400])).not.toEqual(opaque);
+  });
+});
+
+test('stream transparent sheets blend by depth, not source record order', async ({ page }) => {
+  await withViewer(page, 'surfaces', async () => {
+    await page.evaluate(() => {
+      const { controls } = window.__ioviewerMeshLod;
+      controls.restoreViewCamera({ position: [0, 0, 2], target: [0, 0, 0], up: [0, 0, 1] });
+    });
+    await frame(page);
+    const opaque = await sample(page, [640, 400]);
+    expect(opaque[0]).toBeGreaterThan(opaque[2] + 60);
+    await tool(page, 'opacity').click();
+    await page.locator('.ioviewer-opacity-slider').fill('98');
+    await frame(page);
+    const faded = await sample(page, [640, 400]);
+    expect(faded[0]).toBeGreaterThan(faded[2] + 60);
   });
 });
 
