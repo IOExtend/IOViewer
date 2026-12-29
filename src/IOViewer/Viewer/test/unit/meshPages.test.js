@@ -336,6 +336,39 @@ test('a slow first page bounds the full pages that finish before it is written',
   assert.deepEqual(order, leaves.map(({ i }) => i));
 });
 
+test('a slow first overview page bounds the overview pages that finish before it is written', async () => {
+  const order = [], size = 8192, workers = 8, leaf = {};
+  let queued = 0, peak = 0, release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const tasks = [{
+    node: leaf,
+    build: () => new Promise(resolve => setImmediate(() => resolve({ buffer: { byteLength: 0 } }))),
+    commit: () => { leaf.id = order.push(0); },
+  }];
+  for (let i = 1; i <= 100; i++) {
+    const node = {};
+    tasks.push({
+      // The first group waits for a full page, so it becomes ready after the groups of copies, which wait for nothing.
+      node, children: i === 1 ? [leaf] : [{ copies: [] }],
+      async build() {
+        if (i === 1) await gate;
+        queued += size;
+        peak = Math.max(peak, queued);
+        return { packed: { buffer: { byteLength: size } } };
+      },
+      commit: () => { queued -= size; node.id = order.push(i); },
+    });
+  }
+  const run = inOrder(tasks, workers, 4 * size);
+  for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve));
+  // The limit itself and what the workers had already started when it was reached.
+  assert.ok(peak <= (4 + workers) * size, `${peak} bytes waited for the first overview page`);
+  release();
+  await run;
+  assert.equal(queued, 0);
+  assert.deepEqual(order, tasks.map((_, i) => i));
+});
+
 test('mesh pages reject invalid indices, positions and supplied normals', async () => {
   const bytes = Buffer.alloc(152);
   bytes.write('IMS1');

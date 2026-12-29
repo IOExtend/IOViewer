@@ -339,8 +339,8 @@ export function buildWorkerPage({ leaf, mesh, bounds }) {
 // Full pages in work at once: enough to keep the one reader of the source busy. The results of started pages count in
 // the uncommitted window until they are written, so a slow page bounds how far later pages can run ahead.
 const LEAVES_IN_WORK = 4;
-// Finished pages wait in memory until every page before them is written. Above this size no more overview pages are
-// started while full pages are left, so the wait does not grow with the model.
+// Finished pages wait in memory until every page before them is written. Above this size the only overview page that
+// starts is the next one to be written, so the wait does not grow with the model.
 const HELD_BYTES = 256 * 1024 * 1024;
 
 // Runs the pages on the workers and commits them in their own order. A page starts once the children it reads back are
@@ -377,6 +377,12 @@ export async function inOrder(tasks, workers, heldLimit = HELD_BYTES) {
       if (parent && --parent.waiting === 0) ready.push(parent);
     }
   }
+  function takeReady() {
+    if (held < heldLimit) return ready.shift();
+    // The next page to be written frees those behind it. It need not be the first that became ready.
+    const next = ready.indexOf(tasks[committed]);
+    return next < 0 ? undefined : ready.splice(next, 1)[0];
+  }
   announce();
   commit();
   await Promise.all(Array.from({ length: Math.min(workers, tasks.length - taken) }, async (_, slot) => {
@@ -384,7 +390,7 @@ export async function inOrder(tasks, workers, heldLimit = HELD_BYTES) {
       while (taken < tasks.length && !failed) {
         const canStartLeaf = uncommitted < workers;
         const task = (canStartLeaf && leavesInWork < LEAVES_IN_WORK && leaves.pop())
-          || ((held < heldLimit || !(leaves.length || leavesInWork)) && ready.shift())
+          || takeReady()
           || (canStartLeaf ? leaves.pop() : undefined);
         if (!task) { await changed; continue; }
         taken++;
