@@ -33,15 +33,18 @@ test.beforeAll(async () => {
     ['Blue D', 6, 0, true], ['Red D', 6, 0, false],
     ['Red near first', -4, 0.5, false, 3], ['Red far second', -4, -0.5, false, 3],
     ['Red far first', 0, -0.5, false, 3], ['Red near second', 0, 0.5, false, 3],
+    ['Red open', 4, 0, false, 3], ['Blue closed', 4, 0, true, 3],
   ];
   await writeFile(surfaces, JSON.stringify({
     Kind: 'ioviewer', Format: 2,
     Scene: {
       Kind: 'ioscene', Format: 1, Title: 'Two sides',
       Models: [{ Id: 1, Key: 'model', Name: 'Two sides' }],
-      Geometries: sheets.map(([, x, z, back, y = 0], i) => {
+      Geometries: sheets.map(([name, x, z, back, y = 0], i) => {
         const ring = (height) => [x - 1, y - 1, height, x + 1, y - 1, height, x + 1, y + 1, height, x - 1, y + 1, height];
         const indices = back ? [0, 2, 1, 0, 3, 2] : [0, 1, 2, 0, 2, 3];
+        if (name === 'Blue closed') return { Id: i + 1, Topology: 0, Vertices: [...ring(z), ...ring(z - 1)],
+          Indices: [...indices, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5, 2, 3, 7, 2, 7, 6, 3, 0, 4, 3, 4, 7] };
         return { Id: i + 1, Topology: 0, Vertices: ring(z), Indices: indices, Normals: [0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1] };
       }),
       Elements: sheets.map(([Name], i) => ({ Id: i + 1, ModelId: 1, Kind: 0, Name, Category: 'Walls', TypeName: 'Sheet', LevelId: 1, PropertySetIds: [] })),
@@ -313,6 +316,23 @@ test('stream transparency counts the same layers in either submission order', as
       expect(nearFirst, `at ${percent}% opacity`).toEqual(farFirst);
       if (percent === 50) expect(nearFirst[0]).toBeGreaterThan((opaque[0] + 31) / 2 + 10);
     }
+  });
+});
+
+test('stream picking agrees with the visible opaque face across draw groups in one leaf', async ({ page }) => {
+  await withViewer(page, 'surfaces', async () => {
+    const [point] = await surfacePoints(page, [[4, 3]]);
+    const groups = await page.evaluate(() => {
+      const { manifest } = window.__ioviewerMeshLod;
+      const [leaf] = manifest.pages;
+      return { pages: manifest.pages.length, closed: leaf.groups.map((group) => group.closed ?? false) };
+    });
+    expect(groups).toEqual({ pages: 1, closed: [false, true] });
+    await frame(page);
+    const [red, , blue] = await sample(page, point);
+    expect(blue - red).toBeGreaterThan(60);
+    await page.mouse.click(...point);
+    await expect(page.locator('#ioviewer-properties')).toContainText('Blue closed');
   });
 });
 

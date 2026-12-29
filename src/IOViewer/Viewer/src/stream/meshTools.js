@@ -20,7 +20,7 @@ import { fetchMeshResource } from './meshSource.js';
 import { meshSnapCandidates } from './meshSnap.js';
 
 // Trace the original leaves independently of the cut on screen. The nearest hit gives the same element at every LOD.
-export async function pickMeshSurface(ray, roots, nodes, getPage, sections, signal, visible = () => true, camera = null) {
+export async function pickMeshSurface(ray, roots, nodes, getPage, sections, signal, visible = () => true, camera = null, textured = false) {
   const queue = [], p = new THREE.Vector3(), a = p.clone(), b = p.clone(), c = p.clone();
   const localRay = ray.clone(), shift = new THREE.Vector3(), base = new THREE.Vector3();
   const forward = camera?.getWorldDirection(new THREE.Vector3());
@@ -80,9 +80,11 @@ export async function pickMeshSurface(ray, roots, nodes, getPage, sections, sign
         p.add(shift);
         if (forward && (forward.dot(p) - eyeDepth < camera.near || forward.dot(p) - eyeDepth > camera.far)) continue;
         const d = p.distanceToSquared(ray.origin);
-        // At equal depth a draw shows its later triangle or instance; the margin covers rounding between corner orders.
-        const tie = hit?.node === node && hit.draw === draw && d <= best * (1 + 1e-9);
-        if ((d >= best && !tie) || isClipped(p, clip.planes, clip.intersection)) continue;
+        // A leaf submits same-material groups in index order, then instances and triangles in each group.
+        // Different opaque textures are sorted by material instead. Allow for rounding between corner orders.
+        const tie = hit?.node === node && (!textured || draws[hit.draw]?.texture === draws[draw]?.texture)
+          && Math.max(d, best) <= Math.min(d, best) * (1 + 1e-9);
+        if ((tie ? draw < hit.draw : d >= best) || isClipped(p, clip.planes, clip.intersection)) continue;
         best = Math.min(best, d);
         hit = { element, point: p.clone(), shift: shift.clone(), view, node, draw };
       }
@@ -173,7 +175,7 @@ export function mountMeshTools({ manifest, roots, nodes, bounds, world, controls
       camera.updateMatrixWorld();
       const trace = (ndc) => {
         picker.setFromCamera(ndc, camera);
-        return pickMeshSurface(picker.ray, roots, nodes, getPage, sections, current.signal, scene.isVisible, camera);
+        return pickMeshSurface(picker.ray, roots, nodes, getPage, sections, current.signal, scene.isVisible, camera, scene.mode === 'textures');
       };
       const at = (cx, cy) => trace(cursor.set((cx - rect.left) / rect.width * 2 - 1, 1 - (cy - rect.top) / rect.height * 2));
       const hit = await at(x, y);
