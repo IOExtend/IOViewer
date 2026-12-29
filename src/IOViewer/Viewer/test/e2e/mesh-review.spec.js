@@ -213,6 +213,24 @@ test('stream textures retain UVs and the standard display toolbar controls their
   });
 });
 
+test('stream surfaces are drawn from behind as well', async ({ page }) => {
+  await withViewer(page, 'textures', async () => {
+    // From the axis of the open pipe only the inner side of its wall is in view.
+    await page.evaluate(() => {
+      const { manifest, controls } = window.__ioviewerMeshLod;
+      const eye = controls.target.clone().set(0, 0, 1.5).sub(controls.target.clone().fromArray(manifest.origin));
+      controls.restoreViewCamera({ position: eye.toArray(), target: eye.clone().add(controls.target.clone().set(0, -1, 0)).toArray(),
+        up: [0, 0, 1] });
+    });
+    await frame(page);
+    const background = [31, 34, 40];
+    await expect.poll(async () => {
+      const wall = await sample(page, [640, 400]);
+      return Math.min(...wall.map((value, i) => value - background[i]));
+    }).toBeGreaterThan(20);
+  });
+});
+
 test('stream instances keep their own colors, picking and visibility and support snapping', async ({ page }) => {
   await withViewer(page, 'measure', async () => {
     const instances = await page.evaluate(() => {

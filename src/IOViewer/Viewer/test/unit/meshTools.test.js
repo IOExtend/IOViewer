@@ -25,6 +25,9 @@ test('exact selection traverses both leaves and clips them with one world-space 
   assert.deepEqual((await surface(1.01, 0.25)).point, vec(1.01, 0.25, 0));
   assert.equal(await pick(0.99, 0.25), 0);
   assert.equal(await pick(1.01, 0.25), 1);
+  // Both sides of a surface are drawn, so it is hit from behind as well.
+  const behind = await pickMeshSurface(new THREE.Ray(vec(1.01, 0.25, -1), vec(0, 0, 1)), [nodes[2]], nodes, page, sections);
+  assert.equal(behind?.element, 1);
   sections.addPlane('y');
   assert.equal(await pick(0.99, 0.25), 0);
   assert.equal(await pick(1.01, 0.25), 1);

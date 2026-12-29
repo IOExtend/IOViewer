@@ -70,7 +70,7 @@ export async function pickMeshSurface(ray, roots, nodes, getPage, sections, sign
         a.fromArray(position, x * 3);
         b.fromArray(position, y * 3);
         c.fromArray(position, z * 3);
-        if (!localRay.intersectTriangle(a, b, c, true, p)) continue;
+        if (!localRay.intersectTriangle(a, b, c, false, p)) continue;
         p.add(shift);
         const d = p.distanceToSquared(ray.origin);
         if (d >= best || isClipped(p, clip.planes, clip.intersection)) continue;
