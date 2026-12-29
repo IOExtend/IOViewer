@@ -149,14 +149,29 @@ async function start(manifest, context) {
       material.transparent = transparent;
       material.needsUpdate = true;
     }
-    material.depthWrite = !material.transparent;
+    material.depthWrite = material.userData.top || !material.transparent;
+    material.visible = !material.userData.top || material.transparent;
   }
   function updateMaterials() {
     for (const material of appearances.values()) configureMaterial(material);
     requestFrame();
   }
-  function materialFor(tagged, blended, textureId, placed) {
-    const key = `${scene.mode}-${tagged}-${blended}-${textureId}-${placed}`;
+  // Faces are not sorted, so a farther one drawn later would cover a nearer one. Transparent surfaces are drawn twice:
+  // every layer without depth, then with depth, which leaves the nearest on top. The alphas a/(1+a) and a*a together
+  // give a single layer exactly a.
+  function splitAlpha(material, top) {
+    const compile = material.onBeforeCompile, key = material.customProgramCacheKey();
+    const alpha = top ? 'if (gl_FragColor.a <= 0.0) discard;\ngl_FragColor.a *= gl_FragColor.a;'
+      : 'gl_FragColor.a /= 1.0 + gl_FragColor.a;';
+    material.customProgramCacheKey = () => `${key}-top-${top}`;
+    material.onBeforeCompile = (shader, renderer) => {
+      compile.call(material, shader, renderer);
+      shader.fragmentShader = shader.fragmentShader.replace('#include <dithering_fragment>',
+        `#include <dithering_fragment>\n#ifndef OPAQUE\n${alpha}\n#endif`);
+    };
+  }
+  function materialFor(tagged, blended, textureId, placed, top) {
+    const key = `${scene.mode}-${tagged}-${blended}-${textureId}-${placed}-${top}`;
     let material = appearances.get(key);
     if (material) return material;
     const white = scene.mode === 'white';
@@ -174,23 +189,29 @@ async function start(manifest, context) {
       map = textures.get(textureId);
     }
     // Source faces may be wound either way or be open sheets (tree crowns): draw both sides, as the standalone viewer does.
-    // Transparent surfaces keep three's back-face-first passes, so overlapping faces blend by depth, not index order.
-    material = new THREE.MeshLambertMaterial({ side: THREE.DoubleSide, vertexColors: placed || tagged || !white,
-      color: white && !tagged && !placed ? 0xfafafa : 0xffffff, wireframe: scene.mode === 'wireframe', map });
-    material.userData.blended = blended;
+    // One pass: splitAlpha() orders the faces whatever their winding.
+    material = new THREE.MeshLambertMaterial({ side: THREE.DoubleSide, forceSinglePass: true,
+      vertexColors: placed || tagged || !white, color: white && !tagged && !placed ? 0xfafafa : 0xffffff,
+      wireframe: scene.mode === 'wireframe', map });
+    Object.assign(material.userData, { blended, top });
     if (placed || tagged) scene.patchMaterial(material, { white, placed, tagged });
+    splitAlpha(material, top);
     configureMaterial(material);
     appearances.set(key, material);
     return material;
   }
   function style(node, item) {
     if (item.mode === scene.mode) return;
-    let start = 0;
-    item.mesh.material = item.groups.map((group) => {
-      const blended = start >= node.opaque;
-      start += group.count;
-      return materialFor(!!node.pick, blended, group.texture, !!node.template);
-    });
+    const materials = (top) => {
+      let start = 0;
+      return item.groups.map((group) => {
+        const blended = start >= node.opaque;
+        start += group.count;
+        return materialFor(!!node.pick, blended, group.texture, !!node.template, top);
+      });
+    };
+    item.mesh.material = materials(false);
+    item.top.material = materials(true);
     item.mode = scene.mode;
   }
   scene.root.addEventListener('change', (event) => {
@@ -286,7 +307,11 @@ async function start(manifest, context) {
     const groups = node.groups ?? [node.opaque, node.indices - node.opaque].filter(Boolean).map((count) => ({ count }));
     let at = 0;
     groups.forEach(({ count }, index) => { geometry.addGroup(at, count, index); at += count; });
-    const item = { mesh: new THREE.Mesh(geometry, warming), groups, used: performance.now(), ready };
+    const item = { mesh: new THREE.Mesh(geometry, warming), top: new THREE.Mesh(geometry), groups, used: performance.now(), ready };
+    // The second draw of splitAlpha(): after every page's first one, and before the tool overlays.
+    item.top.renderOrder = 1;
+    item.top.visible = false;
+    item.mesh.add(item.top);
     geometry.boundingSphere = node.box.getBoundingSphere(new THREE.Sphere());
     if (node.shift) {
       item.mesh.position.fromArray(node.shift);
@@ -442,7 +467,10 @@ async function start(manifest, context) {
     function draw(node) {
       cut.add(node);
       instanced += node.count ?? 0;
-      style(node, resident.get(node));
+      const item = resident.get(node);
+      style(node, item);
+      // A page with nothing transparent is not drawn again.
+      item.top.visible = item.top.material.some((material) => material.visible);
       if (!node.children.length) exact++;
       if (profile?.coarseMetrics && node.children.length) {
         const error = projectedError(node);

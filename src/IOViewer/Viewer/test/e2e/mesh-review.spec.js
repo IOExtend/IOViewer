@@ -23,28 +23,29 @@ test.beforeAll(async () => {
   measure.Meshes[1].Transform = { ...measure.Meshes[0].Transform, Translation: { X: 5, Y: 0, Z: 0 } };
   const repeated = join(folder, 'repeated.json');
   await writeFile(repeated, JSON.stringify(measure));
-  // A red sheet in front of a blue back-facing sheet; the record order matches: red first, blue second.
+  // Four places side by side, each with two sheets of one page in record order, wound against each other. In the first
+  // two a red sheet is above a blue one (facing the camera above, then facing away); in the last two they share a plane.
   const surfaces = join(folder, 'surfaces.json');
-  const sheet = (Id, z, indices, flipped) => ({
-    Id, Topology: 0,
-    Vertices: [-1, -1, z, 1, -1, z, 1, 1, z, -1, 1, z],
-    Indices: flipped ? [0, 2, 1, 0, 3, 2] : indices,
-    Normals: [0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1],
-  });
+  const sheets = [
+    ['Red A', -6, 0.5, false], ['Blue A', -6, -0.5, true],
+    ['Red B', -2, 0.5, true], ['Blue B', -2, -0.5, false],
+    ['Red C', 2, 0, false], ['Blue C', 2, 0, true],
+    ['Blue D', 6, 0, true], ['Red D', 6, 0, false],
+  ];
   await writeFile(surfaces, JSON.stringify({
     Kind: 'ioviewer', Format: 2,
     Scene: {
       Kind: 'ioscene', Format: 1, Title: 'Two sides',
       Models: [{ Id: 1, Key: 'model', Name: 'Two sides' }],
-      Geometries: [sheet(1, 0.5, [0, 1, 2, 0, 2, 3], false), sheet(2, -0.5, null, true)],
-      Elements: [
-        { Id: 2, ModelId: 1, Kind: 0, Name: 'Red Sheet', Category: 'Walls', TypeName: 'Sheet', LevelId: 1, PropertySetIds: [] },
-        { Id: 3, ModelId: 1, Kind: 0, Name: 'Blue Sheet', Category: 'Walls', TypeName: 'Sheet', LevelId: 1, PropertySetIds: [] },
-      ],
-      Instances: [
-        { ElementId: 2, GeometryId: 1, Color: [230, 0, 0, 255], Name: 'Red Sheet' },
-        { ElementId: 3, GeometryId: 2, Color: [0, 0, 230, 255], Name: 'Blue Sheet' },
-      ],
+      Geometries: sheets.map(([, x, z, back], i) => ({
+        Id: i + 1, Topology: 0,
+        Vertices: [x - 1, -1, z, x + 1, -1, z, x + 1, 1, z, x - 1, 1, z],
+        Indices: back ? [0, 2, 1, 0, 3, 2] : [0, 1, 2, 0, 2, 3],
+        Normals: [0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1],
+      })),
+      Elements: sheets.map(([Name], i) => ({ Id: i + 1, ModelId: 1, Kind: 0, Name, Category: 'Walls', TypeName: 'Sheet', LevelId: 1, PropertySetIds: [] })),
+      Instances: sheets.map(([Name], i) => ({ ElementId: i + 1, GeometryId: i + 1, Name,
+        Color: Name.startsWith('Red') ? [230, 0, 0, 255] : [0, 0, 230, 255] })),
       Grids: [], Viewpoints: [], Schedules: [], ClashTests: [],
     },
     SectionPlanes: [], HiddenModelKeys: [],
@@ -241,20 +242,53 @@ test('stream textures retain UVs and the standard display toolbar controls their
   });
 });
 
-test('stream transparent sheets blend by depth, not source record order', async ({ page }) => {
+test('stream overlapping sheets show and select the nearer one, or the later one in one plane', async ({ page }) => {
   await withViewer(page, 'surfaces', async () => {
-    await page.evaluate(() => {
-      const { controls } = window.__ioviewerMeshLod;
-      controls.restoreViewCamera({ position: [0, 0, 2], target: [0, 0, 0], up: [0, 0, 1] });
+    // Orthographic and straight down, so that sheets in one plane have exactly the same depth.
+    const points = await page.evaluate(() => {
+      const { controls, manifest } = window.__ioviewerMeshLod;
+      const local = (x, y, z) => controls.target.clone().set(x, y, z).sub(controls.target.clone().fromArray(manifest.origin));
+      controls.setProjection('orthographic');
+      controls.restoreViewCamera({ position: local(0, 0, 14).toArray(), target: local(0, 0, 0).toArray(), up: [0, 1, 0] });
+      controls.camera.updateMatrixWorld();
+      return [-6, -2, 2, 6].map((x) => {
+        const p = local(x + 0.3, 0.2, 0).project(controls.camera);
+        return [(p.x + 1) * innerWidth / 2, (1 - p.y) * innerHeight / 2];
+      });
     });
-    await frame(page);
-    const opaque = await sample(page, [640, 400]);
-    expect(opaque[0]).toBeGreaterThan(opaque[2] + 60);
+    const shownRed = [true, true, false, true];
+    const colors = async () => {
+      await frame(page);
+      const values = [];
+      for (const point of points) values.push(await sample(page, point));
+      return values;
+    };
+    const check = async () => {
+      (await colors()).forEach(([red, , blue], i) => {
+        expect(shownRed[i] ? red - blue : blue - red, `place ${i}`).toBeGreaterThan(60);
+      });
+    };
+    await check();
+    for (const [i, name] of ['Red A', 'Red B', 'Blue C', 'Red D'].entries()) {
+      await page.mouse.click(...points[i]);
+      await expect(page.locator('#ioviewer-properties')).toContainText(name);
+    }
+    await page.evaluate(() => window.__ioviewerMeshLod.selection.clear());
+    const opaque = await colors();
     await tool(page, 'opacity').click();
-    await page.locator('.ioviewer-opacity-slider').fill('98');
-    await frame(page);
-    const faded = await sample(page, [640, 400]);
-    expect(faded[0]).toBeGreaterThan(faded[2] + 60);
+    const slider = page.locator('.ioviewer-opacity-slider');
+    await slider.fill('98');
+    await check();
+    // One sheet alone at half opacity is half its color and half the background.
+    await page.evaluate(() => {
+      const { scene, manifest } = window.__ioviewerMeshLod;
+      scene.setVisible(manifest.elements.flatMap((e, i) => e.name.startsWith('Blue') ? [i] : []), false);
+    });
+    await slider.fill('50');
+    const background = [31, 34, 40];
+    (await colors()).forEach((color, i) => color.forEach((value, channel) => {
+      if (shownRed[i]) expect(Math.abs(value - (opaque[i][channel] + background[channel]) / 2)).toBeLessThanOrEqual(3);
+    }));
   });
 });
 
