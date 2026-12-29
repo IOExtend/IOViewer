@@ -336,10 +336,11 @@ export function buildWorkerPage({ leaf, mesh, bounds }) {
   return { packed: buildLeafPage(source, records, tagged) };
 }
 
-// Full pages in work at once: enough to keep the one reader of the source busy.
+// Full pages in work at once: enough to keep the one reader of the source busy. The results of started pages count in
+// the uncommitted window until they are written, so a slow page bounds how far later pages can run ahead.
 const LEAVES_IN_WORK = 4;
-// Finished overview pages wait in memory until every page before them is written. Above this size no more are started
-// while full pages are left, so the wait does not grow with the model.
+// Finished pages wait in memory until every page before them is written. Above this size no more overview pages are
+// started while full pages are left, so the wait does not grow with the model.
 const HELD_BYTES = 256 * 1024 * 1024;
 
 // Runs the pages on the workers and commits them in their own order. A page starts once the children it reads back are
@@ -347,8 +348,9 @@ const HELD_BYTES = 256 * 1024 * 1024;
 // mostly wait for the reader of the source.
 export async function inOrder(tasks, workers, heldLimit = HELD_BYTES) {
   const ready = [], leaves = [], parents = new Map();
-  let taken = 0, committed = 0, leavesInWork = 0, held = 0, failed = false, wake, changed;
+  let taken = 0, committed = 0, leavesInWork = 0, uncommitted = 0, held = 0, failed = false, wake, changed;
   const announce = () => { wake?.(); changed = new Promise((resolve) => { wake = resolve; }); };
+  const resultBytes = (task) => (task.children ? task.result.packed.buffer : task.result.buffer).byteLength;
   for (const task of tasks) {
     if (task.done) taken++;
     else if (!task.children) leaves.push(task);
@@ -365,7 +367,10 @@ export async function inOrder(tasks, workers, heldLimit = HELD_BYTES) {
   function commit() {
     while (committed < tasks.length && tasks[committed].done) {
       const task = tasks[committed++];
-      if (task.children && task.result) held -= task.result.packed.buffer.byteLength;
+      if (task.result) {
+        held -= resultBytes(task);
+        if (!task.children) uncommitted--;
+      }
       task.commit(task.result);
       task.result = undefined;
       const parent = parents.get(task.node);
@@ -377,14 +382,16 @@ export async function inOrder(tasks, workers, heldLimit = HELD_BYTES) {
   await Promise.all(Array.from({ length: Math.min(workers, tasks.length - taken) }, async (_, slot) => {
     try {
       while (taken < tasks.length && !failed) {
-        const task = (leavesInWork < LEAVES_IN_WORK && leaves.pop())
-          || ((held < heldLimit || !(leaves.length || leavesInWork)) && ready.shift()) || leaves.pop();
+        const canStartLeaf = uncommitted < workers;
+        const task = (canStartLeaf && leavesInWork < LEAVES_IN_WORK && leaves.pop())
+          || ((held < heldLimit || !(leaves.length || leavesInWork)) && ready.shift())
+          || (canStartLeaf ? leaves.pop() : undefined);
         if (!task) { await changed; continue; }
         taken++;
-        if (!task.children) leavesInWork++;
+        if (!task.children) { leavesInWork++; uncommitted++; }
         task.result = await task.build(slot);
-        if (task.children) held += task.result.packed.buffer.byteLength;
-        else leavesInWork--;
+        held += resultBytes(task);
+        if (!task.children) leavesInWork--;
         task.done = true;
         commit();
         announce();

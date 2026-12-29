@@ -295,7 +295,9 @@ test('overview pages that wait for full pages stop at a limit of memory', async 
   const order = [], leaves = Array.from({ length: 400 }, (_, i) => ({ i }));
   let held = 0, most = 0;
   const tasks = leaves.map((node) => ({
-    node, build: () => new Promise(resolve => setImmediate(resolve)), commit: () => { node.id = order.push(node.i); },
+    node,
+    build: () => new Promise(resolve => setImmediate(() => resolve({ buffer: { byteLength: 0 } }))),
+    commit: () => { node.id = order.push(node.i); },
   }));
   for (let i = 0; i < 100; i++) {
     const node = {};
@@ -308,6 +310,30 @@ test('overview pages that wait for full pages stop at a limit of memory', async 
   await inOrder(tasks, 20, 50);
   assert.deepEqual(order, Array.from({ length: 500 }, (_, i) => i));
   assert.ok(most >= 5 && most < 5 + 20, `${most} pages were held`);
+});
+
+test('a slow first page bounds the full pages that finish before it is written', async () => {
+  const order = [], size = 8192, workers = 8, leaves = Array.from({ length: 480 }, (_, i) => ({ i }));
+  let queued = 0, peak = 0, release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const tasks = leaves.map((node) => ({
+    node,
+    async build() {
+      if (node.i === 0) await gate;
+      const result = { buffer: { byteLength: size } };
+      queued += size;
+      peak = Math.max(peak, queued);
+      return result;
+    },
+    commit: () => { queued -= size; node.id = order.push(node.i); },
+  }));
+  const run = inOrder(tasks, workers, 4 * size);
+  for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve));
+  assert.ok(peak <= workers * size, `${peak} bytes waited for the first page`);
+  release();
+  await run;
+  assert.equal(queued, 0);
+  assert.deepEqual(order, leaves.map(({ i }) => i));
 });
 
 test('mesh pages reject invalid indices, positions and supplied normals', async () => {
