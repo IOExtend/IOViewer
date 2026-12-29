@@ -20,9 +20,11 @@ import { fetchMeshResource } from './meshSource.js';
 import { meshSnapCandidates } from './meshSnap.js';
 
 // Trace the original leaves independently of the cut on screen. The nearest hit gives the same element at every LOD.
-export async function pickMeshSurface(ray, roots, nodes, getPage, sections, signal, visible = () => true) {
+export async function pickMeshSurface(ray, roots, nodes, getPage, sections, signal, visible = () => true, camera = null) {
   const queue = [], p = new THREE.Vector3(), a = p.clone(), b = p.clone(), c = p.clone();
   const localRay = ray.clone(), shift = new THREE.Vector3(), base = new THREE.Vector3();
+  const forward = camera?.getWorldDirection(new THREE.Vector3());
+  const eyeDepth = forward ? forward.dot(camera.position) : 0;
   const clip = sections.clipping();
   const enqueue = (node) => {
     if (sections.isCut(node.box, clip)) return;
@@ -72,6 +74,7 @@ export async function pickMeshSurface(ray, roots, nodes, getPage, sections, sign
         c.fromArray(position, z * 3);
         if (!localRay.intersectTriangle(a, b, c, false, p)) continue;
         p.add(shift);
+        if (forward && (forward.dot(p) - eyeDepth < camera.near || forward.dot(p) - eyeDepth > camera.far)) continue;
         const d = p.distanceToSquared(ray.origin);
         if (d >= best || isClipped(p, clip.planes, clip.intersection)) continue;
         best = d;
@@ -164,7 +167,7 @@ export function mountMeshTools({ manifest, roots, nodes, bounds, world, controls
       camera.updateMatrixWorld();
       const trace = (ndc) => {
         picker.setFromCamera(ndc, camera);
-        return pickMeshSurface(picker.ray, roots, nodes, getPage, sections, current.signal, scene.isVisible);
+        return pickMeshSurface(picker.ray, roots, nodes, getPage, sections, current.signal, scene.isVisible, camera);
       };
       const at = (cx, cy) => trace(cursor.set((cx - rect.left) / rect.width * 2 - 1, 1 - (cy - rect.top) / rect.height * 2));
       const hit = await at(x, y);
