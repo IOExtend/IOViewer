@@ -305,6 +305,126 @@ export function buildOverviewPage(mesh, bounds) {
   return { packed: pack(mesh, opaque, blended), error };
 }
 
+// A page at full resolution from the records of one leaf.
+function buildLeafPage(source, records, tagged) {
+  const mesh = assemble(records.map((record) => partFromRecord(source, record)), tagged, true);
+  return pack(mesh, mesh.opaque, mesh.blended, mesh.tags);
+}
+
+// The message for a page worker: the records of one leaf with their bytes, read here because the source has one reader.
+function leafMessage(source, records, tagged) {
+  const bytes = new Uint8Array(records.reduce((sum, record) => sum + record.bytes, 0));
+  let end = 0;
+  const leaf = records.map((record) => {
+    const offset = end;
+    end += record.bytes;
+    fill(source, bytes.subarray(offset, end), record.offset, 'Truncated geometry source.');
+    return { ...record, offset };
+  });
+  return { bytes, records: leaf, tagged };
+}
+
+// What a page worker answers to one message, see the workers in meshStorage.js.
+export function buildWorkerPage({ leaf, mesh, bounds }) {
+  if (!leaf) return buildOverviewPage(mesh, bounds);
+  const { bytes, records, tagged } = leaf;
+  const source = { read(target, at) {
+    const part = bytes.subarray(at, at + target.length);
+    target.set(part);
+    return part.length;
+  } };
+  return { packed: buildLeafPage(source, records, tagged) };
+}
+
+// Full pages in work at once: enough to keep the one reader of the source busy. The results of started pages count in
+// the uncommitted window until they are written, so a slow page bounds how far later pages can run ahead.
+const LEAVES_IN_WORK = 4;
+// Finished pages wait in memory until every page before them is written. Above this size the only overview page that
+// starts is the next one to be written, so the wait does not grow with the model.
+const HELD_BYTES = 256 * 1024 * 1024;
+
+// Runs the pages on the workers and commits them in their own order. A page starts once the children it reads back are
+// committed; copies come from the source. Pages with children go first: they take the workers' time, while the full pages
+// mostly wait for the reader of the source.
+export async function inOrder(tasks, workers, heldLimit = HELD_BYTES) {
+  const ready = [], readyTasks = new Set(), leaves = [], parents = new Map();
+  let nextReady = 0;
+  let taken = 0, committed = 0, leavesInWork = 0, uncommitted = 0, held = 0, failed = false, wake, changed;
+  const announce = () => { wake?.(); changed = new Promise((resolve) => { wake = resolve; }); };
+  const resultBytes = (task) => (task.children ? task.result.packed.buffer : task.result.buffer).byteLength;
+  function enqueue(task) {
+    ready.push(task);
+    readyTasks.add(task);
+  }
+  for (const task of tasks) {
+    if (task.done) taken++;
+    else if (!task.children) leaves.push(task);
+    else {
+      task.waiting = 0;
+      for (const child of task.children) if (child.id === undefined && !child.copies) {
+        task.waiting++;
+        parents.set(child, task);
+      }
+      if (!task.waiting) enqueue(task);
+    }
+  }
+  leaves.reverse();
+  function commit() {
+    while (committed < tasks.length && tasks[committed].done) {
+      const task = tasks[committed++];
+      if (task.result) {
+        held -= resultBytes(task);
+        if (!task.children) uncommitted--;
+      }
+      task.commit(task.result);
+      task.result = undefined;
+      const parent = parents.get(task.node);
+      if (parent && --parent.waiting === 0) enqueue(parent);
+    }
+  }
+  function takeReady() {
+    if (!readyTasks.size) {
+      ready.length = nextReady = 0;
+      return;
+    }
+    if (held >= heldLimit) {
+      // The next page to be written frees those behind it. Leave its FIFO entry to be skipped later.
+      const next = tasks[committed];
+      return readyTasks.delete(next) ? next : undefined;
+    }
+    while (nextReady < ready.length) {
+      const task = ready[nextReady++];
+      if (readyTasks.delete(task)) return task;
+    }
+  }
+  announce();
+  commit();
+  await Promise.all(Array.from({ length: Math.min(workers, tasks.length - taken) }, async (_, slot) => {
+    try {
+      while (taken < tasks.length && !failed) {
+        const canStartLeaf = uncommitted < workers;
+        const task = (canStartLeaf && leavesInWork < LEAVES_IN_WORK && leaves.pop())
+          || takeReady()
+          || (canStartLeaf ? leaves.pop() : undefined);
+        if (!task) { await changed; continue; }
+        taken++;
+        if (!task.children) { leavesInWork++; uncommitted++; }
+        task.result = await task.build(slot);
+        held += resultBytes(task);
+        if (!task.children) leavesInWork--;
+        task.done = true;
+        commit();
+        announce();
+      }
+    } catch (error) {
+      failed = true;
+      throw error;
+    } finally {
+      announce();
+    }
+  }));
+}
+
 export async function buildMeshPagesFromSource(input, createFile, includeBim = true, onProgress, overviewWorkers) {
   await MeshoptSimplifier.ready;
   let output, shapeFile;
@@ -312,7 +432,7 @@ export async function buildMeshPagesFromSource(input, createFile, includeBim = t
     const { origin, records, elements, metadata, review } = recordsOf(input, includeBim);
     output = createFile('meshes.bin');
     const pages = [];
-    const shared = new Map(), shapes = [], instances = new Map();
+    const shared = new Map(), shapes = [];
     const weights = Uint32Array.from(records, ({ indices }) => indices / 3);
     const triangles = weights.reduce((sum, n) => sum + n, 0);
     const centres = Float64Array.from(records.flatMap(({ min, max }) => min.map((n, i) => (n + max[i]) / 2)));
@@ -335,17 +455,33 @@ export async function buildMeshPagesFromSource(input, createFile, includeBim = t
       if (!batches.has(key)) batches.set(key, []);
       batches.get(key).push(id);
     }
-    const leaves = splitCells(centres, weights, ordinary, PAGE_TRIANGLES);
-    let roots = [];
     onProgress?.({ phase: 'triangles', completed: 0, total: triangles });
-    for (const leaf of leaves) {
-      const parts = [...leaf].map((i) => records[i]);
-      const mesh = assemble(parts.map((part) => partFromRecord(input, part)), elements.length > 0, true);
-      roots.push(write(pack(mesh, mesh.opaque, mesh.blended, mesh.tags), aggregateBounds(parts), 0, []));
+    const tagged = elements.length > 0;
+    let tasks = [], roots = [];
+    // A node is a page of the tree. It has its id once it is written.
+    function addLeaf(parts, task) {
+      const node = { bounds: aggregateBounds(parts), error: 0, id: undefined };
+      roots.push(node);
+      tasks.push({ ...task, node });
+      return node;
     }
+    for (const leaf of splitCells(centres, weights, ordinary, PAGE_TRIANGLES)) {
+      const parts = [...leaf].map((i) => records[i]);
+      const node = addLeaf(parts, {
+        build: async (slot) => overviewWorkers ? (await overviewWorkers.buildLeaf(slot, () => leafMessage(input, parts, tagged))).packed
+          : buildLeafPage(input, parts, tagged),
+        commit: (packed) => { node.id = write(packed, node.bounds, 0, []); },
+      });
+    }
+    const instanced = batches.size > 0;
     let shapeBytes = 0;
     for (const batch of batches.values()) for (const leaf of splitCells(centres, weights, batch, PAGE_TRIANGLES)) {
       const parts = [...leaf].map((id) => records[id]);
+      // An instance page only lists its placements, so it is written without a worker.
+      const node = addLeaf(parts, { done: true, commit: () => { node.id = writeInstances(parts, node.bounds); } });
+      node.copies = parts;
+    }
+    function writeInstances(parts, bounds) {
       const record = parts[0];
       let shape = shared.get(record.shape);
       if (shape === undefined) {
@@ -371,64 +507,63 @@ export async function buildMeshPagesFromSource(input, createFile, includeBim = t
       const members = pick ? [...new Set(parts.map((part) => part.element))].sort((a, b) => a - b) : undefined;
       const texture = includeBim && record.texture >= 0 ? record.texture : undefined;
       const opaque = record.rgba >>> 24 === 255 ? indices : 0;
-      const id = write({ buffer, vertices, indices, uv, opaque, pick, members, shape, count: parts.length,
-        groups: [{ count: indices, closed: record.solid || undefined, texture }] }, aggregateBounds(parts), 0, []);
-      roots.push(id);
-      instances.set(id, parts);
+      return write({ buffer, vertices, indices, uv, opaque, pick, members, shape, count: parts.length,
+        groups: [{ count: indices, closed: record.solid || undefined, texture }] }, bounds, 0, []);
     }
-    if (instances.size && roots.length > 1) {
-      const pageCentres = Float64Array.from(pages.flatMap(({ min, max }) => min.map((n, i) => (n + max[i]) / 2)));
-      roots = splitCells(pageCentres, new Uint32Array(pages.length).fill(1), roots, 1).map((ids) => ids[0]);
+    if (instanced && roots.length > 1) {
+      const pageCentres = Float64Array.from(roots.flatMap(({ bounds: { min, max } }) => min.map((n, i) => (n + max[i]) / 2)));
+      roots = splitCells(pageCentres, new Uint32Array(roots.length).fill(1), roots.keys(), 1).map((ids) => roots[ids[0]]);
     }
     console.log(`${roots.length} full-resolution mesh pages`);
-    let level = 0;
-    while (roots.length > 48 || roots.reduce((sum, id) => sum + residentBytes(pages[id], shapes), 0) > ROOT_BYTES / 2) {
-      const next = [];
-      // Separate instance batches can push a level just over the root count limit.
-      const fanout = instances.size && roots.length > 48 ? Math.min(4, Math.ceil(roots.length / 48)) : 4;
-      const total = Math.ceil(roots.length / fanout);
-      level++;
-      function prepare(children, slot) {
-        if (children.length === 1) return { children };
-        const group = children.map((id) => pages[id]);
-        const bounds = aggregateBounds(group);
-        const mesh = () => assemble(children.flatMap((id) => {
+
+    function overviewMesh(children) {
+      return assemble(children.flatMap(({ id, copies }) => {
+        if (!copies) {
           const page = pages[id];
-          const copies = instances.get(id);
-          if (!copies) return [{ ...viewsOfPage(read(output, sizeOfPage(page), page.offset), page), opaque: page.opaque }];
-          // A batch shares its original vertex order, texture and opacity class.
-          // Apply each placement only when writing the combined overview mesh.
-          const part = partFromRecord(input, copies[0]);
-          return copies.map(({ shift, rgba, element }) => ({ ...part, shift, rgba, element }));
-        }));
-        const result = overviewWorkers ? overviewWorkers.build(slot, mesh, bounds) : buildOverviewPage(mesh(), bounds);
-        return { children, bounds, childError: Math.max(...group.map((p) => p.error)), result };
-      }
-      // A worker takes the next group as soon as it has finished one. The next level reads these byte ranges, so the
-      // pages are committed in the order of the groups.
-      const prepared = new Array(total);
-      let started = 0, committed = 0;
-      const commit = () => {
-        while (committed < total && prepared[committed]) {
-          const { children, bounds, childError, result } = prepared[committed];
-          prepared[committed++] = undefined;
-          next.push(result ? write(result.packed, bounds, result.error + childError, children) : children[0]);
-          onProgress?.({ phase: 'overview', completed: next.length, total, level });
+          return [{ ...viewsOfPage(read(output, sizeOfPage(page), page.offset), page), opaque: page.opaque }];
         }
-      };
-      onProgress?.({ phase: 'overview', completed: 0, total, level });
-      await Promise.all(Array.from({ length: Math.min(overviewWorkers?.size ?? 1, total) }, async (_, slot) => {
-        while (started < total) {
-          const group = started++;
-          const page = prepare(roots.slice(group * fanout, (group + 1) * fanout), slot);
-          page.result = await page.result;
-          prepared[group] = page;
-          commit();
-        }
+        // A batch shares its original vertex order, texture and opacity class.
+        // Apply each placement only when writing the combined overview mesh.
+        const part = partFromRecord(input, copies[0]);
+        return copies.map(({ shift, rgba, element }) => ({ ...part, shift, rgba, element }));
       }));
-      roots = next;
-      console.log(`${roots.length} pages at the next level`);
     }
+    let level = 0;
+    function addLevel() {
+      // Separate instance batches can push a level just over the root count limit.
+      const fanout = instanced && roots.length > 48 ? Math.min(4, Math.ceil(roots.length / 48)) : 4;
+      const total = Math.ceil(roots.length / fanout), at = ++level, next = [];
+      for (let group = 0; group < total; group++) {
+        const children = roots.slice(group * fanout, (group + 1) * fanout);
+        const single = children.length === 1;
+        const node = { bounds: aggregateBounds(children.map((child) => child.bounds)), error: 0, id: undefined };
+        next.push(node);
+        tasks.push({
+          node, children, done: single,
+          build: (slot) => overviewWorkers ? overviewWorkers.build(slot, () => overviewMesh(children), node.bounds)
+            : buildOverviewPage(overviewMesh(children), node.bounds),
+          commit(result) {
+            if (group === 0) onProgress?.({ phase: 'overview', completed: 0, total, level: at });
+            if (single) Object.assign(node, children[0]);
+            else {
+              node.error = result.error + Math.max(...children.map((child) => child.error));
+              node.id = write(result.packed, node.bounds, node.error, children.map((child) => child.id));
+            }
+            onProgress?.({ phase: 'overview', completed: group + 1, total, level: at });
+            if (group === total - 1) console.log(`${total} pages at the next level`);
+          },
+        });
+      }
+      roots = next;
+    }
+    // The count of pages settles most levels before any page exists. The size of the last one can ask for more.
+    do {
+      while (roots.length > 48) addLevel();
+      await inOrder(tasks, overviewWorkers?.size ?? 1);
+      tasks = [];
+      if (roots.reduce((sum, { id }) => sum + residentBytes(pages[id], shapes), 0) > ROOT_BYTES / 2) addLevel();
+    } while (tasks.length);
+    roots = roots.map(({ id }) => id);
     const bounds = aggregateBounds(records);
     let propertyBytes = 0;
     const props = metadata.size ? createFile('elements.bin') : null;

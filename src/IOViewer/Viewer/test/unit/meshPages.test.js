@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { buildMeshPages, focusBounds } from '../../build-mesh-pages.js';
-import { buildMeshPagesFromSource, buildOverviewPage } from '../../src/stream/meshBuilder.js';
+import { buildMeshPagesFromSource, buildOverviewPage, buildWorkerPage, inOrder } from '../../src/stream/meshBuilder.js';
 import { INSTANCE_BYTES, MAX_PAGE_BYTES, MESH_FORMAT, meshPendingLimit, meshUploadLimit,
   pageBytes, readPlacements, trimLocalTransfers, validateMeshPages, viewsOfPage } from '../../src/stream/meshPages.js';
 import { openMeshPackage } from '../../src/stream/meshSource.js';
@@ -220,6 +220,158 @@ test('concurrent overview pages are written in the same order and bytes as seque
   // Slot 1 takes the next group while slot 0 is still busy with its first, and the pages are committed in order anyway.
   assert.deepEqual(completed.slice(0, 3), [1, 2, 1]);
   assert.deepEqual(concurrent, sequential);
+});
+
+test('full pages built by workers equal those built in place', async () => {
+  const records = 52, triangles = 4200, bytes = 56 + triangles * 9 * 4 + triangles * 3 * 4;
+  const start = 36, end = start + records * bytes, review = Buffer.from('{"elements":[]}');
+  const sourceBytes = Buffer.alloc(end + 4 + review.length);
+  sourceBytes.write('IMS3');
+  sourceBytes.writeBigInt64LE(BigInt(end), 28);
+  sourceBytes.writeUInt32LE(review.length, end);
+  review.copy(sourceBytes, end + 4);
+  for (let i = 0; i < records; i++) {
+    const at = start + i * bytes;
+    sourceBytes.writeFloatLE(i, at);
+    sourceBytes.writeFloatLE(i + 1, at + 12);
+    sourceBytes.writeFloatLE(1, at + 16);
+    sourceBytes.writeUInt32LE(triangles * 3, at + 24);
+    sourceBytes.writeUInt32LE(triangles * 3, at + 28);
+    sourceBytes.writeUInt32LE(i % 3 ? 0xFF000000 + i : 0x80000000 + i, at + 32);
+    sourceBytes.writeBigInt64LE(BigInt(i % 7 + 1), at + 40);
+    sourceBytes.writeInt32LE(-1, at + 48);
+    sourceBytes.writeUInt32LE(i % 2, at + 52);
+    for (let v = 0; v < triangles * 3; v++) {
+      sourceBytes.writeFloatLE(i + (v % 3 === 1 ? 1 : v / triangles / 3), at + 56 + v * 12);
+      sourceBytes.writeFloatLE(v % 3 === 2 ? 1 : 0, at + 60 + v * 12);
+      sourceBytes.writeUInt32LE(v, at + 56 + triangles * 36 + v * 4);
+    }
+  }
+  function copy(from, target, offset) {
+    const part = from.subarray(offset, offset + target.length);
+    target.set(part);
+    return part.length;
+  }
+  async function build(workers) {
+    const files = new Map();
+    const input = { length: sourceBytes.length, read: (target, offset) => copy(sourceBytes, target, offset) };
+    const manifest = await buildMeshPagesFromSource(input, name => {
+      let written = Buffer.alloc(0);
+      return {
+        read: (target, offset) => copy(written, target, offset),
+        write: data => { written = Buffer.concat([written, data]); },
+        close: () => { files.set(name, written); },
+      };
+    }, true, undefined, workers);
+    return { manifest, files };
+  }
+  const completed = [], started = [];
+  const workers = {
+    size: 6,
+    async build(slot, assemble, bounds) {
+      started.push('overview');
+      return buildOverviewPage(assemble(), bounds);
+    },
+    async buildLeaf(slot, prepare) {
+      started.push('full');
+      const message = structuredClone({ leaf: prepare() });
+      for (let turn = slot === 0 ? 2 : 1; turn; turn--) await new Promise(resolve => setImmediate(resolve));
+      completed.push(slot);
+      return buildWorkerPage(message);
+    },
+  };
+  const inPlace = await build();
+  assert.deepEqual(await build(workers), inPlace);
+  assert.ok(completed.length > 3);
+  assert.deepEqual(completed.slice(0, 5), [1, 2, 3, 4, 5]);
+  // An overview page does not wait for full pages that are not its own.
+  assert.ok(started.indexOf('overview') < started.lastIndexOf('full'));
+
+  sourceBytes.writeUInt32LE(triangles * 3, end - 4);
+  await assert.rejects(build(workers), /Invalid mesh positions or indices/);
+});
+
+test('overview pages that wait for full pages stop at a limit of memory', async () => {
+  const order = [], leaves = Array.from({ length: 400 }, (_, i) => ({ i }));
+  let held = 0, most = 0;
+  const tasks = leaves.map((node) => ({
+    node,
+    build: () => new Promise(resolve => setImmediate(() => resolve({ buffer: { byteLength: 0 } }))),
+    commit: () => { node.id = order.push(node.i); },
+  }));
+  for (let i = 0; i < 100; i++) {
+    const node = {};
+    tasks.push({
+      node, children: leaves.slice(i * 4, i * 4 + 4),
+      async build() { most = Math.max(most, ++held); return { packed: { buffer: { byteLength: 10 } } }; },
+      commit: () => { held--; node.id = order.push(400 + i); },
+    });
+  }
+  await inOrder(tasks, 20, 50);
+  assert.deepEqual(order, Array.from({ length: 500 }, (_, i) => i));
+  assert.ok(most >= 5 && most < 5 + 20, `${most} pages were held`);
+});
+
+test('a slow first page bounds the full pages that finish before it is written', async () => {
+  const order = [], size = 8192, workers = 8, leaves = Array.from({ length: 480 }, (_, i) => ({ i }));
+  let queued = 0, peak = 0, release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const tasks = leaves.map((node) => ({
+    node,
+    async build() {
+      if (node.i === 0) await gate;
+      const result = { buffer: { byteLength: size } };
+      queued += size;
+      peak = Math.max(peak, queued);
+      return result;
+    },
+    commit: () => { queued -= size; node.id = order.push(node.i); },
+  }));
+  const run = inOrder(tasks, workers, 4 * size);
+  for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve));
+  assert.ok(peak <= workers * size, `${peak} bytes waited for the first page`);
+  release();
+  await run;
+  assert.equal(queued, 0);
+  assert.deepEqual(order, leaves.map(({ i }) => i));
+});
+
+test('a slow first overview page bounds the overview pages that finish before it is written', async () => {
+  const order = [], started = [], size = 8192, workers = 8, leaf = {}, first = {};
+  let queued = 0, peak = 0, release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const tasks = [{
+    node: leaf,
+    build: () => new Promise(resolve => setImmediate(() => resolve({ buffer: { byteLength: 0 } }))),
+    commit: () => { leaf.id = order.push(0); },
+  }];
+  for (let i = 1; i <= 100; i++) {
+    const node = i === 1 ? first : {};
+    tasks.push({
+      // The first overview becomes ready after the copies; its parent joins the FIFO after it commits.
+      node, children: i === 1 ? [leaf] : i === 100 ? [first] : [{ copies: [] }],
+      async build() {
+        started.push(i);
+        if (i === 1) await gate;
+        queued += size;
+        peak = Math.max(peak, queued);
+        return { packed: { buffer: { byteLength: size } } };
+      },
+      commit: () => { queued -= size; node.id = order.push(i); },
+    });
+  }
+  const run = inOrder(tasks, workers, 4 * size);
+  for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve));
+  // The limit itself and what the workers had already started when it was reached.
+  assert.ok(started.indexOf(1) >= 4, 'the first overview must start even with later pages filling the buffer');
+  assert.equal(started.at(-1), 1, 'only the next page starts above the cap');
+  assert.ok(peak <= (4 + workers) * size, `${peak} bytes waited for the first overview page`);
+  release();
+  await run;
+  assert.equal(queued, 0);
+  assert.deepEqual(started.filter(i => i !== 1), Array.from({ length: 99 }, (_, i) => i + 2));
+  assert.equal(started.filter(i => i === 1).length, 1);
+  assert.deepEqual(order, tasks.map((_, i) => i));
 });
 
 test('mesh pages reject invalid indices, positions and supplied normals', async () => {

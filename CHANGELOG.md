@@ -10,15 +10,18 @@ API between minor releases.
 
 ### Added
 
+- `ClusterSourceWriter.WriteProperties` writes the element property records on their own, so a host can show the model
+  before the properties are ready.
 - `HtmlViewerOptions.BinaryScratch` takes a caller-owned, seekable stream in which the exporter keeps the binary geometry
   block while it writes the page, so a large export need not hold the block in memory. The page is the same as without it.
 - In the streaming viewer, a host can set `globalThis.IOVIEWER_LOAD_PROPERTIES(elementId, signal)` to supply the
   property groups of the selected element. `meshStorage.js` exports `buildLocalMeshPackageFromHandle`, which builds the
-  local mesh pages from an OPFS file handle and can pass overview pages to a pool of module workers
-  (`buildOverviewPage`, `overviewReady`).
+  local mesh pages from an OPFS file handle and can pass the pages to a pool of module workers
+  (`buildWorkerPage`, `overviewReady`).
 
 ### Changed
 
+- The streaming viewer builds its pages with up to 20 workers instead of 12, those of the full resolution too.
 - OBJ face compaction shares corners with the same source vertex and identical normalized direction,
   even when the normal records differ. Distinct directions and vertex records remain separate.
 - Parse OBJ position and normal indices directly from token spans, avoiding temporary index strings on slash-separated references.

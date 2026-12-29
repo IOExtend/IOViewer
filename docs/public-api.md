@@ -82,6 +82,9 @@ and visibility.
 - `ClusterSourceWriter.Export(document, stream, options)`: Writes the triangle records and review metadata for the
   clustered viewer into an empty, writable, seekable stream and returns the number of triangles written. The caller
   retains ownership of the stream.
+- `ClusterSourceWriter.WriteProperties(document, stream)`: Writes only the element property records, for a host that
+  exports with `IncludeProperties = false`, shows the model first and supplies the properties through
+  `IOVIEWER_LOAD_PROPERTIES`.
 
 ### Compute and export clash results
 
