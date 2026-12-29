@@ -338,13 +338,16 @@ export function buildWorkerPage({ leaf, mesh, bounds }) {
 
 // Full pages in work at once: enough to keep the one reader of the source busy.
 const LEAVES_IN_WORK = 4;
+// Finished overview pages wait in memory until every page before them is written. Above this size no more are started
+// while full pages are left, so the wait does not grow with the model.
+const HELD_BYTES = 256 * 1024 * 1024;
 
 // Runs the pages on the workers and commits them in their own order. A page starts once the children it reads back are
 // committed; copies come from the source. Pages with children go first: they take the workers' time, while the full pages
 // mostly wait for the reader of the source.
-async function inOrder(tasks, workers) {
+export async function inOrder(tasks, workers, heldLimit = HELD_BYTES) {
   const ready = [], leaves = [], parents = new Map();
-  let taken = 0, committed = 0, leavesInWork = 0, failed = false, wake, changed;
+  let taken = 0, committed = 0, leavesInWork = 0, held = 0, failed = false, wake, changed;
   const announce = () => { wake?.(); changed = new Promise((resolve) => { wake = resolve; }); };
   for (const task of tasks) {
     if (task.done) taken++;
@@ -362,6 +365,7 @@ async function inOrder(tasks, workers) {
   function commit() {
     while (committed < tasks.length && tasks[committed].done) {
       const task = tasks[committed++];
+      if (task.children && task.result) held -= task.result.packed.buffer.byteLength;
       task.commit(task.result);
       task.result = undefined;
       const parent = parents.get(task.node);
@@ -373,12 +377,14 @@ async function inOrder(tasks, workers) {
   await Promise.all(Array.from({ length: Math.min(workers, tasks.length - taken) }, async (_, slot) => {
     try {
       while (taken < tasks.length && !failed) {
-        const task = (leavesInWork < LEAVES_IN_WORK && leaves.pop()) || ready.shift() || leaves.pop();
+        const task = (leavesInWork < LEAVES_IN_WORK && leaves.pop())
+          || ((held < heldLimit || !(leaves.length || leavesInWork)) && ready.shift()) || leaves.pop();
         if (!task) { await changed; continue; }
         taken++;
         if (!task.children) leavesInWork++;
         task.result = await task.build(slot);
-        if (!task.children) leavesInWork--;
+        if (task.children) held += task.result.packed.buffer.byteLength;
+        else leavesInWork--;
         task.done = true;
         commit();
         announce();

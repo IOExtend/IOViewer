@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { buildMeshPages, focusBounds } from '../../build-mesh-pages.js';
-import { buildMeshPagesFromSource, buildOverviewPage, buildWorkerPage } from '../../src/stream/meshBuilder.js';
+import { buildMeshPagesFromSource, buildOverviewPage, buildWorkerPage, inOrder } from '../../src/stream/meshBuilder.js';
 import { INSTANCE_BYTES, MAX_PAGE_BYTES, MESH_FORMAT, meshPendingLimit, meshUploadLimit,
   pageBytes, readPlacements, trimLocalTransfers, validateMeshPages, viewsOfPage } from '../../src/stream/meshPages.js';
 import { openMeshPackage } from '../../src/stream/meshSource.js';
@@ -289,6 +289,25 @@ test('full pages built by workers equal those built in place', async () => {
 
   sourceBytes.writeUInt32LE(triangles * 3, end - 4);
   await assert.rejects(build(workers), /Invalid mesh positions or indices/);
+});
+
+test('overview pages that wait for full pages stop at a limit of memory', async () => {
+  const order = [], leaves = Array.from({ length: 400 }, (_, i) => ({ i }));
+  let held = 0, most = 0;
+  const tasks = leaves.map((node) => ({
+    node, build: () => new Promise(resolve => setImmediate(resolve)), commit: () => { node.id = order.push(node.i); },
+  }));
+  for (let i = 0; i < 100; i++) {
+    const node = {};
+    tasks.push({
+      node, children: leaves.slice(i * 4, i * 4 + 4),
+      async build() { most = Math.max(most, ++held); return { packed: { buffer: { byteLength: 10 } } }; },
+      commit: () => { held--; node.id = order.push(400 + i); },
+    });
+  }
+  await inOrder(tasks, 20, 50);
+  assert.deepEqual(order, Array.from({ length: 500 }, (_, i) => i));
+  assert.ok(most >= 5 && most < 5 + 20, `${most} pages were held`);
 });
 
 test('mesh pages reject invalid indices, positions and supplied normals', async () => {
