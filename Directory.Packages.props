@@ -7,13 +7,13 @@
     <!-- Patch = adds or fixes, minor = breaking while IOScene is 0.x; the -0.0 keeps out previews of the next breaking line
          (nuget.org refuses the shorter bound -0 in a dependency). -->
     <PackageVersion Include="IOScene" Version="[0.1.2, 0.2.0-0.0)" />
-    <PackageVersion Include="IOCoord" Version="0.1.0-preview.3" />
-    <PackageVersion Include="IfcIO.Scene" Version="0.13.0" />
-    <PackageVersion Include="NwcIO.Scene" Version="0.22.0" />
+    <PackageVersion Include="IOCoord" Version="0.1.0-preview.4" />
+    <PackageVersion Include="IfcIO.Scene" Version="0.14.0" />
+    <PackageVersion Include="NwcIO.Scene" Version="0.23.0" />
     <PackageVersion Include="Microsoft.Data.Sqlite" Version="10.0.16" />
     <PackageVersion Include="SkiaSharp" Version="$(SkiaSharpVersion)" />
     <PackageVersion Include="SkiaSharp.NativeAssets.Linux.NoDependencies" Version="$(SkiaSharpVersion)" />
-    <PackageVersion Include="PclIO.Scene" Version="0.1.4" />
+    <PackageVersion Include="PclIO.Scene" Version="0.1.5" />
     <PackageVersion Include="RvtIO.Scene" Version="0.10.0" />
     <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.13.0" />
     <PackageVersion Include="xunit" Version="2.9.3" />
