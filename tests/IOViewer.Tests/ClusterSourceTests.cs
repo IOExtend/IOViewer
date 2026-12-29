@@ -109,7 +109,7 @@ public class ClusterSourceTests
     {
         // Unindexed triangles of 300 positions, each used a thousand times.
         var points = new Vector3d[300_000];
-        for (int i = 0; i < points.Length; i++) points[i] = new Vector3d(i % 300, i % 300 * (i % 300), 0);
+        for (int i = 0; i < points.Length; i++) points[i] = new Vector3d(i % 300, i % 3 == 2 ? 1 : 0, 0);
         var scene = new SceneDocument();
         scene.Geometries.Add(new SceneGeometry { Id = 1, Vertices = points, Indices = Array.Empty<int>() });
         scene.Instances.Add(new SceneInstance { GeometryId = 1, ElementId = 1 });
