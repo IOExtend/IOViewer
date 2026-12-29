@@ -489,7 +489,9 @@ public static class ClusterSourceWriter
         if (welded.Count < 4) return false;
         // The two ends in one number: the browser build compares a tuple through its generic comparer. The hash of a long is
         // one half xor the other, almost the same for all edges of neighbours, so an odd factor spreads the keys and keeps them apart.
-        var edges = new Dictionary<long, int>(count / 2);
+        // Cap the initial capacity: a repeated face rejects a mesh that is not closed after a few edges, while a closed
+        // mesh grows the dictionary as its edges are visited.
+        var edges = new Dictionary<long, int>(Math.Min(count / 2, 1024));
         int open = 0;
         bool AddEdge(int a, int b)
         {
