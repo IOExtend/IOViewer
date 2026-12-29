@@ -347,10 +347,15 @@ const HELD_BYTES = 256 * 1024 * 1024;
 // committed; copies come from the source. Pages with children go first: they take the workers' time, while the full pages
 // mostly wait for the reader of the source.
 export async function inOrder(tasks, workers, heldLimit = HELD_BYTES) {
-  const ready = [], leaves = [], parents = new Map();
+  const ready = [], readyTasks = new Set(), leaves = [], parents = new Map();
+  let nextReady = 0;
   let taken = 0, committed = 0, leavesInWork = 0, uncommitted = 0, held = 0, failed = false, wake, changed;
   const announce = () => { wake?.(); changed = new Promise((resolve) => { wake = resolve; }); };
   const resultBytes = (task) => (task.children ? task.result.packed.buffer : task.result.buffer).byteLength;
+  function enqueue(task) {
+    ready.push(task);
+    readyTasks.add(task);
+  }
   for (const task of tasks) {
     if (task.done) taken++;
     else if (!task.children) leaves.push(task);
@@ -360,7 +365,7 @@ export async function inOrder(tasks, workers, heldLimit = HELD_BYTES) {
         task.waiting++;
         parents.set(child, task);
       }
-      if (!task.waiting) ready.push(task);
+      if (!task.waiting) enqueue(task);
     }
   }
   leaves.reverse();
@@ -374,14 +379,23 @@ export async function inOrder(tasks, workers, heldLimit = HELD_BYTES) {
       task.commit(task.result);
       task.result = undefined;
       const parent = parents.get(task.node);
-      if (parent && --parent.waiting === 0) ready.push(parent);
+      if (parent && --parent.waiting === 0) enqueue(parent);
     }
   }
   function takeReady() {
-    if (held < heldLimit) return ready.shift();
-    // The next page to be written frees those behind it. It need not be the first that became ready.
-    const next = ready.indexOf(tasks[committed]);
-    return next < 0 ? undefined : ready.splice(next, 1)[0];
+    if (!readyTasks.size) {
+      ready.length = nextReady = 0;
+      return;
+    }
+    if (held >= heldLimit) {
+      // The next page to be written frees those behind it. Leave its FIFO entry to be skipped later.
+      const next = tasks[committed];
+      return readyTasks.delete(next) ? next : undefined;
+    }
+    while (nextReady < ready.length) {
+      const task = ready[nextReady++];
+      if (readyTasks.delete(task)) return task;
+    }
   }
   announce();
   commit();
