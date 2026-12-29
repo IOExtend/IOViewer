@@ -105,6 +105,26 @@ public class ClusterSourceTests
     }
 
     [Fact]
+    public void WeldsRepeatedPositionsWithoutReservingRoomForEveryVertex()
+    {
+        // Unindexed triangles of 300 positions, each used a thousand times.
+        var points = new Vector3d[300_000];
+        for (int i = 0; i < points.Length; i++) points[i] = new Vector3d(i % 300, i % 300 * (i % 300), 0);
+        var scene = new SceneDocument();
+        scene.Geometries.Add(new SceneGeometry { Id = 1, Vertices = points, Indices = Array.Empty<int>() });
+        scene.Instances.Add(new SceneInstance { GeometryId = 1, ElementId = 1 });
+        var document = new ViewerDocument(scene);
+        using var stream = new MemoryStream(8 << 20);
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        long triangles = ClusterSourceWriter.Export(document, stream);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(100_000, triangles);
+        Assert.True(allocated < 8 << 20, $"{allocated} bytes allocated");
+    }
+
+    [Fact]
     public void DistinctPositionsOfTheSameSizeNeedNoAdditionalAttributeReads()
     {
         var scene = new SceneDocument();

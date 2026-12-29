@@ -478,7 +478,8 @@ public static class ClusterSourceWriter
     // Tessellation can duplicate vertices at normal and UV seams.
     private static bool IsClosed(ReadOnlySpan<Vector3d> points, ReadOnlySpan<int> indices, int count, Span<int> vertices)
     {
-        var welded = new Dictionary<Vector3d, int>(vertices.Length);
+        // Cap the initial capacity: unindexed triangles repeat their positions, so the vertices can far outnumber them.
+        var welded = new Dictionary<Vector3d, int>(Math.Min(vertices.Length, 1024));
         for (int i = 0; i < vertices.Length; i++)
         {
             var p = points[i];
