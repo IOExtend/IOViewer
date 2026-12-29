@@ -31,18 +31,19 @@ test.beforeAll(async () => {
     ['Red B', -2, 0.5, true], ['Blue B', -2, -0.5, false],
     ['Red C', 2, 0, false], ['Blue C', 2, 0, true],
     ['Blue D', 6, 0, true], ['Red D', 6, 0, false],
+    ['Red near first', -4, 0.5, false, 3], ['Red far second', -4, -0.5, false, 3],
+    ['Red far first', 0, -0.5, false, 3], ['Red near second', 0, 0.5, false, 3],
   ];
   await writeFile(surfaces, JSON.stringify({
     Kind: 'ioviewer', Format: 2,
     Scene: {
       Kind: 'ioscene', Format: 1, Title: 'Two sides',
       Models: [{ Id: 1, Key: 'model', Name: 'Two sides' }],
-      Geometries: sheets.map(([, x, z, back], i) => ({
-        Id: i + 1, Topology: 0,
-        Vertices: [x - 1, -1, z, x + 1, -1, z, x + 1, 1, z, x - 1, 1, z],
-        Indices: back ? [0, 2, 1, 0, 3, 2] : [0, 1, 2, 0, 2, 3],
-        Normals: [0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1],
-      })),
+      Geometries: sheets.map(([, x, z, back, y = 0], i) => {
+        const ring = (height) => [x - 1, y - 1, height, x + 1, y - 1, height, x + 1, y + 1, height, x - 1, y + 1, height];
+        const indices = back ? [0, 2, 1, 0, 3, 2] : [0, 1, 2, 0, 2, 3];
+        return { Id: i + 1, Topology: 0, Vertices: ring(z), Indices: indices, Normals: [0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1] };
+      }),
       Elements: sheets.map(([Name], i) => ({ Id: i + 1, ModelId: 1, Kind: 0, Name, Category: 'Walls', TypeName: 'Sheet', LevelId: 1, PropertySetIds: [] })),
       Instances: sheets.map(([Name], i) => ({ ElementId: i + 1, GeometryId: i + 1, Name,
         Color: Name.startsWith('Red') ? [230, 0, 0, 255] : [0, 0, 230, 255] })),
@@ -242,20 +243,24 @@ test('stream textures retain UVs and the standard display toolbar controls their
   });
 });
 
+function surfacePoints(page, positions) {
+  // Straight down in orthographic projection, so coplanar faces have identical depth.
+  return page.evaluate((positions) => {
+    const { controls, manifest } = window.__ioviewerMeshLod;
+    const local = (x, y, z) => controls.target.clone().set(x, y, z).sub(controls.target.clone().fromArray(manifest.origin));
+    controls.setProjection('orthographic');
+    controls.restoreViewCamera({ position: local(0, 0, 14).toArray(), target: local(0, 0, 0).toArray(), up: [0, 1, 0] });
+    controls.camera.updateMatrixWorld();
+    return positions.map(([x, y]) => {
+      const p = local(x + 0.3, y + 0.2, 0).project(controls.camera);
+      return [(p.x + 1) * innerWidth / 2, (1 - p.y) * innerHeight / 2];
+    });
+  }, positions);
+}
+
 test('stream overlapping sheets show and select the nearer one, or the later one in one plane', async ({ page }) => {
   await withViewer(page, 'surfaces', async () => {
-    // Orthographic and straight down, so that sheets in one plane have exactly the same depth.
-    const points = await page.evaluate(() => {
-      const { controls, manifest } = window.__ioviewerMeshLod;
-      const local = (x, y, z) => controls.target.clone().set(x, y, z).sub(controls.target.clone().fromArray(manifest.origin));
-      controls.setProjection('orthographic');
-      controls.restoreViewCamera({ position: local(0, 0, 14).toArray(), target: local(0, 0, 0).toArray(), up: [0, 1, 0] });
-      controls.camera.updateMatrixWorld();
-      return [-6, -2, 2, 6].map((x) => {
-        const p = local(x + 0.3, 0.2, 0).project(controls.camera);
-        return [(p.x + 1) * innerWidth / 2, (1 - p.y) * innerHeight / 2];
-      });
-    });
+    const points = await surfacePoints(page, [-6, -2, 2, 6].map((x) => [x, 0]));
     const shownRed = [true, true, false, true];
     const colors = async () => {
       await frame(page);
@@ -289,6 +294,25 @@ test('stream overlapping sheets show and select the nearer one, or the later one
     (await colors()).forEach((color, i) => color.forEach((value, channel) => {
       if (shownRed[i]) expect(Math.abs(value - (opaque[i][channel] + background[channel]) / 2)).toBeLessThanOrEqual(3);
     }));
+  });
+});
+
+test('stream transparency counts the same layers in either submission order', async ({ page }) => {
+  await withViewer(page, 'surfaces', async () => {
+    const points = await surfacePoints(page, [[-4, 3], [0, 3]]);
+    await frame(page);
+    const opaque = await sample(page, points[0]);
+    expect(opaque[0] - opaque[2]).toBeGreaterThan(60);
+    await tool(page, 'opacity').click();
+    const slider = page.locator('.ioviewer-opacity-slider');
+    for (const percent of [50, 98]) {
+      await slider.fill(String(percent));
+      await frame(page);
+      const nearFirst = await sample(page, points[0]);
+      const farFirst = await sample(page, points[1]);
+      expect(nearFirst, `at ${percent}% opacity`).toEqual(farFirst);
+      if (percent === 50) expect(nearFirst[0]).toBeGreaterThan((opaque[0] + 31) / 2 + 10);
+    }
   });
 });
 
