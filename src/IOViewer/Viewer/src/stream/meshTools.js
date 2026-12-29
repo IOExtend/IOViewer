@@ -64,7 +64,11 @@ export async function pickMeshSurface(ray, roots, nodes, getPage, sections, sign
       trace(null);
     }
     function trace(placementElement) {
+      // The groups of stage() in meshLod.js are separate draws.
+      const draws = node.groups ?? [{ count: node.opaque ?? index.length }];
+      let draw = 0, end = draws[0].count;
       for (let i = 0; i < index.length; i += 3) {
+        while (i >= end) end += draws[++draw]?.count ?? Infinity;
         const element = placements ? placementElement : tags?.[i / 3] ?? null;
         if (!placements && element !== null && !visible(element)) continue;
         const x = index[i], y = index[i + 1], z = index[i + 2];
@@ -76,9 +80,11 @@ export async function pickMeshSurface(ray, roots, nodes, getPage, sections, sign
         p.add(shift);
         if (forward && (forward.dot(p) - eyeDepth < camera.near || forward.dot(p) - eyeDepth > camera.far)) continue;
         const d = p.distanceToSquared(ray.origin);
-        if (d >= best || isClipped(p, clip.planes, clip.intersection)) continue;
-        best = d;
-        hit = { element, point: p.clone(), shift: shift.clone(), view, node };
+        // At equal depth a draw shows its later triangle or instance; the margin covers rounding between corner orders.
+        const tie = hit?.node === node && hit.draw === draw && d <= best * (1 + 1e-9);
+        if ((d >= best && !tie) || isClipped(p, clip.planes, clip.intersection)) continue;
+        best = Math.min(best, d);
+        hit = { element, point: p.clone(), shift: shift.clone(), view, node, draw };
       }
     }
   }
