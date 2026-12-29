@@ -6,6 +6,8 @@ API between minor releases.
 
 ## [Unreleased]
 
+## [0.4.6] - 2026-12-29
+
 ### Added
 
 - `HtmlViewerOptions.BinaryScratch` takes a caller-owned, seekable stream in which the exporter keeps the binary geometry
@@ -27,6 +29,7 @@ API between minor releases.
 - Building local mesh pages for the streaming viewer decodes shared meshes once per instance page, reuses page buffers,
   writes attributes at their final offsets, batches small uploads and property writes, and refines small pages in bounded
   batches. Surplus transfers are released while the camera moves.
+- The CLI distributes the point limit across the stations of a large E57 file with spherical photos instead of filling it from the first scans.
 - When E57 sampling falls back to the point limit in file order, the CLI explains why and warns that later scans may be underrepresented.
 
 ### Fixed
