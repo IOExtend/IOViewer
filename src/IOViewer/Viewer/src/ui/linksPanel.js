@@ -15,9 +15,9 @@ export function mountLinks({ shell, files, elements, scene }) {
     input: el('input'),
   }));
   const apply = () => {
-    scene.setHiddenAnnotationModels?.(links.filter(({ input, file }) => !input.checked && file.annotationCount > 0)
-      .map(({ file }) => file.key));
-    scene.replaceLayerHidden('links', links.flatMap(({ input, members }) => input.checked ? [] : members));
+    const annotationModels = links.filter(({ input, file }) => !input.checked && file.annotationCount > 0)
+      .map(({ file }) => file.key);
+    scene.replaceLayerHidden('links', links.flatMap(({ input, members }) => input.checked ? [] : members), annotationModels);
   };
 
   shell.registerPanel('links', {
