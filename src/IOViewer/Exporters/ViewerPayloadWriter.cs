@@ -1738,7 +1738,7 @@ internal sealed class ViewerPayloadWriter
             if (!IsFinite(pos) || !double.IsFinite(a.Height) || a.Height <= 0 || !double.IsFinite(a.RotationRadians) || !double.IsFinite(a.Width))
                 throw new InvalidDataException("A viewer annotation needs finite coordinates, rotation, width and positive height.");
             int el = a.ElementId is long id && elementIndex.TryGetValue(id, out int idx) ? idx : -1;
-            _annotations.Add(new PreparedAnnotation(a.Text, pos, a.Height, a.RotationRadians, Math.Max(0, a.Width), a.Attachment, el, a.SheetKey, a.Color, a.ModelKey));
+            _annotations.Add(new PreparedAnnotation(a.Text, pos, a.Height, a.RotationRadians, Math.Max(0, a.Width), a.Attachment, el, a.SheetKey, a.Color, el < 0 ? a.ModelKey : null));
         }
     }
 
