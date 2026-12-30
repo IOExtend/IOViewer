@@ -380,9 +380,20 @@ export class ModelScene {
     this._changed('visibility');
   }
 
-  // Replace a whole named layer before notifying listeners that use the new visibility.
-  replaceLayerHidden(layer, indices) {
-    if (!indices.length) return this.clearLayer(layer);
+  // Replace a whole named layer and, for linked files, its annotation model mask before notifying listeners.
+  replaceLayerHidden(layer, indices, annotationModels) {
+    let annotationsChanged = false;
+    if (annotationModels !== undefined) {
+      const hidden = new Set(annotationModels);
+      annotationsChanged = hidden.size !== this._hiddenAnnotationModels.size
+        || [...hidden].some((key) => !this._hiddenAnnotationModels.has(key));
+      if (annotationsChanged) this._hiddenAnnotationModels = hidden;
+    }
+    if (!indices.length) {
+      if (this._layers.has(layer)) this.clearLayer(layer);
+      else if (annotationsChanged) this._changed('visibility');
+      return;
+    }
     const hidden = this._instanceMask(indices);
     let flags = this._layers.get(layer);
     if (!flags) this._layers.set(layer, (flags = new Uint8Array(this._visible.length)));
@@ -434,13 +445,6 @@ export class ModelScene {
 
   setAnnotationSheet(key) {
     this._annotationSheet = key;
-  }
-
-  setHiddenAnnotationModels(keys) {
-    const hidden = new Set(keys);
-    if (hidden.size === this._hiddenAnnotationModels.size && [...hidden].every((key) => this._hiddenAnnotationModels.has(key))) return;
-    this._hiddenAnnotationModels = hidden;
-    this._changed('visibility');
   }
 
   isAnnotationVisible(index) {
