@@ -6,6 +6,10 @@ API between minor releases.
 
 ## [Unreleased]
 
+### Changed
+
+- Update the CLI to RvtIO.Scene 0.11.0 for schema-based Revit project decoding, display parameter values, and corrected group-template and family geometry handling.
+
 ## [0.4.6] - 2026-12-29
 
 ### Added
