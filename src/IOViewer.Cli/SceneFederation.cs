@@ -77,11 +77,15 @@ internal static class SceneFederation
             foreach (var annotation in target.Annotations)
             {
                 if (annotation is null) continue;
+                if (annotation.ElementId is long owner && targetElementIds.Contains(owner))
+                {
+                    annotation.ModelKey = null;
+                    continue;
+                }
                 if (annotation.ModelKey is { } key && !keys.Contains(key))
                     throw new InvalidDataException("An annotation references an unknown model.");
                 // The first input supplies the default model for labels without an explicit association.
-                if (annotation.ModelKey is null && string.IsNullOrEmpty(annotation.SheetKey)
-                    && (annotation.ElementId is not long owner || !targetElementIds.Contains(owner)))
+                if (annotation.ModelKey is null && string.IsNullOrEmpty(annotation.SheetKey))
                     annotation.ModelKey = to.Models[0].Key;
             }
         }
@@ -133,7 +137,7 @@ internal static class SceneFederation
             // The federation does not combine paper-layout selectors. Keep labels which are not tied to a sheet.
             if (annotation is null || !string.IsNullOrEmpty(annotation.SheetKey)) continue;
             long? ownerId = annotation.ElementId is long owner && sourceElements.ContainsKey(owner) ? elementIds[owner] : null;
-            string? modelKey = annotation.ModelKey ?? (ownerId is null ? sourceHost : null);
+            string? modelKey = ownerId is null ? annotation.ModelKey ?? sourceHost : null;
             if (modelKey is not null && !modelKeys.ContainsKey(modelKey))
                 throw new InvalidDataException("An annotation references an unknown model.");
             // Reduce large angles using the stored direction, not a rounded multiple of 2π.
