@@ -269,6 +269,65 @@ public sealed class FederatedCliTests : IDisposable
         Assert.Equal(2, previous.GetProperty("annotationCount").GetInt32());
     }
 
+    [Theory]
+    [InlineData("standalone")]
+    [InlineData("host")]
+    [InlineData("added")]
+    public void Export_ResolvedAnnotationOwnerIgnoresRemovedModel(string route)
+    {
+        var doc = Model("Owner");
+        doc.Annotations.Add(new() { Text = "Reattached", ElementId = 1, ModelKey = "removed" });
+        doc.Annotations.Add(new() { Text = "Owned", ElementId = 1 });
+        doc.Annotations.Add(new() { Text = "Free", ModelKey = "model" });
+        doc.Annotations.Add(new() { Text = "Unresolved", ElementId = 42, ModelKey = "model" });
+        string input = Save("reattached", doc);
+        string other = Save("other", Model("Other"));
+        string output = Path.Combine(_scratch.FullName, "reattached.html");
+        string snapshot = Path.Combine(_scratch.FullName, "reattached-saved.json");
+        string[] inputs = route switch
+        {
+            "host" => [input, "--add", other, "--placement", "0,0,0,0"],
+            "added" => [other, "--add", input, "--placement", "0,0,0,0"],
+            _ => [input],
+        };
+        Assert.Equal(0, Program.Main([.. inputs, "-o", output, "--json", snapshot]));
+        var annotations = ViewerHtml.Parse(File.ReadAllText(output)).Meta.GetProperty("annotations").EnumerateArray().ToArray();
+        int owner = route == "added" ? 2 : 0;
+        string modelKey = route == "added" ? "model#2" : "model";
+        Assert.Equal([owner, owner, -1, -1], annotations.Select(a => a.GetProperty("element").GetInt32()));
+        Assert.Equal([null, null, modelKey, modelKey], annotations.Select(a =>
+            a.TryGetProperty("modelKey", out var key) ? key.GetString() : null));
+        var saved = JsonViewerImporter.Load(snapshot);
+        Assert.Equal(saved.Scene.Elements[owner].Id, saved.Annotations[0].ElementId);
+        if (route != "standalone")
+            Assert.Null(saved.Annotations[0].ModelKey);
+        Assert.Equal(4, ViewerHtml.Export(saved).Meta.GetProperty("annotations").GetArrayLength());
+    }
+
+    [Theory]
+    [InlineData("standalone", false)]
+    [InlineData("standalone", true)]
+    [InlineData("host", false)]
+    [InlineData("host", true)]
+    [InlineData("added", false)]
+    [InlineData("added", true)]
+    public void Export_UnattachedAnnotationStillRejectsUnknownModel(string route, bool missingOwner)
+    {
+        var doc = Model("Owner");
+        doc.Annotations.Add(new() { Text = "Unattached", ElementId = missingOwner ? 42 : null, ModelKey = "removed" });
+        string input = Save("invalid", doc);
+        string other = Save("other", Model("Other"));
+        string output = Path.Combine(_scratch.FullName, "invalid.html");
+        string[] inputs = route switch
+        {
+            "host" => [input, "--add", other, "--placement", "0,0,0,0"],
+            "added" => [other, "--add", input, "--placement", "0,0,0,0"],
+            _ => [input],
+        };
+        Assert.Equal(3, Program.Main([.. inputs, "-o", output]));
+        Assert.False(File.Exists(output));
+    }
+
     [Fact]
     public void Export_ReappendingSnapshotRemapsExplicitAnnotationModelKeys()
     {
