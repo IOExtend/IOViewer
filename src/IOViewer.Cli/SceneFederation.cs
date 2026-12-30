@@ -64,7 +64,8 @@ internal static class SceneFederation
             from.PropertySets.Select(p => p.Id));
         var sourceElements = from.Elements.ToDictionary(e => e.Id);
         var targetViews = target.ViewpointStates.Values.Concat(target.BcfTopics.SelectMany(t => t.Viewpoints).Select(v => v.State));
-        var elementIds = RemapIds(ElementReferences(to).Concat(targetViews.SelectMany(s =>
+        var elementIds = RemapIds(ElementReferences(to).Concat(target.Annotations.Select(a => a?.ElementId).OfType<long>())
+            .Concat(targetViews.SelectMany(s =>
                 (s?.HiddenElementIds ?? []).Concat(s?.VisibleElementIds ?? []).Concat(s?.SelectedElementIds ?? []))),
             ElementReferences(from).Distinct());
         var rotation = placement with { Translation = Vector3d.Zero };
@@ -100,7 +101,8 @@ internal static class SceneFederation
                 throw new InvalidDataException("Point intensities reference an unknown geometry.");
             target.PointIntensities.Add(geometryId, values);
         }
-        double yaw = Math.Atan2(placement.XAxis.Y, placement.XAxis.X) * (180 / Math.PI);
+        double yawRadians = Math.Atan2(placement.XAxis.Y, placement.XAxis.X);
+        double yaw = yawRadians * (180 / Math.PI);
         foreach (var panorama in source.Panoramas)
         {
             if (panorama is null || !sourceElements.ContainsKey(panorama.ElementId))
@@ -110,6 +112,23 @@ internal static class SceneFederation
                 ElementId = elementIds[panorama.ElementId],
                 Position = placement.Apply(panorama.Position),
                 YawDegrees = panorama.YawDegrees + yaw,
+            });
+        }
+        foreach (var annotation in source.Annotations)
+        {
+            // The federation does not combine paper-layout selectors. Keep labels which are not tied to a sheet.
+            if (annotation is null || !string.IsNullOrEmpty(annotation.SheetKey)) continue;
+            target.Annotations.Add(new ViewerAnnotation
+            {
+                Text = annotation.Text,
+                Position = placement.Apply(annotation.Position),
+                Height = annotation.Height,
+                RotationRadians = annotation.RotationRadians + yawRadians,
+                Width = annotation.Width,
+                Attachment = annotation.Attachment,
+                Color = annotation.Color,
+                // Like standalone export, an unresolved owner leaves the annotation unattached.
+                ElementId = annotation.ElementId is long owner && sourceElements.ContainsKey(owner) ? elementIds[owner] : null,
             });
         }
         foreach (var texture in from.Textures) texture.Id = textureIds[texture.Id];
