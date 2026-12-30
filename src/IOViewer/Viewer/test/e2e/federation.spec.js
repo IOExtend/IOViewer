@@ -154,6 +154,64 @@ test('linked files independently hide free labels, including an annotation-only 
   expect(network).toEqual([]);
 });
 
+test('reattached labels follow their element rather than the previous model', async ({ page }, testInfo) => {
+  const dir = testInfo.outputPath('reattached-annotations');
+  mkdirSync(dir, { recursive: true });
+  const input = path.join(dir, 'reattached.json');
+  const output = path.join(dir, 'reattached.html');
+  const label = (Text, y, ElementId, ModelKey) => ({ Text, Position: [0, y, 0], Height: 1, ElementId, ModelKey });
+  writeFileSync(input, JSON.stringify({
+    Kind: 'ioviewer', Format: 2, ShowHostInModelList: true,
+    Scene: {
+      Kind: 'ioscene', Format: 1, Title: 'Reattached',
+      Models: [{ Id: 1, Key: 'owner', Name: 'Owner' }, { Id: 2, Key: 'previous', Name: 'Previous' }],
+      Elements: [{ Id: 1, Name: 'Owner', ModelId: 1 }, { Id: 2, Name: 'Previous', ModelId: 2 }],
+      Geometries: [{ Id: 1, Vertices: [0, 0, 0, 1, 0, 0, 0, 1, 0], Indices: [0, 1, 2] }],
+      Instances: [{ ElementId: 1, GeometryId: 1 }, { ElementId: 2, GeometryId: 1 }],
+    },
+    Annotations: [label('REATTACHED', 0, 1, 'previous'), label('OWNED', 2, 1),
+      label('FREE', 4, null, 'previous'), label('ORPHAN', 6, 42, 'previous')],
+  }));
+  const cli = path.resolve(viewerDir, '../../IOViewer.Cli/bin/Release/net10.0/IOViewer.Cli.dll');
+  execFileSync('dotnet', [cli, input, '-o', output], { stdio: 'pipe' });
+
+  await page.addInitScript(() => {
+    window.drawnLabels = [];
+    const { clearRect, fillText } = CanvasRenderingContext2D.prototype;
+    CanvasRenderingContext2D.prototype.clearRect = function (...args) {
+      if (this.canvas.classList.contains('ioviewer-annotations')) window.drawnLabels = [];
+      return clearRect.call(this, ...args);
+    };
+    CanvasRenderingContext2D.prototype.fillText = function (...args) {
+      if (this.canvas.classList.contains('ioviewer-annotations')) window.drawnLabels.push(args[0]);
+      return fillText.call(this, ...args);
+    };
+  });
+  const errors = [], network = [];
+  page.on('pageerror', error => errors.push(error.message));
+  page.on('request', request => { if (/^https?:/.test(request.url())) network.push(request.url()); });
+  await page.goto(pathToFileURL(output).href);
+  await page.evaluate(() => window.__ioviewer.ready);
+  const labels = () => page.evaluate(() => window.drawnLabels);
+  const elements = () => page.evaluate(() => [0, 1].map(i => window.__ioviewer.scene.isVisible(i)));
+  await expect.poll(labels).toEqual(['REATTACHED', 'OWNED', 'FREE', 'ORPHAN']);
+  await page.locator('.ioviewer-rail-button[data-panel="links"]').click();
+  const links = page.locator('.ioviewer-side-panel[data-panel="links"]');
+  const owner = links.getByRole('checkbox', { name: /^Owner/ });
+  const previous = links.getByRole('checkbox', { name: /^Previous/ });
+  await previous.uncheck();
+  await expect.poll(labels).toEqual(['REATTACHED', 'OWNED']);
+  expect(await elements()).toEqual([true, false]);
+  await previous.check();
+  await owner.uncheck();
+  await expect.poll(labels).toEqual(['FREE', 'ORPHAN']);
+  expect(await elements()).toEqual([false, true]);
+  await owner.check();
+  await expect.poll(labels).toEqual(['REATTACHED', 'OWNED', 'FREE', 'ORPHAN']);
+  expect(errors).toEqual([]);
+  expect(network).toEqual([]);
+});
+
 test('placed equivalent large and wrapped annotation angles have the same drawn baseline', async ({ page }, testInfo) => {
   const dir = testInfo.outputPath('annotation-angle');
   mkdirSync(dir, { recursive: true });
