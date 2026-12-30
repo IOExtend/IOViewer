@@ -5,7 +5,8 @@ export const MESH_FORMAT = 'ioviewer-mesh-clusters-1';
 export const PAGE_TRIANGLES = 8192;
 export const INSTANCE_BYTES = 20; // xyz, element slot, RGBA
 export const ROOT_BYTES = 48 * MIB;
-export const MESH_MANIFEST_BYTES = 64 * MIB;
+// The manifest is parsed from one string. V8 holds no more than 2^29 - 24 characters in it.
+export const MESH_MANIFEST_BYTES = 480 * MIB;
 export const align4 = (bytes) => (bytes + 3) & ~3;
 export const pageBytes = (vertices, indices, pick = false, uv = false) => {
   const mesh = vertices * 22 + indices * 2;

@@ -21,6 +21,8 @@ API between minor releases.
 
 ### Changed
 
+- The element list of the streaming viewer may take up to 480 MiB instead of 64 MiB, so models with several hundred
+  thousand elements open.
 - The streaming viewer builds its pages with up to 20 workers instead of 12, those of the full resolution too.
 - OBJ face compaction shares corners with the same source vertex and identical normalized direction,
   even when the normal records differ. Distinct directions and vertex records remain separate.
@@ -41,6 +43,10 @@ API between minor releases.
   wound away from the camera, were invisible from behind. Selection and measurement hit them from behind as well, and of
   two faces in one plane they take the later one, which is the one drawn. The nearer of two transparent faces stays on
   top, whichever way they are wound.
+
+- A page whose frame has no size yet when it starts, such as an `iframe` the browser has not laid out, no longer stays
+  empty: the first fit of the camera waits for the size instead of moving the camera to infinity.
+
 - Reject an invalid or not-yet-defined OBJ position index in a face, line or point record instead of silently emitting partial geometry or accepting forward references in the same object. Optional unusable corner normals retain the position-only fallback.
 
 - `JsonViewerImporter.Load` rejects a file whose `Kind` holds bytes that are not UTF-8 with `InvalidDataException`, as it

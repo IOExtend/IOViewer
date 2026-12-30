@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { isClick, orbit, zoomTowards, boxSelectMode } from '../../src/nav/math.js';
-import { needsLogarithmicDepth } from '../../src/nav/controls.js';
+import { NavigationControls, needsLogarithmicDepth } from '../../src/nav/controls.js';
 
 const v = (x, y, z) => new THREE.Vector3(x, y, z);
 const near = (a, b, eps = 1e-9) => assert.ok(Math.abs(a - b) < eps, `${a} != ${b}`);
@@ -94,4 +94,35 @@ test('a top view keeps its azimuth from the other end and can still be orbited',
   assert.ok(r.position.distanceTo(top.position) > 0.01, 'yaw moves the camera off the top view');
   const down = orbit(top.position, top.target, top.target, 0, -100, 0.005);
   assert.ok(down.position.z < top.position.z);
+});
+
+test('a fit made before the canvas has a size is made again at its first size', (t) => {
+  t.after(() => { delete globalThis.window; delete globalThis.cancelAnimationFrame; });
+  globalThis.window = new EventTarget();
+  globalThis.cancelAnimationFrame = () => {};
+  const box = new THREE.Box3(v(0, 0, 0), v(40, 10, 5));
+  const create = (width, height) => {
+    const dom = Object.assign(new EventTarget(), { style: {}, clientWidth: width, clientHeight: height });
+    return new NavigationControls(new THREE.PerspectiveCamera(50, 1, 0.1, 100), dom, { visibleBox: () => box });
+  };
+  for (const is2D of [false, true]) {
+    const load = (controls) => (is2D ? controls.set2DMode(true, box) : controls.fitBox(box, false));
+    const expected = create(300, 600);
+    load(expected);
+    const controls = create(0, 0);
+    load(controls);
+    assert.ok(controls.camera.position.toArray().every(Number.isFinite));
+    Object.assign(controls.dom, { clientWidth: 300, clientHeight: 600 });
+    controls.resize();
+    assert.ok(controls.camera.position.distanceTo(expected.camera.position) < 1e-9);
+    near(controls.camera.zoom, expected.camera.zoom);
+
+    // The first size does not undo a view chosen before it
+    const moved = create(0, 0);
+    load(moved);
+    moved._set(v(1, 2, 90), v(1, 2, 0));
+    Object.assign(moved.dom, { clientWidth: 300, clientHeight: 600 });
+    moved.resize();
+    assert.deepEqual(moved.camera.position.toArray(), [1, 2, 90]);
+  }
 });
