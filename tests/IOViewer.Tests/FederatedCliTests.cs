@@ -305,6 +305,34 @@ public sealed class FederatedCliTests : IDisposable
     }
 
     [Theory]
+    [InlineData("standalone")]
+    [InlineData("host")]
+    [InlineData("added")]
+    public void Export_BlankAnnotationIgnoresRemovedModel(string route)
+    {
+        var doc = Model("Owner");
+        doc.Annotations.Add(new() { Text = " \t\r\n", ModelKey = "removed" });
+        doc.Annotations.Add(new() { Text = "", ElementId = 42, ModelKey = "removed" });
+        doc.Annotations.Add(new() { Text = "Drawn" });
+        string input = Save("blank", doc);
+        string other = Save("other", Model("Other"));
+        string output = Path.Combine(_scratch.FullName, "blank.html");
+        string snapshot = Path.Combine(_scratch.FullName, "blank-saved.json");
+        string[] inputs = route switch
+        {
+            "host" => [input, "--add", other, "--placement", "0,0,0,0"],
+            "added" => [other, "--add", input, "--placement", "0,0,0,0"],
+            _ => [input],
+        };
+        Assert.Equal(0, Program.Main([.. inputs, "-o", output, "--json", snapshot]));
+        foreach (var view in new[] { ViewerHtml.Parse(File.ReadAllText(output)), ViewerHtml.Export(JsonViewerImporter.Load(snapshot)) })
+        {
+            var drawn = Assert.Single(view.Meta.GetProperty("annotations").EnumerateArray());
+            Assert.Equal("Drawn", drawn.GetProperty("text").GetString());
+        }
+    }
+
+    [Theory]
     [InlineData("standalone", false)]
     [InlineData("standalone", true)]
     [InlineData("host", false)]

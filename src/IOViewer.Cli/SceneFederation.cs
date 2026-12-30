@@ -76,7 +76,8 @@ internal static class SceneFederation
             var targetElementIds = to.Elements.Select(e => e.Id).ToHashSet();
             foreach (var annotation in target.Annotations)
             {
-                if (annotation is null) continue;
+                // Like standalone export, ignore blank labels before checking their associations.
+                if (annotation is null || string.IsNullOrWhiteSpace(annotation.Text)) continue;
                 if (annotation.ElementId is long owner && targetElementIds.Contains(owner))
                 {
                     annotation.ModelKey = null;
@@ -135,7 +136,8 @@ internal static class SceneFederation
         foreach (var annotation in source.Annotations)
         {
             // The federation does not combine paper-layout selectors. Keep labels which are not tied to a sheet.
-            if (annotation is null || !string.IsNullOrEmpty(annotation.SheetKey)) continue;
+            if (annotation is null || string.IsNullOrWhiteSpace(annotation.Text)
+                || !string.IsNullOrEmpty(annotation.SheetKey)) continue;
             long? ownerId = annotation.ElementId is long owner && sourceElements.ContainsKey(owner) ? elementIds[owner] : null;
             string? modelKey = ownerId is null ? annotation.ModelKey ?? sourceHost : null;
             if (modelKey is not null && !modelKeys.ContainsKey(modelKey))
