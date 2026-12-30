@@ -246,6 +246,30 @@ public sealed class FederatedCliTests : IDisposable
     }
 
     [Fact]
+    public void Export_ResolvedAnnotationOwnerTakesPrecedenceOverPreviousModel()
+    {
+        var doc = Model("Owner");
+        doc.Scene.Models.Add(new() { Id = 2, Key = "previous", Name = "Previous" });
+        doc.ShowHostInModelList = true;
+        doc.Annotations.Add(new() { Text = "Reattached", ElementId = 1, ModelKey = "previous" });
+        doc.Annotations.Add(new() { Text = "Owned", ElementId = 1 });
+        doc.Annotations.Add(new() { Text = "Free", ModelKey = "previous" });
+        doc.Annotations.Add(new() { Text = "Unresolved", ElementId = 42, ModelKey = "previous" });
+
+        string input = Save("reattached", doc);
+        string output = Path.Combine(_scratch.FullName, "reattached.html");
+        Assert.Equal(0, Program.Main([input, "-o", output]));
+        var meta = ViewerHtml.Parse(File.ReadAllText(output)).Meta;
+        var annotations = meta.GetProperty("annotations").EnumerateArray().ToArray();
+        Assert.Equal([0, 0, -1, -1], annotations.Select(a => a.GetProperty("element").GetInt32()));
+        Assert.Equal([null, null, "previous", "previous"], annotations.Select(a =>
+            a.TryGetProperty("modelKey", out var key) ? key.GetString() : null));
+        var previous = meta.GetProperty("linkedFiles").EnumerateArray().Single(f =>
+            f.GetProperty("key").GetString() == "previous");
+        Assert.Equal(2, previous.GetProperty("annotationCount").GetInt32());
+    }
+
+    [Fact]
     public void Export_ReappendingSnapshotRemapsExplicitAnnotationModelKeys()
     {
         var host = Save("host", Model("Host"));
