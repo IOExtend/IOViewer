@@ -20,9 +20,11 @@ import { fetchMeshResource } from './meshSource.js';
 import { meshSnapCandidates } from './meshSnap.js';
 
 // Trace the original leaves independently of the cut on screen. The nearest hit gives the same element at every LOD.
-export async function pickMeshSurface(ray, roots, nodes, getPage, sections, signal, visible = () => true) {
+export async function pickMeshSurface(ray, roots, nodes, getPage, sections, signal, visible = () => true, camera = null, textured = false) {
   const queue = [], p = new THREE.Vector3(), a = p.clone(), b = p.clone(), c = p.clone();
   const localRay = ray.clone(), shift = new THREE.Vector3(), base = new THREE.Vector3();
+  const forward = camera?.getWorldDirection(new THREE.Vector3());
+  const eyeDepth = forward ? forward.dot(camera.position) : 0;
   const clip = sections.clipping();
   const enqueue = (node) => {
     if (sections.isCut(node.box, clip)) return;
@@ -62,7 +64,11 @@ export async function pickMeshSurface(ray, roots, nodes, getPage, sections, sign
       trace(null);
     }
     function trace(placementElement) {
+      // The groups of stage() in meshLod.js are separate draws.
+      const draws = node.groups ?? [{ count: node.opaque ?? index.length }];
+      let draw = 0, end = draws[0].count;
       for (let i = 0; i < index.length; i += 3) {
+        while (i >= end) end += draws[++draw]?.count ?? Infinity;
         const element = placements ? placementElement : tags?.[i / 3] ?? null;
         if (!placements && element !== null && !visible(element)) continue;
         const x = index[i], y = index[i + 1], z = index[i + 2];
@@ -70,12 +76,17 @@ export async function pickMeshSurface(ray, roots, nodes, getPage, sections, sign
         a.fromArray(position, x * 3);
         b.fromArray(position, y * 3);
         c.fromArray(position, z * 3);
-        if (!localRay.intersectTriangle(a, b, c, true, p)) continue;
+        if (!localRay.intersectTriangle(a, b, c, false, p)) continue;
         p.add(shift);
+        if (forward && (forward.dot(p) - eyeDepth < camera.near || forward.dot(p) - eyeDepth > camera.far)) continue;
         const d = p.distanceToSquared(ray.origin);
-        if (d >= best || isClipped(p, clip.planes, clip.intersection)) continue;
-        best = d;
-        hit = { element, point: p.clone(), shift: shift.clone(), view, node };
+        // A leaf submits same-material groups in index order, then instances and triangles in each group.
+        // Different opaque textures are sorted by material instead. Allow for rounding between corner orders.
+        const tie = hit?.node === node && (!textured || draws[hit.draw]?.texture === draws[draw]?.texture)
+          && Math.max(d, best) <= Math.min(d, best) * (1 + 1e-9);
+        if ((tie ? draw < hit.draw : d >= best) || isClipped(p, clip.planes, clip.intersection)) continue;
+        best = Math.min(best, d);
+        hit = { element, point: p.clone(), shift: shift.clone(), view, node, draw };
       }
     }
   }
@@ -164,7 +175,7 @@ export function mountMeshTools({ manifest, roots, nodes, bounds, world, controls
       camera.updateMatrixWorld();
       const trace = (ndc) => {
         picker.setFromCamera(ndc, camera);
-        return pickMeshSurface(picker.ray, roots, nodes, getPage, sections, current.signal, scene.isVisible);
+        return pickMeshSurface(picker.ray, roots, nodes, getPage, sections, current.signal, scene.isVisible, camera, scene.mode === 'textures');
       };
       const at = (cx, cy) => trace(cursor.set((cx - rect.left) / rect.width * 2 - 1, 1 - (cy - rect.top) / rect.height * 2));
       const hit = await at(x, y);

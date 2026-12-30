@@ -23,10 +23,42 @@ test.beforeAll(async () => {
   measure.Meshes[1].Transform = { ...measure.Meshes[0].Transform, Translation: { X: 5, Y: 0, Z: 0 } };
   const repeated = join(folder, 'repeated.json');
   await writeFile(repeated, JSON.stringify(measure));
+  // Four places side by side, each with two sheets of one page in record order, wound against each other. In the first
+  // two a red sheet is above a blue one (facing the camera above, then facing away); in the last two they share a plane.
+  const surfaces = join(folder, 'surfaces.json');
+  const sheets = [
+    ['Red A', -6, 0.5, false], ['Blue A', -6, -0.5, true],
+    ['Red B', -2, 0.5, true], ['Blue B', -2, -0.5, false],
+    ['Red C', 2, 0, false], ['Blue C', 2, 0, true],
+    ['Blue D', 6, 0, true], ['Red D', 6, 0, false],
+    ['Red near first', -4, 0.5, false, 3], ['Red far second', -4, -0.5, false, 3],
+    ['Red far first', 0, -0.5, false, 3], ['Red near second', 0, 0.5, false, 3],
+    ['Red open', 4, 0, false, 3], ['Blue closed', 4, 0, true, 3],
+  ];
+  await writeFile(surfaces, JSON.stringify({
+    Kind: 'ioviewer', Format: 2,
+    Scene: {
+      Kind: 'ioscene', Format: 1, Title: 'Two sides',
+      Models: [{ Id: 1, Key: 'model', Name: 'Two sides' }],
+      Geometries: sheets.map(([name, x, z, back, y = 0], i) => {
+        const ring = (height) => [x - 1, y - 1, height, x + 1, y - 1, height, x + 1, y + 1, height, x - 1, y + 1, height];
+        const indices = back ? [0, 2, 1, 0, 3, 2] : [0, 1, 2, 0, 2, 3];
+        if (name === 'Blue closed') return { Id: i + 1, Topology: 0, Vertices: [...ring(z), ...ring(z - 1)],
+          Indices: [...indices, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5, 2, 3, 7, 2, 7, 6, 3, 0, 4, 3, 4, 7] };
+        return { Id: i + 1, Topology: 0, Vertices: ring(z), Indices: indices, Normals: [0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1] };
+      }),
+      Elements: sheets.map(([Name], i) => ({ Id: i + 1, ModelId: 1, Kind: 0, Name, Category: 'Walls', TypeName: 'Sheet', LevelId: 1, PropertySetIds: [] })),
+      Instances: sheets.map(([Name], i) => ({ ElementId: i + 1, GeometryId: i + 1, Name,
+        Color: Name.startsWith('Red') ? [230, 0, 0, 255] : [0, 0, 230, 255] })),
+      Grids: [], Viewpoints: [], Schedules: [], ClashTests: [],
+    },
+    SectionPlanes: [], HiddenModelKeys: [],
+  }));
   for (const [name, input, ...args] of [
     ['review', join(generated, 'bcf-model.json'), '--bcf', join(fixturesDir, '../bcf/review.bcfzip')],
     ['textures', join(fixturesDir, 'textured.json')],
     ['measure', repeated],
+    ['surfaces', surfaces],
   ]) {
     const source = join(folder, `${name}.ivmesh`);
     execFileSync('dotnet', [cli, input, '-o', source, ...args], { stdio: 'pipe' });
@@ -37,7 +69,8 @@ test.beforeAll(async () => {
 test.afterAll(async () => {
   if (!folder) return;
   await rm(join(folder, 'repeated.json'), { force: true });
-  for (const name of ['review', 'textures', 'measure']) {
+  await rm(join(folder, 'surfaces.json'), { force: true });
+  for (const name of ['review', 'textures', 'measure', 'surfaces']) {
     await rm(join(folder, `${name}.ivmesh`), { force: true });
     for (const file of ['meshes.bin', 'shapes.bin', 'manifest.json', 'elements.bin']) await rm(join(folder, name, file), { force: true });
     await rmdir(join(folder, name)).catch((error) => { if (error.code !== 'ENOENT') throw error; });
@@ -210,6 +243,114 @@ test('stream textures retain UVs and the standard display toolbar controls their
     await page.locator('.ioviewer-opacity-slider').fill('40');
     await frame(page);
     expect(await sample(page, [640, 400])).not.toEqual(opaque);
+  });
+});
+
+function surfacePoints(page, positions) {
+  // Straight down in orthographic projection, so coplanar faces have identical depth.
+  return page.evaluate((positions) => {
+    const { controls, manifest } = window.__ioviewerMeshLod;
+    const local = (x, y, z) => controls.target.clone().set(x, y, z).sub(controls.target.clone().fromArray(manifest.origin));
+    controls.setProjection('orthographic');
+    controls.restoreViewCamera({ position: local(0, 0, 14).toArray(), target: local(0, 0, 0).toArray(), up: [0, 1, 0] });
+    controls.camera.updateMatrixWorld();
+    return positions.map(([x, y]) => {
+      const p = local(x + 0.3, y + 0.2, 0).project(controls.camera);
+      return [(p.x + 1) * innerWidth / 2, (1 - p.y) * innerHeight / 2];
+    });
+  }, positions);
+}
+
+test('stream overlapping sheets show and select the nearer one, or the later one in one plane', async ({ page }) => {
+  await withViewer(page, 'surfaces', async () => {
+    const points = await surfacePoints(page, [-6, -2, 2, 6].map((x) => [x, 0]));
+    const shownRed = [true, true, false, true];
+    const colors = async () => {
+      await frame(page);
+      const values = [];
+      for (const point of points) values.push(await sample(page, point));
+      return values;
+    };
+    const check = async () => {
+      (await colors()).forEach(([red, , blue], i) => {
+        expect(shownRed[i] ? red - blue : blue - red, `place ${i}`).toBeGreaterThan(60);
+      });
+    };
+    await check();
+    for (const [i, name] of ['Red A', 'Red B', 'Blue C', 'Red D'].entries()) {
+      await page.mouse.click(...points[i]);
+      await expect(page.locator('#ioviewer-properties')).toContainText(name);
+    }
+    await page.evaluate(() => window.__ioviewerMeshLod.selection.clear());
+    const opaque = await colors();
+    await tool(page, 'opacity').click();
+    const slider = page.locator('.ioviewer-opacity-slider');
+    await slider.fill('98');
+    await check();
+    // One sheet alone at half opacity is half its color and half the background.
+    await page.evaluate(() => {
+      const { scene, manifest } = window.__ioviewerMeshLod;
+      scene.setVisible(manifest.elements.flatMap((e, i) => e.name.startsWith('Blue') ? [i] : []), false);
+    });
+    await slider.fill('50');
+    const background = [31, 34, 40];
+    (await colors()).forEach((color, i) => color.forEach((value, channel) => {
+      if (shownRed[i]) expect(Math.abs(value - (opaque[i][channel] + background[channel]) / 2)).toBeLessThanOrEqual(3);
+    }));
+  });
+});
+
+test('stream transparency counts the same layers in either submission order', async ({ page }) => {
+  await withViewer(page, 'surfaces', async () => {
+    const points = await surfacePoints(page, [[-4, 3], [0, 3]]);
+    await frame(page);
+    const opaque = await sample(page, points[0]);
+    expect(opaque[0] - opaque[2]).toBeGreaterThan(60);
+    await tool(page, 'opacity').click();
+    const slider = page.locator('.ioviewer-opacity-slider');
+    for (const percent of [50, 98]) {
+      await slider.fill(String(percent));
+      await frame(page);
+      const nearFirst = await sample(page, points[0]);
+      const farFirst = await sample(page, points[1]);
+      expect(nearFirst, `at ${percent}% opacity`).toEqual(farFirst);
+      if (percent === 50) expect(nearFirst[0]).toBeGreaterThan((opaque[0] + 31) / 2 + 10);
+    }
+  });
+});
+
+test('stream picking agrees with the visible opaque face across draw groups in one leaf', async ({ page }) => {
+  await withViewer(page, 'surfaces', async () => {
+    const [point] = await surfacePoints(page, [[4, 3]]);
+    const groups = await page.evaluate(() => {
+      const { manifest } = window.__ioviewerMeshLod;
+      const [leaf] = manifest.pages;
+      return { pages: manifest.pages.length, closed: leaf.groups.map((group) => group.closed ?? false) };
+    });
+    expect(groups).toEqual({ pages: 1, closed: [false, true] });
+    await frame(page);
+    const [red, , blue] = await sample(page, point);
+    expect(blue - red).toBeGreaterThan(60);
+    await page.mouse.click(...point);
+    await expect(page.locator('#ioviewer-properties')).toContainText('Blue closed');
+  });
+});
+
+test('stream surfaces are drawn from behind as well', async ({ page }) => {
+  await withViewer(page, 'textures', async () => {
+    // From the axis of the open pipe only the inner side of its wall is in view.
+    await page.evaluate(() => {
+      const { manifest, controls } = window.__ioviewerMeshLod;
+      const eye = controls.target.clone().set(0, 0, 1.5).sub(controls.target.clone().fromArray(manifest.origin));
+      controls.restoreViewCamera({ position: eye.toArray(), target: eye.clone().add(controls.target.clone().set(0, -1, 0)).toArray(),
+        up: [0, 0, 1] });
+    });
+    await frame(page);
+    const background = [31, 34, 40];
+    await expect.poll(async () => {
+      const wall = await sample(page, [640, 400]);
+      return Math.min(...wall.map((value, i) => value - background[i]));
+    }).toBeGreaterThan(20);
   });
 });
 

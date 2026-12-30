@@ -149,14 +149,30 @@ async function start(manifest, context) {
       material.transparent = transparent;
       material.needsUpdate = true;
     }
-    material.depthWrite = !material.transparent;
+    const { pass } = material.userData;
+    material.depthWrite = pass === 'depth' || !transparent;
+    material.visible = pass === 'surface' || transparent;
   }
   function updateMaterials() {
     for (const material of appearances.values()) configureMaterial(material);
     requestFrame();
   }
-  function materialFor(tagged, blended, textureId, placed) {
-    const key = `${scene.mode}-${tagged}-${blended}-${textureId}-${placed}`;
+  // Blend every layer against opaque depth, then find the nearest transparent depth without writing color.
+  // The final blend is restricted to that depth, so farther layers cannot get counted twice by arriving first.
+  // The alphas a/(1+a) and a*a together give a single layer exactly a.
+  function splitAlpha(material, nearest) {
+    const compile = material.onBeforeCompile, key = material.customProgramCacheKey();
+    const alpha = nearest ? 'if (gl_FragColor.a <= 0.0) discard;\ngl_FragColor.a *= gl_FragColor.a;'
+      : 'gl_FragColor.a /= 1.0 + gl_FragColor.a;';
+    material.customProgramCacheKey = () => `${key}-nearest-${nearest}`;
+    material.onBeforeCompile = (shader, renderer) => {
+      compile.call(material, shader, renderer);
+      shader.fragmentShader = shader.fragmentShader.replace('#include <dithering_fragment>',
+        `#include <dithering_fragment>\n#ifndef OPAQUE\n${alpha}\n#endif`);
+    };
+  }
+  function materialFor(tagged, blended, textureId, placed, pass) {
+    const key = `${scene.mode}-${tagged}-${blended}-${textureId}-${placed}-${pass}`;
     let material = appearances.get(key);
     if (material) return material;
     const white = scene.mode === 'white';
@@ -173,22 +189,33 @@ async function start(manifest, context) {
       }
       map = textures.get(textureId);
     }
-    material = new THREE.MeshLambertMaterial({ vertexColors: placed || tagged || !white, color: white && !tagged && !placed ? 0xfafafa : 0xffffff,
-      wireframe: scene.mode === 'wireframe', map });
-    material.userData.blended = blended;
+    // Source faces may be wound either way or be open sheets (tree crowns): draw both sides, as the standalone viewer does.
+    // Each pass draws both windings together; transparent depth is resolved explicitly.
+    material = new THREE.MeshLambertMaterial({ side: THREE.DoubleSide, forceSinglePass: true,
+      vertexColors: placed || tagged || !white, color: white && !tagged && !placed ? 0xfafafa : 0xffffff,
+      wireframe: scene.mode === 'wireframe', map, colorWrite: pass !== 'depth',
+      blending: pass === 'depth' ? THREE.NoBlending : THREE.NormalBlending,
+      depthFunc: pass === 'top' ? THREE.EqualDepth : THREE.LessEqualDepth });
+    Object.assign(material.userData, { blended, pass });
     if (placed || tagged) scene.patchMaterial(material, { white, placed, tagged });
+    splitAlpha(material, pass !== 'surface');
     configureMaterial(material);
     appearances.set(key, material);
     return material;
   }
   function style(node, item) {
     if (item.mode === scene.mode) return;
-    let start = 0;
-    item.mesh.material = item.groups.map((group) => {
-      const blended = start >= node.opaque;
-      start += group.count;
-      return materialFor(!!node.pick, blended, group.texture, !!node.template);
-    });
+    const materials = (pass) => {
+      let start = 0;
+      return item.groups.map((group) => {
+        const blended = start >= node.opaque;
+        start += group.count;
+        return materialFor(!!node.pick, blended, group.texture, !!node.template, pass);
+      });
+    };
+    item.mesh.material = materials('surface');
+    item.depth.material = materials('depth');
+    item.top.material = materials('top');
     item.mode = scene.mode;
   }
   scene.root.addEventListener('change', (event) => {
@@ -284,7 +311,13 @@ async function start(manifest, context) {
     const groups = node.groups ?? [node.opaque, node.indices - node.opaque].filter(Boolean).map((count) => ({ count }));
     let at = 0;
     groups.forEach(({ count }, index) => { geometry.addGroup(at, count, index); at += count; });
-    const item = { mesh: new THREE.Mesh(geometry, warming), groups, used: performance.now(), ready };
+    const item = { mesh: new THREE.Mesh(geometry, warming), depth: new THREE.Mesh(geometry, warming), top: new THREE.Mesh(geometry, warming),
+      groups, used: performance.now(), ready };
+    // Complete the two transparent passes after every page's first draw and before the tool overlays.
+    item.depth.renderOrder = 1;
+    item.top.renderOrder = 2;
+    item.depth.visible = item.top.visible = false;
+    item.mesh.add(item.depth, item.top);
     geometry.boundingSphere = node.box.getBoundingSphere(new THREE.Sphere());
     if (node.shift) {
       item.mesh.position.fromArray(node.shift);
@@ -440,7 +473,10 @@ async function start(manifest, context) {
     function draw(node) {
       cut.add(node);
       instanced += node.count ?? 0;
-      style(node, resident.get(node));
+      const item = resident.get(node);
+      style(node, item);
+      // Opaque groups never enter the extra passes.
+      item.depth.visible = item.top.visible = item.top.material.some((material) => material.visible);
       if (!node.children.length) exact++;
       if (profile?.coarseMetrics && node.children.length) {
         const error = projectedError(node);

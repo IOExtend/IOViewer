@@ -37,6 +37,10 @@ API between minor releases.
 
 ### Fixed
 
+- The streaming viewer draws both sides of a surface, as the standalone page does. Open sheets such as tree crowns, and faces
+  wound away from the camera, were invisible from behind. Selection and measurement hit them from behind as well, and of
+  two faces in one plane they take the later one, which is the one drawn. The nearer of two transparent faces stays on
+  top, whichever way they are wound.
 - Reject an invalid or not-yet-defined OBJ position index in a face, line or point record instead of silently emitting partial geometry or accepting forward references in the same object. Optional unusable corner normals retain the position-only fallback.
 
 - `JsonViewerImporter.Load` rejects a file whose `Kind` holds bytes that are not UTF-8 with `InvalidDataException`, as it
