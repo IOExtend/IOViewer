@@ -214,6 +214,37 @@ public sealed class FederatedCliTests : IDisposable
             .Select((v, i) => v.GetDouble() + offset[i]));
     }
 
+    [Theory]
+    [InlineData(1e20, 90)]
+    [InlineData(-1e20, -90)]
+    public void Export_PreservesEquivalentAnnotationDirectionsAfterPlacement(double rotation, int yaw)
+    {
+        var host = Save("host", Model("Host"));
+        var added = Model("Added");
+        double wrapped = Math.Atan2(Math.Sin(rotation), Math.Cos(rotation));
+        added.Annotations.Add(new() { Text = "Large angle", RotationRadians = rotation });
+        added.Annotations.Add(new() { Text = "Wrapped angle", RotationRadians = wrapped });
+        string source = Save("added", added);
+        string output = Path.Combine(_scratch.FullName, "angles.html");
+        string snapshot = Path.Combine(_scratch.FullName, "angles.json");
+        Assert.Equal(0, Program.Main([host, "--add", source, "--placement", FormattableString.Invariant($"1,2,3,{yaw}"),
+            "-o", output, "--json", snapshot]));
+
+        double expected = wrapped + yaw * (Math.PI / 180);
+        var saved = JsonViewerImporter.Load(snapshot);
+        var meta = ViewerHtml.Parse(File.ReadAllText(output)).Meta.GetProperty("annotations").EnumerateArray().ToArray();
+        Assert.Equal(2, saved.Annotations.Count);
+        Assert.Equal(2, meta.Length);
+        for (int i = 0; i < saved.Annotations.Count; i++)
+        {
+            foreach (double angle in new[] { saved.Annotations[i].RotationRadians, meta[i].GetProperty("rotation").GetDouble() })
+            {
+                Assert.Equal(Math.Cos(expected), Math.Cos(angle), 12);
+                Assert.Equal(Math.Sin(expected), Math.Sin(angle), 12);
+            }
+        }
+    }
+
     [Fact]
     public void Export_ReappendingSnapshotRemapsExplicitAnnotationModelKeys()
     {
