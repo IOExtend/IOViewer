@@ -14,8 +14,11 @@ export function mountLinks({ shell, files, elements, scene }) {
       (e.link != null && (e.link === file.name || e.link === file.path) ? [i] : [])),
     input: el('input'),
   }));
-  const apply = () => scene.replaceLayerHidden('links',
-    links.flatMap(({ input, members }) => input.checked ? [] : members));
+  const apply = () => {
+    scene.setHiddenAnnotationModels?.(links.filter(({ input, file }) => !input.checked && file.annotationCount > 0)
+      .map(({ file }) => file.key));
+    scene.replaceLayerHidden('links', links.flatMap(({ input, members }) => input.checked ? [] : members));
+  };
 
   shell.registerPanel('links', {
     icon: icons.links,
@@ -29,8 +32,8 @@ export function mountLinks({ shell, files, elements, scene }) {
         row.setAttribute('title', `${name} (${link.file.path ?? ''})`);
         const { input } = link;
         input.type = 'checkbox';
-        input.checked = link.members.length === 0 || link.file.visible !== false;
-        input.disabled = link.members.length === 0;
+        input.disabled = link.members.length === 0 && !(link.file.annotationCount > 0);
+        input.checked = input.disabled || link.file.visible !== false;
         input.addEventListener('change', apply);
         row.append(input, el('span', 'ioviewer-row-name', name), el('span', 'ioviewer-row-count', String(link.members.length)));
         list.append(row);
