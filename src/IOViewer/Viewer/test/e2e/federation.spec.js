@@ -60,21 +60,23 @@ test('placed sources keep independent visibility, properties and geometry in one
   expect(network).toEqual([]);
 });
 
+function annotationSource(dir, name, annotations, hasElement = true) {
+  const file = path.join(dir, name + '.json');
+  const scene = {
+    Kind: 'ioscene', Format: 1, Title: name,
+    Models: [{ Id: 1, Key: 'fixture', Name: name }],
+    Elements: hasElement ? [{ Id: 1, Name: name, ModelId: 1 }] : [],
+    Geometries: hasElement ? [{ Id: 1, Vertices: [0, 0, 0, 1, 0, 0, 0, 1, 0], Indices: [0, 1, 2] }] : [],
+    Instances: hasElement ? [{ ElementId: 1, GeometryId: 1 }] : [],
+  };
+  writeFileSync(file, JSON.stringify({ Kind: 'ioviewer', Format: 2, Scene: scene, Annotations: annotations }));
+  return file;
+}
+
 test('linked files independently hide free labels, including an annotation-only model', async ({ page }, testInfo) => {
   const dir = testInfo.outputPath('annotation-federation');
   mkdirSync(dir, { recursive: true });
-  function source(name, annotations, hasElement = true) {
-    const file = path.join(dir, name + '.json');
-    const scene = {
-      Kind: 'ioscene', Format: 1, Title: name,
-      Models: [{ Id: 1, Key: 'fixture', Name: name }],
-      Elements: hasElement ? [{ Id: 1, Name: name, ModelId: 1 }] : [],
-      Geometries: hasElement ? [{ Id: 1, Vertices: [0, 0, 0, 1, 0, 0, 0, 1, 0], Indices: [0, 1, 2] }] : [],
-      Instances: hasElement ? [{ ElementId: 1, GeometryId: 1 }] : [],
-    };
-    writeFileSync(file, JSON.stringify({ Kind: 'ioviewer', Format: 2, Scene: scene, Annotations: annotations }));
-    return file;
-  }
+  const source = (name, annotations, hasElement) => annotationSource(dir, name, annotations, hasElement);
   const label = (Text, y, ElementId) => ({ Text, Position: [0, y, 0], Height: 1, ElementId });
   const host = source('Host', [label('HOST', 0)]);
   const added = source('Added', [label('OWNED', 0, 1), label('FREE', 2), label('ORPHAN', 4, 42)]);
@@ -110,7 +112,27 @@ test('linked files independently hide free labels, including an annotation-only 
   const addedCheck = links.getByRole('checkbox', { name: /^Added/ });
   const emptyCheck = links.getByRole('checkbox', { name: /^Empty/ });
 
+  await page.evaluate(() => {
+    const { scene } = window.__ioviewer;
+    window.linkChanges = [];
+    scene.root.addEventListener('change', event => {
+      if (event.detail.kind === 'visibility')
+        window.linkChanges.push({
+          elements: [0, 1].map(i => scene.isVisible(i)),
+          labels: Array.from({ length: 5 }, (_, i) => scene.isAnnotationVisible(i)),
+        });
+    });
+  });
+  const changes = () => page.evaluate(() => window.linkChanges.splice(0));
+
+  // The annotation-only checkbox needs a visibility notification even with no hidden element layer.
+  await emptyCheck.uncheck();
+  expect(await changes()).toEqual([{ elements: [true, true], labels: [true, true, true, true, false] }]);
+  await emptyCheck.check();
+  expect(await changes()).toEqual([{ elements: [true, true], labels: [true, true, true, true, true] }]);
+
   await addedCheck.uncheck();
+  expect(await changes()).toEqual([{ elements: [true, false], labels: [true, false, false, false, true] }]);
   await expect.poll(labels).toEqual(['HOST', 'EMPTY']);
   expect(await elements()).toEqual([true, false]);
   await page.evaluate(() => window.__ioviewer.scene.showAll());
@@ -130,4 +152,34 @@ test('linked files independently hide free labels, including an annotation-only 
   await expect.poll(labels).toEqual(['OWNED', 'FREE', 'ORPHAN', 'EMPTY']);
   expect(errors).toEqual([]);
   expect(network).toEqual([]);
+});
+
+test('placed equivalent large and wrapped annotation angles have the same drawn baseline', async ({ page }, testInfo) => {
+  const dir = testInfo.outputPath('annotation-angle');
+  mkdirSync(dir, { recursive: true });
+  const angle = 1e20;
+  const host = annotationSource(dir, 'Host', []);
+  const added = annotationSource(dir, 'Added', [
+    { Text: 'LARGE', Position: [0, 0, 0], Height: 1, RotationRadians: angle },
+    { Text: 'WRAPPED', Position: [0, 0, 0], Height: 1, RotationRadians: Math.atan2(Math.sin(angle), Math.cos(angle)) },
+  ]);
+  const html = path.join(dir, 'placed.html');
+  const cli = path.resolve(viewerDir, '../../IOViewer.Cli/bin/Release/net10.0/IOViewer.Cli.dll');
+  execFileSync('dotnet', [cli, host, '--add', added, '--placement', '6,0,0,90', '-o', html], { stdio: 'pipe' });
+  await page.addInitScript(() => {
+    window.baselines = {};
+    const { fillText } = CanvasRenderingContext2D.prototype;
+    CanvasRenderingContext2D.prototype.fillText = function (text, ...args) {
+      if (this.canvas.classList.contains('ioviewer-annotations')) {
+        const { a, b } = this.getTransform();
+        window.baselines[text] = Math.atan2(b, a);
+      }
+      return fillText.call(this, text, ...args);
+    };
+  });
+  await page.goto(pathToFileURL(html).href);
+  await page.evaluate(() => window.__ioviewer.ready);
+  await expect.poll(() => page.evaluate(() => Object.keys(window.baselines).sort())).toEqual(['LARGE', 'WRAPPED']);
+  const delta = await page.evaluate(() => window.baselines.LARGE - window.baselines.WRAPPED);
+  expect(Math.abs(Math.atan2(Math.sin(delta), Math.cos(delta)))).toBeLessThan(1e-7);
 });
