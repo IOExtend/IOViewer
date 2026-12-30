@@ -1226,6 +1226,7 @@ internal sealed class ViewerPayloadWriter
                 w.WriteNumber("width", a.Width);
                 w.WriteNumber("attachment", a.Attachment);
                 w.WriteNumber("element", a.Element);
+                if (a.ModelKey is not null) w.WriteString("modelKey", a.ModelKey);
                 if (!string.IsNullOrEmpty(a.SheetKey)) w.WriteString("sheet", a.SheetKey);
                 if (a.Color is { } c)
                 {
@@ -1607,6 +1608,7 @@ internal sealed class ViewerPayloadWriter
         var members = _scene.Elements.Select((element, index) => (element.ModelId, index))
             .Where(member => _firstListedModel == 0 || member.ModelId != host)
             .ToLookup(member => member.ModelId, member => member.index);
+        var annotationCounts = _annotations.Where(a => a.ModelKey is not null).ToLookup(a => a.ModelKey, StringComparer.Ordinal);
         var listed = _scene.Models.Skip(_firstListedModel);
         var repeatedNames = _firstListedModel == 0
             ? listed.GroupBy(model => model.Name).Where(group => group.Skip(1).Any()).Select(group => group.Key).ToHashSet()
@@ -1620,6 +1622,8 @@ internal sealed class ViewerPayloadWriter
             w.WriteString("path", model.Path ?? string.Empty);
             w.WriteBoolean("visible", !_hiddenModels.Contains(model.Key));
             WriteIndices(w, "members", members[model.Id]);
+            int annotationCount = annotationCounts[model.Key].Count();
+            if (annotationCount > 0) w.WriteNumber("annotationCount", annotationCount);
             w.WriteEndObject();
         }
         w.WriteEndArray();
@@ -1724,14 +1728,17 @@ internal sealed class ViewerPayloadWriter
 
     private void BuildAnnotations(List<ViewerAnnotation> annotations, Dictionary<long, int> elementIndex)
     {
+        var modelKeys = _scene.Models.Select(m => m.Key).ToHashSet(StringComparer.Ordinal);
         foreach (var a in annotations)
         {
             if (a is null || string.IsNullOrWhiteSpace(a.Text)) continue;
+            if (a.ModelKey is { } key && !modelKeys.Contains(key))
+                throw new InvalidDataException("An annotation references an unknown model.");
             var pos = a.Position - _rtcOffset;
             if (!IsFinite(pos) || !double.IsFinite(a.Height) || a.Height <= 0 || !double.IsFinite(a.RotationRadians) || !double.IsFinite(a.Width))
                 throw new InvalidDataException("A viewer annotation needs finite coordinates, rotation, width and positive height.");
             int el = a.ElementId is long id && elementIndex.TryGetValue(id, out int idx) ? idx : -1;
-            _annotations.Add(new PreparedAnnotation(a.Text, pos, a.Height, a.RotationRadians, Math.Max(0, a.Width), a.Attachment, el, a.SheetKey, a.Color));
+            _annotations.Add(new PreparedAnnotation(a.Text, pos, a.Height, a.RotationRadians, Math.Max(0, a.Width), a.Attachment, el, a.SheetKey, a.Color, a.ModelKey));
         }
     }
 
@@ -1751,7 +1758,7 @@ internal sealed class ViewerPayloadWriter
     }
 
     private sealed record PreparedAnnotation(string Text, Vector3d Position, double Height, double Rotation, double Width,
-        int Attachment, int Element, string? SheetKey, RgbaColor? Color);
+        int Attachment, int Element, string? SheetKey, RgbaColor? Color, string? ModelKey);
 
     private sealed record PreparedSheet(string Key, string Name, bool IsModelSpace, bool Is2D,
         string? Background, BoundingBox3d? PaperBounds, List<int> ElementIndices);
