@@ -1,5 +1,7 @@
 import { test, expect } from '@playwright/test';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { viewerDir } from './global-setup.js';
 
@@ -54,6 +56,78 @@ test('placed sources keep independent visibility, properties and geometry in one
   const properties = page.locator('#ioviewer-properties');
   await expect(properties).toContainText('Discipline');
   await expect(properties.getByText('Services', { exact: true })).toBeVisible();
+  expect(errors).toEqual([]);
+  expect(network).toEqual([]);
+});
+
+test('linked files independently hide free labels, including an annotation-only model', async ({ page }, testInfo) => {
+  const dir = testInfo.outputPath('annotation-federation');
+  mkdirSync(dir, { recursive: true });
+  function source(name, annotations, hasElement = true) {
+    const file = path.join(dir, name + '.json');
+    const scene = {
+      Kind: 'ioscene', Format: 1, Title: name,
+      Models: [{ Id: 1, Key: 'fixture', Name: name }],
+      Elements: hasElement ? [{ Id: 1, Name: name, ModelId: 1 }] : [],
+      Geometries: hasElement ? [{ Id: 1, Vertices: [0, 0, 0, 1, 0, 0, 0, 1, 0], Indices: [0, 1, 2] }] : [],
+      Instances: hasElement ? [{ ElementId: 1, GeometryId: 1 }] : [],
+    };
+    writeFileSync(file, JSON.stringify({ Kind: 'ioviewer', Format: 2, Scene: scene, Annotations: annotations }));
+    return file;
+  }
+  const label = (Text, y, ElementId) => ({ Text, Position: [0, y, 0], Height: 1, ElementId });
+  const host = source('Host', [label('HOST', 0)]);
+  const added = source('Added', [label('OWNED', 0, 1), label('FREE', 2), label('ORPHAN', 4, 42)]);
+  const empty = source('Empty', [label('EMPTY', 0)], false);
+  const html = path.join(dir, 'federated.html');
+  const cli = path.resolve(viewerDir, '../../IOViewer.Cli/bin/Release/net10.0/IOViewer.Cli.dll');
+  execFileSync('dotnet', [cli, host, '--add', added, '--placement', '6,0,0,0',
+    '--add', empty, '--placement', '12,0,0,0', '-o', html], { stdio: 'pipe' });
+
+  await page.addInitScript(() => {
+    window.drawnLabels = [];
+    const { clearRect, fillText } = CanvasRenderingContext2D.prototype;
+    CanvasRenderingContext2D.prototype.clearRect = function (...args) {
+      if (this.canvas.classList.contains('ioviewer-annotations')) window.drawnLabels = [];
+      return clearRect.call(this, ...args);
+    };
+    CanvasRenderingContext2D.prototype.fillText = function (...args) {
+      if (this.canvas.classList.contains('ioviewer-annotations')) window.drawnLabels.push(args[0]);
+      return fillText.call(this, ...args);
+    };
+  });
+  const errors = [], network = [];
+  page.on('pageerror', error => errors.push(error.message));
+  page.on('request', request => { if (/^https?:/.test(request.url())) network.push(request.url()); });
+  await page.goto(pathToFileURL(html).href);
+  await page.evaluate(() => window.__ioviewer.ready);
+  const labels = () => page.evaluate(() => window.drawnLabels);
+  const elements = () => page.evaluate(() => [0, 1].map(i => window.__ioviewer.scene.isVisible(i)));
+  await expect.poll(labels).toEqual(['HOST', 'OWNED', 'FREE', 'ORPHAN', 'EMPTY']);
+  await page.locator('.ioviewer-rail-button[data-panel="links"]').click();
+  const links = page.locator('.ioviewer-side-panel[data-panel="links"]');
+  const hostCheck = links.getByRole('checkbox', { name: /^Host/ });
+  const addedCheck = links.getByRole('checkbox', { name: /^Added/ });
+  const emptyCheck = links.getByRole('checkbox', { name: /^Empty/ });
+
+  await addedCheck.uncheck();
+  await expect.poll(labels).toEqual(['HOST', 'EMPTY']);
+  expect(await elements()).toEqual([true, false]);
+  await page.evaluate(() => window.__ioviewer.scene.showAll());
+  await expect.poll(labels).toEqual(['HOST', 'EMPTY']);
+  await emptyCheck.uncheck();
+  await expect.poll(labels).toEqual(['HOST']);
+  expect(await page.evaluate(() => window.__ioviewer.scene.visibleBox().max.x
+    + JSON.parse(document.getElementById('ioviewer-meta').textContent).rtcOffset[0])).toBeLessThan(6);
+  await hostCheck.uncheck();
+  await expect.poll(labels).toEqual([]);
+  await addedCheck.check();
+  await expect.poll(labels).toEqual(['OWNED', 'FREE', 'ORPHAN']);
+  expect(await elements()).toEqual([false, true]);
+  await emptyCheck.focus();
+  await page.keyboard.press('Space');
+  await expect(emptyCheck).toBeChecked();
+  await expect.poll(labels).toEqual(['OWNED', 'FREE', 'ORPHAN', 'EMPTY']);
   expect(errors).toEqual([]);
   expect(network).toEqual([]);
 });
