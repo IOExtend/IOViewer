@@ -193,6 +193,8 @@ public sealed class FederatedCliTests : IDisposable
         Assert.Equal(new Vector3d(5, 24, 9), merged.Annotations[3].Position);
         Assert.Null(merged.Annotations[3].ElementId);
         Assert.Null(merged.Annotations[4].ElementId);
+        Assert.Equal([null, "model", null, "model#2", "model#2", null, "model#3", "model#3"],
+            merged.Annotations.Select(a => a.ModelKey));
         var repeated = merged.Annotations[5];
         Assert.Equal(merged.Scene.Elements[4].Id, repeated.ElementId);
         Assert.Equal(new Vector3d(-7, -2, 4), repeated.Position);
@@ -203,9 +205,40 @@ public sealed class FederatedCliTests : IDisposable
         Assert.Equal(8, entries.Length);
         Assert.Equal([0, -1, 2, -1, -1, 4, -1, -1],
             entries.Select(a => a.GetProperty("element").GetInt32()));
+        Assert.Equal([null, "model", null, "model#2", "model#2", null, "model#3", "model#3"],
+            entries.Select(a => a.TryGetProperty("modelKey", out var key) ? key.GetString() : null));
+        Assert.Equal([1, 2, 2], view.Meta.GetProperty("linkedFiles").EnumerateArray()
+            .Select(file => file.GetProperty("annotationCount").GetInt32()));
         var offset = view.Meta.GetProperty("rtcOffset").EnumerateArray().Select(v => v.GetDouble()).ToArray();
         Assert.Equal([7d, 22, 7], entries[2].GetProperty("position").EnumerateArray()
             .Select((v, i) => v.GetDouble() + offset[i]));
+    }
+
+    [Fact]
+    public void Export_ReappendingSnapshotRemapsExplicitAnnotationModelKeys()
+    {
+        var host = Save("host", Model("Host"));
+        var multi = Model("Source");
+        multi.Scene.Models.Add(new() { Id = 2, Key = "model#2", Name = "Labels only" });
+        multi.Annotations.Add(new() { Text = "Labels only", ModelKey = "model#2" });
+        multi.Annotations.Add(new() { Text = "Source host" });
+        var source = Save("multi", multi);
+        var output = Path.Combine(_scratch.FullName, "combined.html");
+        var snapshot = Path.Combine(_scratch.FullName, "combined.json");
+        Assert.Equal(0, Program.Main([host, "--add", source, "--placement", "0,0,0,0", "-o", output, "--json", snapshot]));
+        var combined = JsonViewerImporter.Load(snapshot);
+        Assert.Equal(["model", "model#3", "model#2"], combined.Scene.Models.Select(m => m.Key));
+        Assert.Equal(["model#2", "model#3"], combined.Annotations.Select(a => a.ModelKey));
+
+        var nested = Path.Combine(_scratch.FullName, "nested.html");
+        Assert.Equal(0, Program.Main([host, "--add", snapshot, "--placement", "1,2,3,90", "-o", nested]));
+        var view = ViewerHtml.Parse(File.ReadAllText(nested));
+        var models = view.Meta.GetProperty("linkedFiles").EnumerateArray().ToArray();
+        var entries = view.Meta.GetProperty("annotations").EnumerateArray().ToArray();
+        Assert.Equal(models[3].GetProperty("key").GetString(), entries[0].GetProperty("modelKey").GetString());
+        Assert.Equal(models[2].GetProperty("key").GetString(), entries[1].GetProperty("modelKey").GetString());
+        Assert.Empty(models[3].GetProperty("members").EnumerateArray());
+        Assert.Equal(1, models[3].GetProperty("annotationCount").GetInt32());
     }
 
     [Fact]
