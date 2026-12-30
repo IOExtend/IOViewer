@@ -136,12 +136,17 @@ internal static class SceneFederation
             string? modelKey = annotation.ModelKey ?? (ownerId is null ? sourceHost : null);
             if (modelKey is not null && !modelKeys.ContainsKey(modelKey))
                 throw new InvalidDataException("An annotation references an unknown model.");
+            // Reduce large angles using the stored direction, not a rounded multiple of 2π.
+            // Otherwise a small placement rotation can disappear when added to a large angle.
+            double annotationRotation = annotation.RotationRadians;
+            if (yawRadians != 0 && Math.Abs(annotationRotation) > Math.Tau)
+                annotationRotation = Math.Atan2(Math.Sin(annotationRotation), Math.Cos(annotationRotation));
             target.Annotations.Add(new ViewerAnnotation
             {
                 Text = annotation.Text,
                 Position = placement.Apply(annotation.Position),
                 Height = annotation.Height,
-                RotationRadians = annotation.RotationRadians + yawRadians,
+                RotationRadians = annotationRotation + yawRadians,
                 Width = annotation.Width,
                 Attachment = annotation.Attachment,
                 Color = annotation.Color,
