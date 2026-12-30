@@ -12,7 +12,7 @@
     "pack-clusters": "node pack-clusters.js"
   },
   "dependencies": {
-    "three": "0.186.1"
+    "three": "0.188.0"
   },
   "devDependencies": {
     "@playwright/test": "1.66.1",
