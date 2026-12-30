@@ -71,6 +71,20 @@ internal static class SceneFederation
         var rotation = placement with { Translation = Vector3d.Zero };
 
         var keys = to.Models.Select(m => m.Key).ToHashSet(StringComparer.Ordinal);
+        if (target.Annotations.Count > 0)
+        {
+            var targetElementIds = to.Elements.Select(e => e.Id).ToHashSet();
+            foreach (var annotation in target.Annotations)
+            {
+                if (annotation is null) continue;
+                if (annotation.ModelKey is { } key && !keys.Contains(key))
+                    throw new InvalidDataException("An annotation references an unknown model.");
+                // The first input supplies the default model for labels without an explicit association.
+                if (annotation.ModelKey is null && string.IsNullOrEmpty(annotation.SheetKey)
+                    && (annotation.ElementId is not long owner || !targetElementIds.Contains(owner)))
+                    annotation.ModelKey = to.Models[0].Key;
+            }
+        }
         target.HiddenModelKeys.RemoveAll(key => !keys.Contains(key) || (!target.ShowHostInModelList && key == to.Models[0].Key));
         keys.UnionWith(targetViews.SelectMany(s => s?.HiddenModelKeys ?? []));
         var reservedKeys = from.Models.Select(m => m.Key).ToHashSet(StringComparer.Ordinal);
@@ -118,6 +132,10 @@ internal static class SceneFederation
         {
             // The federation does not combine paper-layout selectors. Keep labels which are not tied to a sheet.
             if (annotation is null || !string.IsNullOrEmpty(annotation.SheetKey)) continue;
+            long? ownerId = annotation.ElementId is long owner && sourceElements.ContainsKey(owner) ? elementIds[owner] : null;
+            string? modelKey = annotation.ModelKey ?? (ownerId is null ? sourceHost : null);
+            if (modelKey is not null && !modelKeys.ContainsKey(modelKey))
+                throw new InvalidDataException("An annotation references an unknown model.");
             target.Annotations.Add(new ViewerAnnotation
             {
                 Text = annotation.Text,
@@ -128,7 +146,8 @@ internal static class SceneFederation
                 Attachment = annotation.Attachment,
                 Color = annotation.Color,
                 // Like standalone export, an unresolved owner leaves the annotation unattached.
-                ElementId = annotation.ElementId is long owner && sourceElements.ContainsKey(owner) ? elementIds[owner] : null,
+                ElementId = ownerId,
+                ModelKey = modelKey is null ? null : modelKeys[modelKey],
             });
         }
         foreach (var texture in from.Textures) texture.Id = textureIds[texture.Id];
