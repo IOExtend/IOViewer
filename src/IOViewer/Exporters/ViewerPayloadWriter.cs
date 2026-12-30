@@ -1732,13 +1732,14 @@ internal sealed class ViewerPayloadWriter
         foreach (var a in annotations)
         {
             if (a is null || string.IsNullOrWhiteSpace(a.Text)) continue;
-            if (a.ModelKey is { } key && !modelKeys.Contains(key))
+            int el = a.ElementId is long id && elementIndex.TryGetValue(id, out int idx) ? idx : -1;
+            string? modelKey = el < 0 ? a.ModelKey : null;
+            if (modelKey is { } key && !modelKeys.Contains(key))
                 throw new InvalidDataException("An annotation references an unknown model.");
             var pos = a.Position - _rtcOffset;
             if (!IsFinite(pos) || !double.IsFinite(a.Height) || a.Height <= 0 || !double.IsFinite(a.RotationRadians) || !double.IsFinite(a.Width))
                 throw new InvalidDataException("A viewer annotation needs finite coordinates, rotation, width and positive height.");
-            int el = a.ElementId is long id && elementIndex.TryGetValue(id, out int idx) ? idx : -1;
-            _annotations.Add(new PreparedAnnotation(a.Text, pos, a.Height, a.RotationRadians, Math.Max(0, a.Width), a.Attachment, el, a.SheetKey, a.Color, el < 0 ? a.ModelKey : null));
+            _annotations.Add(new PreparedAnnotation(a.Text, pos, a.Height, a.RotationRadians, Math.Max(0, a.Width), a.Attachment, el, a.SheetKey, a.Color, modelKey));
         }
     }
 
