@@ -154,6 +154,61 @@ public sealed class FederatedCliTests : IDisposable
     }
 
     [Fact]
+    public void Export_KeepsUnscopedAnnotationsWithTheirSourcePlacements()
+    {
+        var primary = Model("Primary");
+        primary.Annotations.Add(new() { Text = "Host label", ElementId = 1, Position = new(1, 2, 3) });
+        primary.Annotations.Add(new() { Text = "Missing host owner", ElementId = 3 });
+        string host = Save("annotated-host", primary);
+
+        var added = Model("Added");
+        added.Annotations.Add(new()
+        {
+            Text = "Added label", ElementId = 1, Position = new(2, 3, 4), RotationRadians = Math.PI / 6,
+            Height = 0.4, Width = 2.5, Attachment = 5, Color = new RgbaColor(80, 120, 160),
+        });
+        added.Annotations.Add(new() { Text = "Free label", Position = new(4, 5, 6) });
+        added.Annotations.Add(new() { Text = "Missing source owner", ElementId = 42 });
+        // An added source's paper layout is not included in the federation.
+        added.Sheets.Add(new() { Key = "layout", Name = "Layout", ElementIds = [2] });
+        added.Annotations.Add(new() { Text = "Paper label", SheetKey = "layout", ElementId = 2 });
+        string addition = Save("annotated-addition", added);
+        string output = Path.Combine(_scratch.FullName, "annotations.html");
+        string snapshot = Path.Combine(_scratch.FullName, "annotations.json");
+
+        Assert.Equal(0, Program.Main([host, "--add", addition, "--placement", "10,20,3,90",
+            "--add", addition, "--placement", "-10,0,0,-90", "-o", output, "--json", snapshot]));
+        var merged = JsonViewerImporter.Load(snapshot);
+        Assert.Equal(8, merged.Annotations.Count);
+        Assert.Equal(new Vector3d(1, 2, 3), merged.Annotations[0].Position);
+        Assert.DoesNotContain(merged.Scene.Elements, e => e.Id == 3);
+        var placed = merged.Annotations[2];
+        Assert.Equal(merged.Scene.Elements[2].Id, placed.ElementId);
+        Assert.Equal(new Vector3d(7, 22, 7), placed.Position);
+        Assert.Equal(2 * Math.PI / 3, placed.RotationRadians, 12);
+        Assert.Equal(0.4, placed.Height);
+        Assert.Equal(2.5, placed.Width);
+        Assert.Equal(5, placed.Attachment);
+        Assert.Equal(new RgbaColor(80, 120, 160), placed.Color);
+        Assert.Equal(new Vector3d(5, 24, 9), merged.Annotations[3].Position);
+        Assert.Null(merged.Annotations[3].ElementId);
+        Assert.Null(merged.Annotations[4].ElementId);
+        var repeated = merged.Annotations[5];
+        Assert.Equal(merged.Scene.Elements[4].Id, repeated.ElementId);
+        Assert.Equal(new Vector3d(-7, -2, 4), repeated.Position);
+        Assert.Equal(-Math.PI / 3, repeated.RotationRadians, 12);
+
+        var view = ViewerHtml.Parse(File.ReadAllText(output));
+        var entries = view.Meta.GetProperty("annotations").EnumerateArray().ToArray();
+        Assert.Equal(8, entries.Length);
+        Assert.Equal([0, -1, 2, -1, -1, 4, -1, -1],
+            entries.Select(a => a.GetProperty("element").GetInt32()));
+        var offset = view.Meta.GetProperty("rtcOffset").EnumerateArray().Select(v => v.GetDouble()).ToArray();
+        Assert.Equal([7d, 22, 7], entries[2].GetProperty("position").EnumerateArray()
+            .Select((v, i) => v.GetDouble() + offset[i]));
+    }
+
+    [Fact]
     public void Export_RepeatedInputKeepsEachPlacementIndependentlyIdentifiable()
     {
         string source = Save("source", Model("Structure"));
