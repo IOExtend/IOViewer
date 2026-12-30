@@ -136,6 +136,7 @@ export class ModelScene {
     this._highlightedElements = [];
     this._elementTints = new Map(); // element -> sRGB bytes [r, g, b]
     this._annotationSheet = null;
+    this._hiddenAnnotationModels = new Set();
     // One object for the life of the model: the picking and section materials hold it.
     this.slotUniforms = { slotInfo: { value: null }, slotState: { value: null } };
     this._load(data);
@@ -435,9 +436,17 @@ export class ModelScene {
     this._annotationSheet = key;
   }
 
+  setHiddenAnnotationModels(keys) {
+    const hidden = new Set(keys);
+    if (hidden.size === this._hiddenAnnotationModels.size && [...hidden].every((key) => this._hiddenAnnotationModels.has(key))) return;
+    this._hiddenAnnotationModels = hidden;
+    this._changed('visibility');
+  }
+
   isAnnotationVisible(index) {
     if (!this._shown(this.annotationOffset + index)) return false;
-    const sheet = this._annotations[index].sheet;
+    const { sheet, modelKey } = this._annotations[index];
+    if (this._hiddenAnnotationModels.has(modelKey)) return false;
     return this._annotationSheet == null || sheet == null || sheet === this._annotationSheet;
   }
 
