@@ -155,7 +155,9 @@ pair to add more inputs. The viewer lists all models in the Linked files panel w
 visibility controls. The first input supplies any startup clipping. Saved views from added sources
 are placed with their models. A saved section box requires a yaw that is a multiple of 90 degrees.
 Text annotations without a sheet key from added viewer JSON snapshots are placed with their models,
-including their rotation and element association. Additional sheet selectors and sheet-specific annotations are not combined.
+including their rotation and element association. Free labels (or labels whose owner is missing) follow their
+saved model key, or the source's first model if no key was saved, when toggled in Linked files.
+Additional sheet selectors and sheet-specific annotations are not combined.
 
 Pass `--bcf` to include topics from a local [BCF 2.1 archive](https://github.com/buildingSMART/BCF-XML/tree/v2.1/Documentation).
 

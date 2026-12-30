@@ -8,7 +8,7 @@ API between minor releases.
 
 ### Fixed
 
-- Keep unscoped text annotations from additional federated viewer snapshots, applying their model placement and preserving element associations.
+- Keep unscoped text annotations from additional federated viewer snapshots, applying their model placement and preserving element and model associations, including free labels when toggling linked files.
 
 ## [0.4.6] - 2026-12-29
 
