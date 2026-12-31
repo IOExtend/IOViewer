@@ -154,6 +154,236 @@ public sealed class FederatedCliTests : IDisposable
     }
 
     [Fact]
+    public void Export_KeepsUnscopedAnnotationsWithTheirSourcePlacements()
+    {
+        var primary = Model("Primary");
+        primary.Annotations.Add(new() { Text = "Host label", ElementId = 1, Position = new(1, 2, 3) });
+        primary.Annotations.Add(new() { Text = "Missing host owner", ElementId = 3 });
+        string host = Save("annotated-host", primary);
+
+        var added = Model("Added");
+        added.Annotations.Add(new()
+        {
+            Text = "Added label", ElementId = 1, Position = new(2, 3, 4), RotationRadians = Math.PI / 6,
+            Height = 0.4, Width = 2.5, Attachment = 5, Color = new RgbaColor(80, 120, 160),
+        });
+        added.Annotations.Add(new() { Text = "Free label", Position = new(4, 5, 6) });
+        added.Annotations.Add(new() { Text = "Missing source owner", ElementId = 42 });
+        // An added source's paper layout is not included in the federation.
+        added.Sheets.Add(new() { Key = "layout", Name = "Layout", ElementIds = [2] });
+        added.Annotations.Add(new() { Text = "Paper label", SheetKey = "layout", ElementId = 2 });
+        string addition = Save("annotated-addition", added);
+        string output = Path.Combine(_scratch.FullName, "annotations.html");
+        string snapshot = Path.Combine(_scratch.FullName, "annotations.json");
+
+        Assert.Equal(0, Program.Main([host, "--add", addition, "--placement", "10,20,3,90",
+            "--add", addition, "--placement", "-10,0,0,-90", "-o", output, "--json", snapshot]));
+        var merged = JsonViewerImporter.Load(snapshot);
+        Assert.Equal(8, merged.Annotations.Count);
+        Assert.Equal(new Vector3d(1, 2, 3), merged.Annotations[0].Position);
+        Assert.DoesNotContain(merged.Scene.Elements, e => e.Id == 3);
+        var placed = merged.Annotations[2];
+        Assert.Equal(merged.Scene.Elements[2].Id, placed.ElementId);
+        Assert.Equal(new Vector3d(7, 22, 7), placed.Position);
+        Assert.Equal(2 * Math.PI / 3, placed.RotationRadians, 12);
+        Assert.Equal(0.4, placed.Height);
+        Assert.Equal(2.5, placed.Width);
+        Assert.Equal(5, placed.Attachment);
+        Assert.Equal(new RgbaColor(80, 120, 160), placed.Color);
+        Assert.Equal(new Vector3d(5, 24, 9), merged.Annotations[3].Position);
+        Assert.Null(merged.Annotations[3].ElementId);
+        Assert.Null(merged.Annotations[4].ElementId);
+        Assert.Equal([null, "model", null, "model#2", "model#2", null, "model#3", "model#3"],
+            merged.Annotations.Select(a => a.ModelKey));
+        var repeated = merged.Annotations[5];
+        Assert.Equal(merged.Scene.Elements[4].Id, repeated.ElementId);
+        Assert.Equal(new Vector3d(-7, -2, 4), repeated.Position);
+        Assert.Equal(-Math.PI / 3, repeated.RotationRadians, 12);
+
+        var view = ViewerHtml.Parse(File.ReadAllText(output));
+        var entries = view.Meta.GetProperty("annotations").EnumerateArray().ToArray();
+        Assert.Equal(8, entries.Length);
+        Assert.Equal([0, -1, 2, -1, -1, 4, -1, -1],
+            entries.Select(a => a.GetProperty("element").GetInt32()));
+        Assert.Equal([null, "model", null, "model#2", "model#2", null, "model#3", "model#3"],
+            entries.Select(a => a.TryGetProperty("modelKey", out var key) ? key.GetString() : null));
+        Assert.Equal([1, 2, 2], view.Meta.GetProperty("linkedFiles").EnumerateArray()
+            .Select(file => file.GetProperty("annotationCount").GetInt32()));
+        var offset = view.Meta.GetProperty("rtcOffset").EnumerateArray().Select(v => v.GetDouble()).ToArray();
+        Assert.Equal([7d, 22, 7], entries[2].GetProperty("position").EnumerateArray()
+            .Select((v, i) => v.GetDouble() + offset[i]));
+    }
+
+    [Theory]
+    [InlineData(1e20, 90)]
+    [InlineData(-1e20, -90)]
+    public void Export_PreservesEquivalentAnnotationDirectionsAfterPlacement(double rotation, int yaw)
+    {
+        var host = Save("host", Model("Host"));
+        var added = Model("Added");
+        double wrapped = Math.Atan2(Math.Sin(rotation), Math.Cos(rotation));
+        added.Annotations.Add(new() { Text = "Large angle", RotationRadians = rotation });
+        added.Annotations.Add(new() { Text = "Wrapped angle", RotationRadians = wrapped });
+        string source = Save("added", added);
+        string output = Path.Combine(_scratch.FullName, "angles.html");
+        string snapshot = Path.Combine(_scratch.FullName, "angles.json");
+        Assert.Equal(0, Program.Main([host, "--add", source, "--placement", FormattableString.Invariant($"1,2,3,{yaw}"),
+            "-o", output, "--json", snapshot]));
+
+        double expected = wrapped + yaw * (Math.PI / 180);
+        var saved = JsonViewerImporter.Load(snapshot);
+        var meta = ViewerHtml.Parse(File.ReadAllText(output)).Meta.GetProperty("annotations").EnumerateArray().ToArray();
+        Assert.Equal(2, saved.Annotations.Count);
+        Assert.Equal(2, meta.Length);
+        for (int i = 0; i < saved.Annotations.Count; i++)
+        {
+            foreach (double angle in new[] { saved.Annotations[i].RotationRadians, meta[i].GetProperty("rotation").GetDouble() })
+            {
+                Assert.Equal(Math.Cos(expected), Math.Cos(angle), 12);
+                Assert.Equal(Math.Sin(expected), Math.Sin(angle), 12);
+            }
+        }
+    }
+
+    [Fact]
+    public void Export_ResolvedAnnotationOwnerTakesPrecedenceOverPreviousModel()
+    {
+        var doc = Model("Owner");
+        doc.Scene.Models.Add(new() { Id = 2, Key = "previous", Name = "Previous" });
+        doc.ShowHostInModelList = true;
+        doc.Annotations.Add(new() { Text = "Reattached", ElementId = 1, ModelKey = "previous" });
+        doc.Annotations.Add(new() { Text = "Owned", ElementId = 1 });
+        doc.Annotations.Add(new() { Text = "Free", ModelKey = "previous" });
+        doc.Annotations.Add(new() { Text = "Unresolved", ElementId = 42, ModelKey = "previous" });
+
+        string input = Save("reattached", doc);
+        string output = Path.Combine(_scratch.FullName, "reattached.html");
+        Assert.Equal(0, Program.Main([input, "-o", output]));
+        var meta = ViewerHtml.Parse(File.ReadAllText(output)).Meta;
+        var annotations = meta.GetProperty("annotations").EnumerateArray().ToArray();
+        Assert.Equal([0, 0, -1, -1], annotations.Select(a => a.GetProperty("element").GetInt32()));
+        Assert.Equal([null, null, "previous", "previous"], annotations.Select(a =>
+            a.TryGetProperty("modelKey", out var key) ? key.GetString() : null));
+        var previous = meta.GetProperty("linkedFiles").EnumerateArray().Single(f =>
+            f.GetProperty("key").GetString() == "previous");
+        Assert.Equal(2, previous.GetProperty("annotationCount").GetInt32());
+    }
+
+    [Theory]
+    [InlineData("standalone")]
+    [InlineData("host")]
+    [InlineData("added")]
+    public void Export_ResolvedAnnotationOwnerIgnoresRemovedModel(string route)
+    {
+        var doc = Model("Owner");
+        doc.Annotations.Add(new() { Text = "Reattached", ElementId = 1, ModelKey = "removed" });
+        doc.Annotations.Add(new() { Text = "Owned", ElementId = 1 });
+        doc.Annotations.Add(new() { Text = "Free", ModelKey = "model" });
+        doc.Annotations.Add(new() { Text = "Unresolved", ElementId = 42, ModelKey = "model" });
+        string input = Save("reattached", doc);
+        string other = Save("other", Model("Other"));
+        string output = Path.Combine(_scratch.FullName, "reattached.html");
+        string snapshot = Path.Combine(_scratch.FullName, "reattached-saved.json");
+        string[] inputs = route switch
+        {
+            "host" => [input, "--add", other, "--placement", "0,0,0,0"],
+            "added" => [other, "--add", input, "--placement", "0,0,0,0"],
+            _ => [input],
+        };
+        Assert.Equal(0, Program.Main([.. inputs, "-o", output, "--json", snapshot]));
+        var annotations = ViewerHtml.Parse(File.ReadAllText(output)).Meta.GetProperty("annotations").EnumerateArray().ToArray();
+        int owner = route == "added" ? 2 : 0;
+        string modelKey = route == "added" ? "model#2" : "model";
+        Assert.Equal([owner, owner, -1, -1], annotations.Select(a => a.GetProperty("element").GetInt32()));
+        Assert.Equal([null, null, modelKey, modelKey], annotations.Select(a =>
+            a.TryGetProperty("modelKey", out var key) ? key.GetString() : null));
+        var saved = JsonViewerImporter.Load(snapshot);
+        Assert.Equal(saved.Scene.Elements[owner].Id, saved.Annotations[0].ElementId);
+        if (route != "standalone")
+            Assert.Null(saved.Annotations[0].ModelKey);
+        Assert.Equal(4, ViewerHtml.Export(saved).Meta.GetProperty("annotations").GetArrayLength());
+    }
+
+    [Theory]
+    [InlineData("standalone")]
+    [InlineData("host")]
+    [InlineData("added")]
+    public void Export_BlankAnnotationIgnoresRemovedModel(string route)
+    {
+        var doc = Model("Owner");
+        doc.Annotations.Add(new() { Text = " \t\r\n", ModelKey = "removed" });
+        doc.Annotations.Add(new() { Text = "", ElementId = 42, ModelKey = "removed" });
+        doc.Annotations.Add(new() { Text = "Drawn" });
+        string input = Save("blank", doc);
+        string other = Save("other", Model("Other"));
+        string output = Path.Combine(_scratch.FullName, "blank.html");
+        string snapshot = Path.Combine(_scratch.FullName, "blank-saved.json");
+        string[] inputs = route switch
+        {
+            "host" => [input, "--add", other, "--placement", "0,0,0,0"],
+            "added" => [other, "--add", input, "--placement", "0,0,0,0"],
+            _ => [input],
+        };
+        Assert.Equal(0, Program.Main([.. inputs, "-o", output, "--json", snapshot]));
+        foreach (var view in new[] { ViewerHtml.Parse(File.ReadAllText(output)), ViewerHtml.Export(JsonViewerImporter.Load(snapshot)) })
+        {
+            var drawn = Assert.Single(view.Meta.GetProperty("annotations").EnumerateArray());
+            Assert.Equal("Drawn", drawn.GetProperty("text").GetString());
+        }
+    }
+
+    [Theory]
+    [InlineData("standalone", false)]
+    [InlineData("standalone", true)]
+    [InlineData("host", false)]
+    [InlineData("host", true)]
+    [InlineData("added", false)]
+    [InlineData("added", true)]
+    public void Export_UnattachedAnnotationStillRejectsUnknownModel(string route, bool missingOwner)
+    {
+        var doc = Model("Owner");
+        doc.Annotations.Add(new() { Text = "Unattached", ElementId = missingOwner ? 42 : null, ModelKey = "removed" });
+        string input = Save("invalid", doc);
+        string other = Save("other", Model("Other"));
+        string output = Path.Combine(_scratch.FullName, "invalid.html");
+        string[] inputs = route switch
+        {
+            "host" => [input, "--add", other, "--placement", "0,0,0,0"],
+            "added" => [other, "--add", input, "--placement", "0,0,0,0"],
+            _ => [input],
+        };
+        Assert.Equal(3, Program.Main([.. inputs, "-o", output]));
+        Assert.False(File.Exists(output));
+    }
+
+    [Fact]
+    public void Export_ReappendingSnapshotRemapsExplicitAnnotationModelKeys()
+    {
+        var host = Save("host", Model("Host"));
+        var multi = Model("Source");
+        multi.Scene.Models.Add(new() { Id = 2, Key = "model#2", Name = "Labels only" });
+        multi.Annotations.Add(new() { Text = "Labels only", ModelKey = "model#2" });
+        multi.Annotations.Add(new() { Text = "Source host" });
+        var source = Save("multi", multi);
+        var output = Path.Combine(_scratch.FullName, "combined.html");
+        var snapshot = Path.Combine(_scratch.FullName, "combined.json");
+        Assert.Equal(0, Program.Main([host, "--add", source, "--placement", "0,0,0,0", "-o", output, "--json", snapshot]));
+        var combined = JsonViewerImporter.Load(snapshot);
+        Assert.Equal(["model", "model#3", "model#2"], combined.Scene.Models.Select(m => m.Key));
+        Assert.Equal(["model#2", "model#3"], combined.Annotations.Select(a => a.ModelKey));
+
+        var nested = Path.Combine(_scratch.FullName, "nested.html");
+        Assert.Equal(0, Program.Main([host, "--add", snapshot, "--placement", "1,2,3,90", "-o", nested]));
+        var view = ViewerHtml.Parse(File.ReadAllText(nested));
+        var models = view.Meta.GetProperty("linkedFiles").EnumerateArray().ToArray();
+        var entries = view.Meta.GetProperty("annotations").EnumerateArray().ToArray();
+        Assert.Equal(models[3].GetProperty("key").GetString(), entries[0].GetProperty("modelKey").GetString());
+        Assert.Equal(models[2].GetProperty("key").GetString(), entries[1].GetProperty("modelKey").GetString());
+        Assert.Empty(models[3].GetProperty("members").EnumerateArray());
+        Assert.Equal(1, models[3].GetProperty("annotationCount").GetInt32());
+    }
+
+    [Fact]
     public void Export_RepeatedInputKeepsEachPlacementIndependentlyIdentifiable()
     {
         string source = Save("source", Model("Structure"));

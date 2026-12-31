@@ -64,12 +64,32 @@ internal static class SceneFederation
             from.PropertySets.Select(p => p.Id));
         var sourceElements = from.Elements.ToDictionary(e => e.Id);
         var targetViews = target.ViewpointStates.Values.Concat(target.BcfTopics.SelectMany(t => t.Viewpoints).Select(v => v.State));
-        var elementIds = RemapIds(ElementReferences(to).Concat(targetViews.SelectMany(s =>
+        var elementIds = RemapIds(ElementReferences(to).Concat(target.Annotations.Select(a => a?.ElementId).OfType<long>())
+            .Concat(targetViews.SelectMany(s =>
                 (s?.HiddenElementIds ?? []).Concat(s?.VisibleElementIds ?? []).Concat(s?.SelectedElementIds ?? []))),
             ElementReferences(from).Distinct());
         var rotation = placement with { Translation = Vector3d.Zero };
 
         var keys = to.Models.Select(m => m.Key).ToHashSet(StringComparer.Ordinal);
+        if (target.Annotations.Count > 0)
+        {
+            var targetElementIds = to.Elements.Select(e => e.Id).ToHashSet();
+            foreach (var annotation in target.Annotations)
+            {
+                // Like standalone export, ignore blank labels before checking their associations.
+                if (annotation is null || string.IsNullOrWhiteSpace(annotation.Text)) continue;
+                if (annotation.ElementId is long owner && targetElementIds.Contains(owner))
+                {
+                    annotation.ModelKey = null;
+                    continue;
+                }
+                if (annotation.ModelKey is { } key && !keys.Contains(key))
+                    throw new InvalidDataException("An annotation references an unknown model.");
+                // The first input supplies the default model for labels without an explicit association.
+                if (annotation.ModelKey is null && string.IsNullOrEmpty(annotation.SheetKey))
+                    annotation.ModelKey = to.Models[0].Key;
+            }
+        }
         target.HiddenModelKeys.RemoveAll(key => !keys.Contains(key) || (!target.ShowHostInModelList && key == to.Models[0].Key));
         keys.UnionWith(targetViews.SelectMany(s => s?.HiddenModelKeys ?? []));
         var reservedKeys = from.Models.Select(m => m.Key).ToHashSet(StringComparer.Ordinal);
@@ -100,7 +120,8 @@ internal static class SceneFederation
                 throw new InvalidDataException("Point intensities reference an unknown geometry.");
             target.PointIntensities.Add(geometryId, values);
         }
-        double yaw = Math.Atan2(placement.XAxis.Y, placement.XAxis.X) * (180 / Math.PI);
+        double yawRadians = Math.Atan2(placement.XAxis.Y, placement.XAxis.X);
+        double yaw = yawRadians * (180 / Math.PI);
         foreach (var panorama in source.Panoramas)
         {
             if (panorama is null || !sourceElements.ContainsKey(panorama.ElementId))
@@ -110,6 +131,34 @@ internal static class SceneFederation
                 ElementId = elementIds[panorama.ElementId],
                 Position = placement.Apply(panorama.Position),
                 YawDegrees = panorama.YawDegrees + yaw,
+            });
+        }
+        foreach (var annotation in source.Annotations)
+        {
+            // The federation does not combine paper-layout selectors. Keep labels which are not tied to a sheet.
+            if (annotation is null || string.IsNullOrWhiteSpace(annotation.Text)
+                || !string.IsNullOrEmpty(annotation.SheetKey)) continue;
+            long? ownerId = annotation.ElementId is long owner && sourceElements.ContainsKey(owner) ? elementIds[owner] : null;
+            string? modelKey = ownerId is null ? annotation.ModelKey ?? sourceHost : null;
+            if (modelKey is not null && !modelKeys.ContainsKey(modelKey))
+                throw new InvalidDataException("An annotation references an unknown model.");
+            // Reduce large angles using the stored direction, not a rounded multiple of 2π.
+            // Otherwise a small placement rotation can disappear when added to a large angle.
+            double annotationRotation = annotation.RotationRadians;
+            if (yawRadians != 0 && Math.Abs(annotationRotation) > Math.Tau)
+                annotationRotation = Math.Atan2(Math.Sin(annotationRotation), Math.Cos(annotationRotation));
+            target.Annotations.Add(new ViewerAnnotation
+            {
+                Text = annotation.Text,
+                Position = placement.Apply(annotation.Position),
+                Height = annotation.Height,
+                RotationRadians = annotationRotation + yawRadians,
+                Width = annotation.Width,
+                Attachment = annotation.Attachment,
+                Color = annotation.Color,
+                // Like standalone export, an unresolved owner leaves the annotation unattached.
+                ElementId = ownerId,
+                ModelKey = modelKey is null ? null : modelKeys[modelKey],
             });
         }
         foreach (var texture in from.Textures) texture.Id = textureIds[texture.Id];

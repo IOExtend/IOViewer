@@ -16,8 +16,10 @@ if ($pointers.Count -ne 1 -or $pointers[0].Length -gt 100KB) {
 }
 $version = $pointers[0].Name -replace '^IOViewer\.Cli\.|\.nupkg$', ''
 $package = Get-Item -LiteralPath (Join-Path $feed "IOViewer.Cli.$Rid.$version.nupkg")
-if ($Rid -ne 'any' -and $package.Length -gt 16MB) {
-    throw "$($package.Name) is $($package.Length) bytes and exceeds the 16 MiB size limit."
+# RvtIO.Scene 0.11.0 adds schema and geometry data to the engine; the Windows tool is now about 17.7 MiB.
+# Keep a bounded budget for the platform-specific downloads, rather than dropping the size check.
+if ($Rid -ne 'any' -and $package.Length -gt 18MB) {
+    throw "$($package.Name) is $($package.Length) bytes and exceeds the 18 MiB size limit."
 }
 
 function Invoke-Checked([string]$Executable, [string[]]$Arguments) {

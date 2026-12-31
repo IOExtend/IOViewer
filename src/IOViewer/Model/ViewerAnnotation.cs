@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using IOScene;
 
 namespace IOViewer.Model;
@@ -30,6 +31,10 @@ public sealed class ViewerAnnotation
 
     /// <summary>Optional owning element id in <see cref="SceneDocument.Elements"/> so hiding/isolating hides the text too.</summary>
     public long? ElementId { get; set; }
+
+    /// <summary>Optional scene model key for an annotation without an owning element, independently of element visibility.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ModelKey { get; set; }
 
     /// <summary>Optional sheet key in <see cref="ViewerDocument.Sheets"/> when the annotation belongs to a specific sheet/space.</summary>
     public string? SheetKey { get; set; }

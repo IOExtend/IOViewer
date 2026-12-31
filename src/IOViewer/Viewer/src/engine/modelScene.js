@@ -136,6 +136,7 @@ export class ModelScene {
     this._highlightedElements = [];
     this._elementTints = new Map(); // element -> sRGB bytes [r, g, b]
     this._annotationSheet = null;
+    this._hiddenAnnotationModels = new Set();
     // One object for the life of the model: the picking and section materials hold it.
     this.slotUniforms = { slotInfo: { value: null }, slotState: { value: null } };
     this._load(data);
@@ -379,9 +380,20 @@ export class ModelScene {
     this._changed('visibility');
   }
 
-  // Replace a whole named layer before notifying listeners that use the new visibility.
-  replaceLayerHidden(layer, indices) {
-    if (!indices.length) return this.clearLayer(layer);
+  // Replace a whole named layer and, for linked files, its annotation model mask before notifying listeners.
+  replaceLayerHidden(layer, indices, annotationModels) {
+    let annotationsChanged = false;
+    if (annotationModels !== undefined) {
+      const hidden = new Set(annotationModels);
+      annotationsChanged = hidden.size !== this._hiddenAnnotationModels.size
+        || [...hidden].some((key) => !this._hiddenAnnotationModels.has(key));
+      if (annotationsChanged) this._hiddenAnnotationModels = hidden;
+    }
+    if (!indices.length) {
+      if (this._layers.has(layer)) this.clearLayer(layer);
+      else if (annotationsChanged) this._changed('visibility');
+      return;
+    }
     const hidden = this._instanceMask(indices);
     let flags = this._layers.get(layer);
     if (!flags) this._layers.set(layer, (flags = new Uint8Array(this._visible.length)));
@@ -437,7 +449,8 @@ export class ModelScene {
 
   isAnnotationVisible(index) {
     if (!this._shown(this.annotationOffset + index)) return false;
-    const sheet = this._annotations[index].sheet;
+    const { sheet, modelKey } = this._annotations[index];
+    if (this._hiddenAnnotationModels.has(modelKey)) return false;
     return this._annotationSheet == null || sheet == null || sheet === this._annotationSheet;
   }
 
