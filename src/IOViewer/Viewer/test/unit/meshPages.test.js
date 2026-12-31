@@ -5,8 +5,8 @@ import { basename, dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { buildMeshPages, focusBounds } from '../../build-mesh-pages.js';
 import { buildMeshPagesFromSource, buildOverviewPage, buildWorkerPage, inOrder } from '../../src/stream/meshBuilder.js';
-import { INSTANCE_BYTES, MAX_PAGE_BYTES, MESH_FORMAT, meshPendingLimit, meshUploadLimit,
-  pageBytes, readPlacements, trimLocalTransfers, validateMeshPages, viewsOfPage } from '../../src/stream/meshPages.js';
+import { INSTANCE_BYTES, MAX_PAGE_BYTES, MESH_FORMAT, MESH_MANIFEST_BYTES, meshPendingLimit, meshUploadLimit,
+  pageBytes, pagesToEvict, readPlacements, trimLocalTransfers, validateMeshPages, viewsOfPage } from '../../src/stream/meshPages.js';
 import { openMeshPackage } from '../../src/stream/meshSource.js';
 import { buildLocalMeshPackageFromHandle } from '../../src/stream/meshStorage.js';
 
@@ -18,6 +18,22 @@ async function removeFixture(folder) {
   assert.match(basename(folder), /^ioviewer-(mesh|bim)-pages-/);
   await rm(folder, { recursive: true, force: true, maxRetries: 3 });
 }
+
+test('drops the oldest pages for a new one, and none when it does not fit anyway', () => {
+  const pages = () => [{ node: 'new', used: 3, bytes: 10 }, { node: 'old', used: 1, bytes: 10 }, { node: 'middle', used: 2, bytes: 10 }];
+  assert.deepEqual(pagesToEvict(5, pages()), ['old']);
+  assert.deepEqual(pagesToEvict(11, pages()), ['old', 'middle']);
+  assert.deepEqual(pagesToEvict(30, pages()), ['old', 'middle', 'new']);
+  assert.deepEqual(pagesToEvict(31, pages()), []);
+  assert.deepEqual(pagesToEvict(1, []), []);
+});
+
+test('a manifest of hundreds of megabytes opens, and one too long for a string does not', async () => {
+  const text = async () => { throw new Error('read'); };
+  await assert.rejects(openMeshPackage(async () => ({ size: 256 * 2 ** 20, text })), /^Error: read$/);
+  assert.ok(MESH_MANIFEST_BYTES < 2 ** 29 - 24);
+  await assert.rejects(openMeshPackage(async () => ({ size: MESH_MANIFEST_BYTES + 1, text })), /Manifest exceeds its size limit/);
+});
 
 test('moving and remote views keep their per-frame upload and read limits', () => {
   const pages = Array.from({ length: 12 }, () => ({ node: {} }));

@@ -5,7 +5,8 @@ export const MESH_FORMAT = 'ioviewer-mesh-clusters-1';
 export const PAGE_TRIANGLES = 8192;
 export const INSTANCE_BYTES = 20; // xyz, element slot, RGBA
 export const ROOT_BYTES = 48 * MIB;
-export const MESH_MANIFEST_BYTES = 64 * MIB;
+// The manifest is parsed from one string. V8 holds no more than 2^29 - 24 characters in it.
+export const MESH_MANIFEST_BYTES = 480 * MIB;
 export const align4 = (bytes) => (bytes + 3) & ~3;
 export const pageBytes = (vertices, indices, pick = false, uv = false) => {
   const mesh = vertices * 22 + indices * 2;
@@ -49,6 +50,16 @@ export function meshPendingLimit(local, moving, staged, batchBytes) {
   // Include the proposed page. Never skip a larger page to fill spare slots.
   const reads = batchBytes <= READ_SLOTS * MAX_PAGE_BYTES ? LOCAL_BATCH_PAGES : READ_SLOTS;
   return staged + reads;
+}
+
+// The least recently used pages that make room for `needed` bytes, or none when all of them together are too few.
+// Dropping them anyway makes room for smaller pages only: those are read, dropped and read again without end.
+export function pagesToEvict(needed, candidates) {
+  if (candidates.reduce((sum, { bytes }) => sum + bytes, 0) < needed) return [];
+  candidates.sort((a, b) => a.used - b.used);
+  let count = 0;
+  while (needed > 0) needed -= candidates[count++].bytes;
+  return candidates.slice(0, count).map(({ node }) => node);
 }
 
 // A stationary batch can otherwise block requests for the new view for dozens

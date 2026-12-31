@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { isClick, orbit, zoomTowards, boxSelectMode } from '../../src/nav/math.js';
-import { needsLogarithmicDepth } from '../../src/nav/controls.js';
+import { NavigationControls, needsLogarithmicDepth } from '../../src/nav/controls.js';
 
 const v = (x, y, z) => new THREE.Vector3(x, y, z);
 const near = (a, b, eps = 1e-9) => assert.ok(Math.abs(a - b) < eps, `${a} != ${b}`);
@@ -94,4 +94,110 @@ test('a top view keeps its azimuth from the other end and can still be orbited',
   assert.ok(r.position.distanceTo(top.position) > 0.01, 'yaw moves the camera off the top view');
   const down = orbit(top.position, top.target, top.target, 0, -100, 0.005);
   assert.ok(down.position.z < top.position.z);
+});
+
+test('a fit made before the canvas has a size is made again at its first size', (t) => {
+  t.after(() => { delete globalThis.window; delete globalThis.cancelAnimationFrame; });
+  globalThis.window = new EventTarget();
+  globalThis.cancelAnimationFrame = () => {};
+  const box = new THREE.Box3(v(0, 0, 0), v(40, 10, 5));
+  const create = (width, height) => {
+    const dom = Object.assign(new EventTarget(), { style: {}, clientWidth: width, clientHeight: height });
+    return new NavigationControls(new THREE.PerspectiveCamera(50, 1, 0.1, 100), dom, { visibleBox: () => box });
+  };
+  for (const is2D of [false, true]) {
+    const load = (controls) => (is2D ? controls.set2DMode(true, box) : controls.fitBox(box, false));
+    const expected = create(300, 600);
+    load(expected);
+    const controls = create(0, 0);
+    load(controls);
+    assert.ok(controls.camera.position.toArray().every(Number.isFinite));
+    Object.assign(controls.dom, { clientWidth: 300, clientHeight: 600 });
+    controls.resize();
+    assert.ok(controls.camera.position.distanceTo(expected.camera.position) < 1e-9);
+    near(controls.camera.zoom, expected.camera.zoom);
+
+    // The first size does not undo a view chosen before it
+    const moved = create(0, 0);
+    load(moved);
+    moved._set(v(1, 2, 90), v(1, 2, 0));
+    Object.assign(moved.dom, { clientWidth: 300, clientHeight: 600 });
+    moved.resize();
+    assert.deepEqual(moved.camera.position.toArray(), [1, 2, 90]);
+  }
+});
+
+test('a 3D fit kept behind a 2D view is made again at the first size too', (t) => {
+  t.after(() => { delete globalThis.window; delete globalThis.cancelAnimationFrame; });
+  globalThis.window = new EventTarget();
+  globalThis.cancelAnimationFrame = () => {};
+  const box = new THREE.Box3(v(0, 0, 0), v(40, 10, 5));
+  const load = (width, height) => {
+    const dom = Object.assign(new EventTarget(), { style: {}, clientWidth: width, clientHeight: height });
+    const controls = new NavigationControls(new THREE.PerspectiveCamera(50, 1, 0.1, 100), dom, { visibleBox: () => box });
+    controls.camera.position.set(1, -1, 0.8);
+    controls.fitBox(box, false);
+    return controls;
+  };
+  const reveal = (controls) => {
+    Object.assign(controls.dom, { clientWidth: 300, clientHeight: 900 });
+    controls.resize();
+  };
+  const sameView = ({ position, target }, other) => {
+    assert.ok(position.distanceTo(other.position) < 1e-9);
+    assert.ok(target.distanceTo(other.target) < 1e-9);
+  };
+  const expected = load(300, 900);
+  const view = expected.view3D;
+  expected.set2DMode(true, box);
+
+  const controls = load(0, 0);
+  controls.set2DMode(true, box);
+  let announced;
+  controls.addEventListener('sizedfit', () => (announced = controls.view3D));
+  reveal(controls);
+  sameView(announced, view);
+  assert.ok(controls.camera.position.distanceTo(expected.camera.position) < 1e-9);
+  near(controls.camera.zoom, expected.camera.zoom);
+  controls.set2DMode(false);
+  sameView(controls.view3D, view);
+
+  // A view chosen in 2D before the size stays, and the 3D fit behind it is still made again
+  const moved = load(0, 0);
+  moved.set2DMode(true, box);
+  moved._set(v(1, 2, 90), v(1, 2, 0));
+  assert.equal(moved.awaitingSize, true);
+  reveal(moved);
+  assert.deepEqual(moved.camera.position.toArray(), [1, 2, 90]);
+  sameView(moved.view3D, view);
+
+  // Leaving 2D before the size keeps the 3D fit waiting
+  const early = load(0, 0);
+  early.set2DMode(true, box);
+  early.set2DMode(false);
+  assert.equal(early.awaitingSize, true);
+  reveal(early);
+  sameView(early.view3D, view);
+});
+
+test('the first sized fit announces itself, so a view captured before the size can be replaced', () => {
+  globalThis.window = new EventTarget();
+  globalThis.cancelAnimationFrame = () => {};
+  const box = new THREE.Box3(v(0, 0, 0), v(40, 10, 5));
+  const dom = Object.assign(new EventTarget(), { style: {}, clientWidth: 0, clientHeight: 0 });
+  const controls = new NavigationControls(new THREE.PerspectiveCamera(50, 1, 0.1, 100), dom, { visibleBox: () => box });
+  controls.fitBox(box, false);
+  assert.equal(controls.awaitingSize, true);
+  let sized = 0;
+  controls.addEventListener('sizedfit', () => sized++);
+  controls.resize(); // still no size: nothing happens
+  assert.equal(sized, 0);
+  Object.assign(dom, { clientWidth: 300, clientHeight: 600 });
+  controls.resize();
+  assert.equal(sized, 1);
+  assert.equal(controls.awaitingSize, false);
+  controls.resize();
+  assert.equal(sized, 1);
+  delete globalThis.window;
+  delete globalThis.cancelAnimationFrame;
 });

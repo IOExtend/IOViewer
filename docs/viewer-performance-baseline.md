@@ -151,7 +151,7 @@ review inputs as HTML, including `--bcf`. Element visibility and isolation use e
 coarse page contains hidden elements the viewer draws its ready descendants instead. Linked model visibility,
 BCF visibility and 4D playback use independent layers. `--geometry-only` builds omit element and review data
 and retain navigation, clipping, measurement and geometry display modes. The streaming server limits the
-manifest, including embedded review metadata and textures, to 64 MiB.
+manifest, including embedded review metadata and textures, to 480 MiB.
 
 The builder spatially partitions the input into leaves of at most 8,192 triangles while preserving the source triangles.
 It uses meshoptimizer to construct simplified parent meshes bottom-up in groups of up to four. Parent pages carry

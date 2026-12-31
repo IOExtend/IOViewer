@@ -4,7 +4,7 @@ import { NavigationControls } from '../nav/controls.js';
 import { ViewCube } from '../nav/viewCube.js';
 import { el } from '../ui/dom.js';
 import { MESH_BUDGET, MIB } from './manifest.js';
-import { meshPendingLimit, meshUploadLimit, readPlacements, residentBytes,
+import { meshPendingLimit, meshUploadLimit, pagesToEvict, readPlacements, residentBytes,
   sizeOfPage, trimLocalTransfers, validateMeshPages, viewsOfPage } from './meshPages.js';
 import { mountMeshTools } from './meshTools.js';
 import { meshScene } from './meshScene.js';
@@ -359,15 +359,13 @@ async function start(manifest, context) {
       const cost = pageMemory(node);
       if (pending.size >= meshPendingLimit(local, moving, staged, reading + cost)) break;
       if (!request.blocking && bytes + cost > MESH_BUDGET) continue;
-      while (bytes + cost > MESH_BUDGET) {
-        let old = null, age = Infinity;
-        for (const [candidate, value] of resident) {
-          if (!value.ready || value.used >= age || pinned.has(candidate) || protectedNodes.has(candidate) || drawn.has(candidate)) continue;
-          old = candidate;
-          age = value.used;
+      if (bytes + cost > MESH_BUDGET) {
+        const candidates = [];
+        for (const [candidate, { ready, used }] of resident) {
+          if (!ready || pinned.has(candidate) || protectedNodes.has(candidate) || drawn.has(candidate)) continue;
+          candidates.push({ node: candidate, used, bytes: pageMemory(candidate) });
         }
-        if (!old) break;
-        discard(old);
+        pagesToEvict(bytes + cost - MESH_BUDGET, candidates).forEach(discard);
       }
       if (bytes + cost > MESH_BUDGET) continue;
       reading += cost;
