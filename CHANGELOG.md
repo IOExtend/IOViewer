@@ -6,6 +6,10 @@ API between minor releases.
 
 ## [Unreleased]
 
+### Changed
+
+- Update the CLI to RvtIO.Scene 0.11.0 for schema-based Revit project decoding, display parameter values, and corrected group-template and family geometry handling.
+
 ### Fixed
 
 - Keep unscoped text annotations from additional federated viewer snapshots, applying their model placement and preserving element and model associations, including free labels when toggling linked files.
