@@ -126,3 +126,25 @@ test('a fit made before the canvas has a size is made again at its first size', 
     assert.deepEqual(moved.camera.position.toArray(), [1, 2, 90]);
   }
 });
+
+test('the first sized fit announces itself, so a view captured before the size can be replaced', () => {
+  globalThis.window = new EventTarget();
+  globalThis.cancelAnimationFrame = () => {};
+  const box = new THREE.Box3(v(0, 0, 0), v(40, 10, 5));
+  const dom = Object.assign(new EventTarget(), { style: {}, clientWidth: 0, clientHeight: 0 });
+  const controls = new NavigationControls(new THREE.PerspectiveCamera(50, 1, 0.1, 100), dom, { visibleBox: () => box });
+  controls.fitBox(box, false);
+  assert.equal(controls.awaitingSize, true);
+  let sized = 0;
+  controls.addEventListener('sizedfit', () => sized++);
+  controls.resize(); // still no size: nothing happens
+  assert.equal(sized, 0);
+  Object.assign(dom, { clientWidth: 300, clientHeight: 600 });
+  controls.resize();
+  assert.equal(sized, 1);
+  assert.equal(controls.awaitingSize, false);
+  controls.resize();
+  assert.equal(sized, 1);
+  delete globalThis.window;
+  delete globalThis.cancelAnimationFrame;
+});

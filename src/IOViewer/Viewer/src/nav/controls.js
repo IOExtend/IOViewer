@@ -90,6 +90,11 @@ export class NavigationControls extends EventTarget {
     this.resize();
   }
 
+  // True while a fit made without a canvas size waits for the first size; 'sizedfit' follows when it is made.
+  get awaitingSize() {
+    return this._unsizedFit !== null;
+  }
+
   // A frame that is not laid out yet has no size. A fit made then takes a square and is made again at the first size.
   _hasSize() {
     return this.dom.clientWidth > 0 && this.dom.clientHeight > 0;
@@ -105,6 +110,7 @@ export class NavigationControls extends EventTarget {
     if (fit && this._hasSize()) {
       this._unsizedFit = null;
       this.fitBox(fit, false);
+      this.dispatchEvent(new Event('sizedfit'));
       return;
     }
     const cam = this.camera;

@@ -119,7 +119,11 @@ function labelTexture(text, fontFamily) {
 export class ViewCube {
   constructor(container, camera, controls) {
     this.controls = controls;
-    this.home = { position: camera.position.clone(), target: controls.target.clone() };
+    this.home = this._viewPose();
+    // A load fit made before the frame had a size is replaced by the sized one: Home follows it.
+    if (controls.awaitingSize) {
+      controls.addEventListener('sizedfit', () => (this.home = this._viewPose()), { once: true });
+    }
     this.element = el('div', 'ioviewer-viewcube');
     this.canvas = el('canvas', 'ioviewer-viewcube-canvas');
     this.canvas.title = t('cube.title');
@@ -191,6 +195,10 @@ export class ViewCube {
     this.element.append(...this.arrows, home);
     container.append(this.element);
     this.update();
+  }
+
+  _viewPose() {
+    return { position: this.controls.camera.position.clone(), target: this.controls.target.clone() };
   }
 
   _createRenderer() {

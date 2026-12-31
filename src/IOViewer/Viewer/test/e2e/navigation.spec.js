@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { viewerDir } from './global-setup.js';
@@ -625,4 +626,44 @@ test('pressing again at the same spot with the camera unchanged draws no new pic
   await page.evaluate(() => window.__ioviewer.sections.setMode('box'));
   await page.evaluate(() => window.__ioviewer.picker.pick(640, 400));
   expect(await page.evaluate(() => window.__picks.renders)).toBe(3);
+});
+
+test('view cube home after a frame revealed from zero size restores the first sized fit', async ({ page }) => {
+  // The viewer starts in a 0 x 0 iframe; its first fit waits for the size, and Home must return to that fit.
+  const wrapper = path.join(viewerDir, 'test-results', 'frame-home.html');
+  writeFileSync(wrapper, '<!doctype html><iframe id="v" src="building.html" width="0" height="0" style="border:0"></iframe>');
+  await page.goto(pathToFileURL(wrapper).href);
+  const inner = await (await page.locator('#v').elementHandle()).contentFrame();
+  await inner.evaluate(() => window.__ioviewer.ready);
+  const pose = () =>
+    inner.evaluate(() => {
+      const { camera, controls } = window.__ioviewer;
+      return [...camera.position.toArray(), ...controls.target.toArray()];
+    });
+  const waitFrame = () => inner.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  expect(await inner.evaluate(() => window.__ioviewer.controls.awaitingSize)).toBe(true);
+
+  await page.evaluate(() => {
+    const frame = document.getElementById('v');
+    frame.style.width = '300px';
+    frame.style.height = '900px';
+  });
+  await waitFrame();
+  expect(await inner.evaluate(() => window.__ioviewer.controls.awaitingSize)).toBe(false);
+  const sized = await pose();
+
+  // Move the camera away with the view cube's own API, then press Home from the keyboard.
+  await inner.evaluate(() => {
+    const { camera, controls } = window.__ioviewer;
+    controls.restoreViewCamera({ position: [...camera.position.toArray()].map((c, i) => (i === 2 ? c + 50 : c)), target: controls.target.toArray(), up: [0, 0, 1] });
+  });
+  await waitFrame();
+  expect(Math.max(...(await pose()).map((c, i) => Math.abs(c - sized[i])))).toBeGreaterThan(1);
+
+  const home = inner.getByRole('button', { name: 'Исходный вид' });
+  await home.focus();
+  await home.press('Enter');
+  await expect.poll(() => inner.evaluate(() => window.__ioviewer.controls.animating), { timeout: 3000 }).toBe(false);
+  await waitFrame();
+  expect(Math.max(...(await pose()).map((c, i) => Math.abs(c - sized[i])))).toBeLessThan(1e-6);
 });
