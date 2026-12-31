@@ -6,7 +6,7 @@ import test from 'node:test';
 import { buildMeshPages, focusBounds } from '../../build-mesh-pages.js';
 import { buildMeshPagesFromSource, buildOverviewPage, buildWorkerPage, inOrder } from '../../src/stream/meshBuilder.js';
 import { INSTANCE_BYTES, MAX_PAGE_BYTES, MESH_FORMAT, MESH_MANIFEST_BYTES, meshPendingLimit, meshUploadLimit,
-  pageBytes, readPlacements, trimLocalTransfers, validateMeshPages, viewsOfPage } from '../../src/stream/meshPages.js';
+  pageBytes, pagesToEvict, readPlacements, trimLocalTransfers, validateMeshPages, viewsOfPage } from '../../src/stream/meshPages.js';
 import { openMeshPackage } from '../../src/stream/meshSource.js';
 import { buildLocalMeshPackageFromHandle } from '../../src/stream/meshStorage.js';
 
@@ -18,6 +18,15 @@ async function removeFixture(folder) {
   assert.match(basename(folder), /^ioviewer-(mesh|bim)-pages-/);
   await rm(folder, { recursive: true, force: true, maxRetries: 3 });
 }
+
+test('drops the oldest pages for a new one, and none when it does not fit anyway', () => {
+  const pages = () => [{ node: 'new', used: 3, bytes: 10 }, { node: 'old', used: 1, bytes: 10 }, { node: 'middle', used: 2, bytes: 10 }];
+  assert.deepEqual(pagesToEvict(5, pages()), ['old']);
+  assert.deepEqual(pagesToEvict(11, pages()), ['old', 'middle']);
+  assert.deepEqual(pagesToEvict(30, pages()), ['old', 'middle', 'new']);
+  assert.deepEqual(pagesToEvict(31, pages()), []);
+  assert.deepEqual(pagesToEvict(1, []), []);
+});
 
 test('a manifest of hundreds of megabytes opens, and one too long for a string does not', async () => {
   const text = async () => { throw new Error('read'); };

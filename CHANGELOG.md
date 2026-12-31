@@ -44,6 +44,8 @@ API between minor releases.
   two faces in one plane they take the later one, which is the one drawn. The nearer of two transparent faces stays on
   top, whichever way they are wound.
 
+- The streaming viewer no longer reads and drops the same small pages without end when a larger page does not fit in its
+  memory. A very large model could keep loading for good.
 - A page whose frame has no size yet when it starts, such as an `iframe` the browser has not laid out, no longer stays
   empty: the first fit of the camera waits for the size instead of moving the camera to infinity.
 

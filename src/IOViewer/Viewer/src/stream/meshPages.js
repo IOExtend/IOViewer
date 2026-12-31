@@ -52,6 +52,16 @@ export function meshPendingLimit(local, moving, staged, batchBytes) {
   return staged + reads;
 }
 
+// The least recently used pages that make room for `needed` bytes, or none when all of them together are too few.
+// Dropping them anyway makes room for smaller pages only: those are read, dropped and read again without end.
+export function pagesToEvict(needed, candidates) {
+  if (candidates.reduce((sum, { bytes }) => sum + bytes, 0) < needed) return [];
+  candidates.sort((a, b) => a.used - b.used);
+  let count = 0;
+  while (needed > 0) needed -= candidates[count++].bytes;
+  return candidates.slice(0, count).map(({ node }) => node);
+}
+
 // A stationary batch can otherwise block requests for the new view for dozens
 // of frames. Drop only completed transfers, never in-flight reads or residents.
 export function trimLocalTransfers(transferred, pending, pageMemory) {
