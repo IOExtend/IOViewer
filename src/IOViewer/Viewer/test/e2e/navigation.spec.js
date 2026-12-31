@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { viewerDir } from './global-setup.js';
@@ -666,4 +666,69 @@ test('view cube home after a frame revealed from zero size restores the first si
   await expect.poll(() => inner.evaluate(() => window.__ioviewer.controls.animating), { timeout: 3000 }).toBe(false);
   await waitFrame();
   expect(Math.max(...(await pose()).map((c, i) => Math.abs(c - sized[i])))).toBeLessThan(1e-6);
+});
+
+test('a page that starts in 2D without a size frames the model in 3D and on Home like a sized one', async ({ page }) => {
+  // The 3D view kept behind the initial 2D one waits for the frame's size too.
+  const results = path.join(viewerDir, 'test-results');
+  const html = readFileSync(path.join(results, 'building.html'), 'utf8');
+  writeFileSync(path.join(results, 'initial-2d.html'), html.replace(
+    /(<script id="ioviewer-meta" type="application\/json">)([^<]*)/,
+    (_, open, json) => {
+      const meta = JSON.parse(json);
+      return open + JSON.stringify({ ...meta, options: { ...meta.options, initial2DMode: true } });
+    }));
+
+  const run = async (width, height) => {
+    const wrapper = path.join(results, `frame-2d-${width}.html`);
+    writeFileSync(wrapper, `<!doctype html><iframe id="v" src="initial-2d.html" width="${width}" height="${height}" style="border:0"></iframe>`);
+    await page.goto(pathToFileURL(wrapper).href);
+    const inner = await (await page.locator('#v').elementHandle()).contentFrame();
+    await inner.evaluate(() => window.__ioviewer.ready);
+    const waitFrame = () => inner.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    await page.evaluate(() => {
+      const frame = document.getElementById('v');
+      frame.style.width = '300px';
+      frame.style.height = '900px';
+    });
+    await waitFrame();
+    // The camera, and how far the corners of the model reach on the screen: 1 is the edge of the view.
+    const view = () => inner.evaluate(() => {
+      const { camera, controls, scene } = window.__ioviewer;
+      const { min, max } = scene.visibleBox();
+      camera.updateMatrixWorld();
+      let reach = 0;
+      for (let i = 0; i < 8; i++) {
+        const corner = min.clone().set(i & 1 ? max.x : min.x, i & 2 ? max.y : min.y, i & 4 ? max.z : min.z).project(camera);
+        reach = Math.max(reach, Math.abs(corner.x), Math.abs(corner.y));
+      }
+      return { pose: [...camera.position.toArray(), ...controls.target.toArray(), camera.zoom], reach };
+    });
+    const press = async (name) => {
+      const button = inner.getByRole('button', { name });
+      await button.focus();
+      await button.press('Enter');
+      await expect.poll(() => inner.evaluate(() => window.__ioviewer.controls.animating), { timeout: 3000 }).toBe(false);
+      await waitFrame();
+    };
+
+    expect(await inner.evaluate(() => window.__ioviewer.controls.is2D)).toBe(true);
+    const flat = await view();
+    await press('Режим 2D / 3D');
+    const switched = await view();
+    await inner.evaluate(() => {
+      const { camera, controls } = window.__ioviewer;
+      const position = camera.position.toArray().map((c, i) => (i === 2 ? c + 50 : c));
+      controls.restoreViewCamera({ position, target: controls.target.toArray(), up: [0, 0, 1] });
+    });
+    await press('Исходный вид');
+    return { flat, switched, home: await view() };
+  };
+
+  const sized = await run(300, 900);
+  const revealed = await run(0, 0);
+  for (const step of ['flat', 'switched', 'home']) {
+    expect(revealed[step].reach, step).toBeLessThanOrEqual(1);
+    revealed[step].pose.forEach((c, i) => expect(Math.abs(c - sized[step].pose[i]), step).toBeLessThan(1e-6));
+  }
 });

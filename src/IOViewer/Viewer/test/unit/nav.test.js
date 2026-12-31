@@ -127,6 +127,59 @@ test('a fit made before the canvas has a size is made again at its first size', 
   }
 });
 
+test('a 3D fit kept behind a 2D view is made again at the first size too', (t) => {
+  t.after(() => { delete globalThis.window; delete globalThis.cancelAnimationFrame; });
+  globalThis.window = new EventTarget();
+  globalThis.cancelAnimationFrame = () => {};
+  const box = new THREE.Box3(v(0, 0, 0), v(40, 10, 5));
+  const load = (width, height) => {
+    const dom = Object.assign(new EventTarget(), { style: {}, clientWidth: width, clientHeight: height });
+    const controls = new NavigationControls(new THREE.PerspectiveCamera(50, 1, 0.1, 100), dom, { visibleBox: () => box });
+    controls.camera.position.set(1, -1, 0.8);
+    controls.fitBox(box, false);
+    return controls;
+  };
+  const reveal = (controls) => {
+    Object.assign(controls.dom, { clientWidth: 300, clientHeight: 900 });
+    controls.resize();
+  };
+  const sameView = ({ position, target }, other) => {
+    assert.ok(position.distanceTo(other.position) < 1e-9);
+    assert.ok(target.distanceTo(other.target) < 1e-9);
+  };
+  const expected = load(300, 900);
+  const view = expected.view3D;
+  expected.set2DMode(true, box);
+
+  const controls = load(0, 0);
+  controls.set2DMode(true, box);
+  let announced;
+  controls.addEventListener('sizedfit', () => (announced = controls.view3D));
+  reveal(controls);
+  sameView(announced, view);
+  assert.ok(controls.camera.position.distanceTo(expected.camera.position) < 1e-9);
+  near(controls.camera.zoom, expected.camera.zoom);
+  controls.set2DMode(false);
+  sameView(controls.view3D, view);
+
+  // A view chosen in 2D before the size stays, and the 3D fit behind it is still made again
+  const moved = load(0, 0);
+  moved.set2DMode(true, box);
+  moved._set(v(1, 2, 90), v(1, 2, 0));
+  assert.equal(moved.awaitingSize, true);
+  reveal(moved);
+  assert.deepEqual(moved.camera.position.toArray(), [1, 2, 90]);
+  sameView(moved.view3D, view);
+
+  // Leaving 2D before the size keeps the 3D fit waiting
+  const early = load(0, 0);
+  early.set2DMode(true, box);
+  early.set2DMode(false);
+  assert.equal(early.awaitingSize, true);
+  reveal(early);
+  sameView(early.view3D, view);
+});
+
 test('the first sized fit announces itself, so a view captured before the size can be replaced', () => {
   globalThis.window = new EventTarget();
   globalThis.cancelAnimationFrame = () => {};

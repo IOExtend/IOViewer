@@ -92,7 +92,13 @@ export class NavigationControls extends EventTarget {
 
   // True while a fit made without a canvas size waits for the first size; 'sizedfit' follows when it is made.
   get awaitingSize() {
-    return this._unsizedFit !== null;
+    return this._unsizedFit !== null || !!this._saved3D?.unsizedFit;
+  }
+
+  // The 3D view: where the camera is, or in 2D mode where leaving it returns to.
+  get view3D() {
+    const { position, target } = this._saved3D ?? { position: this.camera.position, target: this.target };
+    return { position: position.clone(), target: target.clone() };
   }
 
   // A frame that is not laid out yet has no size. A fit made then takes a square and is made again at the first size.
@@ -106,10 +112,16 @@ export class NavigationControls extends EventTarget {
 
   // Re-derives aspect, the orthographic frustum and near/far from the current camera and canvas size.
   resize() {
-    const fit = this._unsizedFit;
-    if (fit && this._hasSize()) {
+    if (this.awaitingSize && this._hasSize()) {
+      const fit = this._unsizedFit;
+      const saved = this._saved3D;
       this._unsizedFit = null;
-      this.fitBox(fit, false);
+      if (saved?.unsizedFit) {
+        saved.position = this._fitPosition(saved.unsizedFit, saved.position.clone().sub(saved.target));
+        saved.unsizedFit = null;
+      }
+      if (fit) this.fitBox(fit, false);
+      else this.resize();
       this.dispatchEvent(new Event('sizedfit'));
       return;
     }
@@ -164,6 +176,16 @@ export class NavigationControls extends EventTarget {
     return this._bounds.sphere && this._bounds;
   }
 
+  // Where the perspective camera stands to show the whole box, on the side of its centre that `direction` points to.
+  _fitPosition(box, direction) {
+    const sphere = box.getBoundingSphere(new THREE.Sphere());
+    const radius = Math.max(sphere.radius, 1e-3);
+    const halfFov = THREE.MathUtils.degToRad(this._perspective.fov / 2);
+    const distance = radius / Math.sin(Math.min(halfFov, Math.atan(Math.tan(halfFov) * this._aspect())));
+    if (direction.lengthSq() < 1e-12) direction.copy(DEFAULT_DIRECTION);
+    return direction.normalize().multiplyScalar(distance).add(sphere.center);
+  }
+
   fitBox(box, animate = true) {
     if (box.isEmpty()) return;
     const sphere = box.getBoundingSphere(new THREE.Sphere());
@@ -183,13 +205,7 @@ export class NavigationControls extends EventTarget {
       if (!this._hasSize()) this._unsizedFit = box.clone();
       return;
     }
-    const radius = Math.max(sphere.radius, 1e-3);
-    const halfFov = THREE.MathUtils.degToRad(this._perspective.fov / 2);
-    const aspect = this._aspect();
-    const distance = radius / Math.sin(Math.min(halfFov, Math.atan(Math.tan(halfFov) * aspect)));
-    const direction = this.camera.position.clone().sub(this.target);
-    if (direction.lengthSq() < 1e-12) direction.copy(DEFAULT_DIRECTION);
-    const position = direction.normalize().multiplyScalar(distance).add(sphere.center);
+    const position = this._fitPosition(box, this.camera.position.clone().sub(this.target));
     if (animate) this.animateTo({ position, target: sphere.center });
     else {
       this.camera.zoom = 1;
@@ -212,6 +228,7 @@ export class NavigationControls extends EventTarget {
         target: this.target.clone(),
         zoom: this.camera.zoom,
         leftButtonMode: this.leftButtonMode,
+        unsizedFit: this._unsizedFit, // a 3D fit that waits for a size goes on waiting behind the 2D view
       };
       this.is2D = true;
       this.setProjection('orthographic');
@@ -228,6 +245,7 @@ export class NavigationControls extends EventTarget {
         this.leftButtonMode = saved.leftButtonMode;
         this.camera.zoom = saved.zoom;
         this._set(saved.position, saved.target);
+        this._unsizedFit = saved.unsizedFit; // left 2D before the first size: the 3D fit still waits for it
       } else {
         this.setProjection('perspective');
         this.leftButtonMode = 'orbit';
