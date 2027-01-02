@@ -150,7 +150,7 @@ export class Picker {
     // (picks come on every wheel notch and pointer press, and each draws the model; colours do not matter).
     this._last = null;
     this._lastTile = null;
-    this._key = new Float64Array(36);
+    this._key = new Float64Array(37);
     modelScene.root.addEventListener('change', (e) => {
       if (e.detail.kind !== 'appearance') this._last = this._lastTile = null;
     });
@@ -204,6 +204,8 @@ export class Picker {
     key.set([x, y, rect.width, rect.height]);
     key.set(this.camera.matrixWorld.elements, 4);
     key.set(this.camera.projectionMatrix.elements, 20);
+    // At full opacity the opaque line batch leaves the transparent sort, changing coplanar hits.
+    key[36] = this.lines?.count && this.scene.opacity < 1 ? 1 : 0;
     return key;
   }
 
