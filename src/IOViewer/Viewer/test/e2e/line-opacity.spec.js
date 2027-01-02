@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { viewerDir } from './global-setup.js';
 
 // Element indices of the synthetic line scene exported by global setup.
-const OPAQUE_RED = 0, PARTIAL_RED = 1, CLEAR_RED = 2, NEAR_GREEN = 3, FAR_BLUE = 4, FAR_GREEN = 5, NEAR_BLUE = 6;
+const OPAQUE_RED = 0, PARTIAL_RED = 1, CLEAR_RED = 2, NEAR_GREEN = 3, FAR_GREEN = 5, NEAR_BLUE = 6;
 const MIXED_GREEN = 7, MIXED_BLUE = 8;
 const BACKGROUND = [31, 34, 40];
 
@@ -12,10 +12,10 @@ const tool = (page, id) => page.locator(`[data-tool="${id}"]`);
 const frame = (page) => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 const pick = (page, at) => page.evaluate(([x, y]) => window.__ioviewer.picker.pick(x, y)?.element ?? null, at);
 
-// Frames every line in an orthographic view from +Z, then returns the screen centre of each line by element index.
-// Nearer lines have larger z, so a near line and a far line with the same x and y project to the same point.
-function layOut(page) {
-  return page.evaluate(() => {
+// Frames every line in an orthographic view from either side of Z, then returns the screen centre of each line by element index.
+// From +Z, nearer lines have larger z, so a near line and a far line with the same x and y project to the same point.
+function layOut(page, offsetZ = 8) {
+  return page.evaluate((dz) => {
     const { controls, lines } = window.__ioviewer;
     lines.root.updateMatrixWorld(true);
     const m = lines.root.matrixWorld.elements;
@@ -31,7 +31,7 @@ function layOut(page) {
     const centre = [0, 1, 2].map((axis) => world.reduce((sum, v) => sum + v.p[axis], 0) / world.length);
     controls.setProjection('orthographic');
     controls.restoreViewCamera({
-      position: [centre[0], centre[1], centre[2] + 8], target: centre, up: [0, 1, 0],
+      position: [centre[0], centre[1], centre[2] + dz], target: centre, up: [0, 1, 0],
     });
     const { camera } = controls;
     camera.updateMatrixWorld();
@@ -50,7 +50,7 @@ function layOut(page) {
       canvas.left + ((s.x / s.n) + 1) * canvas.width / 2,
       canvas.top + (1 - s.y / s.n) * canvas.height / 2,
     ]);
-  });
+  }, offsetZ);
 }
 
 // Ink of the 7x7 window around a screen point: the colour difference from the background, summed over the pixels that
@@ -123,5 +123,26 @@ test(`line source alpha shows in the exported page and in picking (pickFloat: ${
     }
   }
   expect(errors).toEqual([]);
+});
+
+test(`same-pixel picking and measurement follow changes in line order (pickFloat: ${pickFloat})`, async ({ page }) => {
+  await page.addInitScript((value) => { window.IOVIEWER_TEST = { pickFloat: value }; }, pickFloat);
+  await page.goto(pathToFileURL(path.join(viewerDir, 'test-results/line-opacity.html')).href);
+  await page.evaluate(() => window.__ioviewer.ready);
+  // From -Z the blended batch sorts behind the other batch once both are transparent.
+  const point = (await layOut(page, -8))[MIXED_GREEN];
+  await frame(page);
+  const hits = [];
+  for (const percent of [100, 99, 100]) {
+    await tool(page, 'opacity').click();
+    await page.locator('.ioviewer-opacity-slider').fill(String(percent));
+    await page.keyboard.press('Escape');
+    await frame(page);
+    hits.push(await page.evaluate(([x, y]) => {
+      const { picker } = window.__ioviewer;
+      return [picker.pick(x, y)?.element, picker.measureTile(x, y, 3)?.element];
+    }, point));
+  }
+  expect(hits).toEqual([[MIXED_BLUE, MIXED_BLUE], [MIXED_GREEN, MIXED_GREEN], [MIXED_BLUE, MIXED_BLUE]]);
 });
 }
