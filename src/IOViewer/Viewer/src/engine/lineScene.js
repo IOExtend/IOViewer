@@ -205,9 +205,9 @@ export class LineScene {
     const opacity = scene._opacity ?? 1;
     this._uniforms.opacity.value = opacity;
     const transparent = opacity < 1;
+    // Global opacity only blends the source-opaque batch; it keeps writing depth so that nearer lines still hide farther ones.
     if (this._material.transparent !== transparent) {
       this._material.transparent = transparent;
-      this._material.depthWrite = !transparent;
       this._material.needsUpdate = true;
     }
   }

@@ -25,8 +25,9 @@ test('line slots retain source opacity through filtering, appearance changes and
   for (const m of materials) {
     assert.equal(m.uniforms.opacity.value, 0.5);
     assert.ok(m.transparent);
-    assert.ok(!m.depthWrite);
   }
+  // Global opacity blends the source-opaque batch but keeps its depth writes; translucent source lines never write depth.
+  assert.deepEqual(materials.map(m => m.depthWrite), [true, false]);
   lines.syncAppearance({ ...scene, _opacity: 1 });
   const planes = [{}];
   lines.setClipping(planes, true);
