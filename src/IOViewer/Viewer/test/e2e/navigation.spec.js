@@ -158,29 +158,37 @@ test('zooming on beside the model, by wheel or by pinch, never leaves an empty v
     }
     return hits / (24 * 16);
   });
-  for (const at of [[100, 100], [1150, 650], [200, 640], [800, 230]]) {
-    const [x, y] = at;
-    for (const pinch of [false, true]) {
-      await page.evaluate(() => window.__ioviewer.controls.fitBox(window.__ioviewer.controls.visibleBox(), false));
-      const before = await page.evaluate(() => window.__ioviewer.camera.position.distanceTo(window.__ioviewer.controls.target));
-      if (pinch) {
-        // Real touch input: synthetic pointer events carry no active pointer, so the capture would throw and nothing would move.
-        const cdp = await page.context().newCDPSession(page);
-        const fingers = (spread) => [{ x: x - spread, y, id: 1 }, { x: x + spread, y, id: 2 }];
-        await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: fingers(20) });
-        for (let i = 1; i <= 12; i++) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: fingers(20 + 6 * i) });
-        await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-        await cdp.detach();
-      } else {
-        await page.evaluate(({ x, y }) => {
-          const { dom } = window.__ioviewer.controls;
-          for (let i = 0; i < 60; i++) dom.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, clientX: x, clientY: y, bubbles: true, cancelable: true }));
-        }, { x, y });
+  // Orthographic zoom keeps the distance: what shows the zoom is the distance over the camera zoom.
+  const scale = () => page.evaluate(() => {
+    const { camera, controls } = window.__ioviewer;
+    return camera.position.distanceTo(controls.target) / camera.zoom;
+  });
+  for (const projection of ['perspective', 'orthographic']) {
+    await page.evaluate((kind) => window.__ioviewer.controls.setProjection(kind), projection);
+    for (const at of [[100, 100], [1150, 650], [200, 640], [800, 230]]) {
+      const [x, y] = at;
+      for (const pinch of [false, true]) {
+        const label = `${projection} ${at} ${pinch ? 'pinch' : 'wheel'}`;
+        await page.evaluate(() => window.__ioviewer.controls.fitBox(window.__ioviewer.controls.visibleBox(), false));
+        const before = await scale();
+        if (pinch) {
+          // Real touch input: synthetic pointer events carry no active pointer, so the capture would throw and nothing would move.
+          const cdp = await page.context().newCDPSession(page);
+          const fingers = (spread) => [{ x: x - spread, y, id: 1 }, { x: x + spread, y, id: 2 }];
+          await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: fingers(20) });
+          for (let i = 1; i <= 12; i++) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: fingers(20 + 6 * i) });
+          await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+          await cdp.detach();
+        } else {
+          await page.evaluate(({ x, y }) => {
+            const { dom } = window.__ioviewer.controls;
+            for (let i = 0; i < 60; i++) dom.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, clientX: x, clientY: y, bubbles: true, cancelable: true }));
+          }, { x, y });
+        }
+        await page.waitForFunction(() => !window.__ioviewer.controls.animating);
+        expect(await scale(), `${label} zooms`).toBeLessThan(before);
+        expect(await shown(), label).toBeGreaterThan(0.01);
       }
-      await page.waitForFunction(() => !window.__ioviewer.controls.animating);
-      expect(await page.evaluate(() => window.__ioviewer.camera.position.distanceTo(window.__ioviewer.controls.target)),
-        `${at} ${pinch ? 'pinch' : 'wheel'} zooms`).toBeLessThan(before);
-      expect(await shown(), `${at} ${pinch ? 'pinch' : 'wheel'}`).toBeGreaterThan(0.01);
     }
   }
 });

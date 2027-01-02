@@ -582,9 +582,11 @@ const shown = (s) => {
 test('zooming in over an empty corner of the model never ends with an empty view, by wheel or by pinch', (t) => {
   const parts = [box3(0, 0, 0, 20, 20, 10), box3(70, 70, 0, 72, 72, 1), box3(-20, 60, 0, -19, 61, 1)]; // its box is mostly air
   for (const at of [[200, 700], [1400, 200], [300, 150], [1300, 800]]) {
-    for (const pinch of [false, true]) {
+    for (const [projection, pinch] of [['perspective', false], ['perspective', true], ['orthographic', false], ['orthographic', true]]) {
       const s = scene(t, parts, [90, -60, 60], [20, 30, 5]);
-      const first = shown(s);
+      s.controls.setProjection(projection);
+      // An orthographic zoom goes past parts smaller than the grid below: then what counts is that something is in view.
+      const first = projection === 'perspective' ? shown(s) : 1 / 300;
       const finger = (type, id, x) => s.send(type, x, at[1], { pointerId: id, pointerType: 'touch', isPrimary: id === 1, buttons: type === 'pointerup' ? 0 : 1 });
       for (let round = 0; round < 3; round++) {
         if (pinch) {
@@ -594,7 +596,7 @@ test('zooming in over an empty corner of the model never ends with an empty view
           finger('pointerup', 2, at[0] + 125);
           finger('pointerup', 1, at[0] - 125);
         } else s.wheel(...at, -8);
-        assert.ok(shown(s) >= first, `${at} ${pinch ? 'pinch' : 'wheel'} ${round}: ${shown(s)} of ${first}`);
+        assert.ok(shown(s) >= first, `${at} ${projection} ${pinch ? 'pinch' : 'wheel'} ${round}: ${shown(s)} of ${first}`);
       }
     }
   }
@@ -753,4 +755,44 @@ test('a pinch over empty space in the orthographic view keeps something it found
     return x >= 0 && x <= 1600 && y >= 0 && y <= 900 && !!s.controls.pick(x, y);
   };
   assert.ok([landingA, landingB].some((b) => onCanvas(b.getCenter(v(0, 0, 0)))), 'a landing is still in view');
+});
+
+test('the orthographic wheel over empty space keeps something in view, and a hit keeps the cursor point', (t) => {
+  const panels = [box3(-20, 0, 0, 0, 1, 20), box3(60, 0, 0, 80, 1, 20)]; // wide enough for the search by picks
+  const s = scene(t, panels, [30, -150, 10], [30, 20, 10]);
+  s.controls.setProjection('orthographic');
+  const zoom = s.controls.camera.zoom;
+  const eye = s.eye();
+  s.wheel(800, 450, -12); // between the panels
+  assert.ok(s.controls.camera.zoom > 6 * zoom, `${s.controls.camera.zoom}`);
+  assert.ok(shown(s) > 0, 'a panel is still in view');
+  assert.ok(s.picks() - 300 < 200, `one search for the burst: ${s.picks()}`); // `shown` made 300
+  s.wheel(800, 450, 12); // and back
+  near(s.controls.camera.zoom, zoom, 1e-9);
+  near(s.eye().distanceTo(eye), 0, 1e-6);
+
+  // Elsewhere, and on a panel: the point under the cursor stays.
+  const point = v(-5, 0, 7);
+  const at = s.screen(point);
+  s.wheel(...at, -6);
+  assert.ok(Math.hypot(...s.screen(point).map((c, i) => c - at[i])) < 1e-6, `${s.screen(point)} != ${at}`);
+
+  // Nothing in view at all: the cursor's own place.
+  const empty = scene(t, [], [30, -150, 10], [30, 20, 10]);
+  empty.controls.setProjection('orthographic');
+  const start = empty.eye();
+  empty.wheel(800, 450, -3);
+  near(empty.eye().distanceTo(start), 0, 1e-9);
+});
+
+test('a wheel burst of one projection does not carry over to the other', (t) => {
+  const s = scene(t, [building], [30, -150, 10], [30, 20, 10]);
+  s.controls.setProjection('orthographic');
+  s.wheel(800, 450, -1);
+  s.wheel(800, 450, 1); // back to a zoom of 1: the switch keeps the eye
+  s.controls.setProjection('perspective');
+  const fresh = scene(t, [building], s.eye().toArray(), s.controls.target.toArray());
+  s.wheel(800, 450, -1);
+  fresh.wheel(800, 450, -1);
+  near(s.eye().distanceTo(fresh.eye()), 0, 1e-6);
 });

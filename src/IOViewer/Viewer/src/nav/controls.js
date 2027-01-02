@@ -92,6 +92,7 @@ export class NavigationControls extends EventTarget {
     const previous = this.camera;
     if (next === previous) return;
     this._stopAnimation();
+    this.endZoomBurst(); // the two projections keep different things in place
     next.position.copy(previous.position);
     if (previous.isOrthographicCamera && previous.zoom !== 1) {
       // Zoomed meanwhile: match the apparent scale of what the view shows. Otherwise the camera stays where it is.
@@ -760,12 +761,19 @@ export class NavigationControls extends EventTarget {
       const distance = cam.position.distanceTo(this.target);
       const zoom = THREE.MathUtils.clamp(cam.zoom / factor, Math.max(1e-6, Math.min(cam.zoom, distance / maxDistance)), 1e6);
       if (zoom === cam.zoom) return;
-      // An anchor (from a pinch) keeps its place on the screen, so the zoom cannot leave the view empty; the wheel keeps
-      // the cursor's own place.
+      // The anchor keeps its place on the screen, so the zoom cannot leave the view empty. A pinch brings one. For the
+      // wheel it is what is in view nearest to the cursor over empty space, and otherwise the cursor's own place. Notches
+      // in quick succession keep it, so the view is searched once.
+      const now = performance.now();
+      let burst = this._zoom;
+      if (!anchor && !(burst && now - burst.time < ZOOM_BURST && isClick(burst, { x, y }) && burst.eye.equals(cam.position))) {
+        burst = { x, y, anchor: this.pick(x, y) ? null : this._seenNear(x, y, null) };
+      }
+      const held = anchor ?? burst.anchor;
       let at = { x, y };
-      if (anchor) {
+      if (held) {
         cam.updateMatrixWorld();
-        const ndc = anchor.clone().project(cam);
+        const ndc = held.clone().project(cam);
         at = { x: left + ((ndc.x + 1) / 2) * width, y: top + ((1 - ndc.y) / 2) * height };
       }
       // Translate in the view plane by the change in the cursor offset. Depth and the pivot distance stay fixed.
@@ -776,6 +784,7 @@ export class NavigationControls extends EventTarget {
       ).multiplyScalar(1 / cam.zoom - 1 / zoom).applyQuaternion(cam.quaternion);
       cam.zoom = zoom;
       this._set(cam.position.clone().add(shift), this.target.clone().add(shift));
+      if (!anchor) this._zoom = { ...burst, time: now, eye: cam.position.clone() };
       return;
     }
     if (factor === 1) return;
