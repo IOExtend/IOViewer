@@ -1112,8 +1112,9 @@ select:focus-visible {
   padding: 8px 12px 12px;
 }
 
-/* Short frames (an embedded or landscape viewer): the cube shrinks to leave the Properties panel room under it. */
-@media (max-height: 420px) {
+/* Short frames (an embedded or landscape viewer, or one so narrow that the toolbar takes three lines): the cube shrinks to
+   leave the Properties panel room. */
+@media (max-height: 420px), (max-height: 480px) and (max-width: 335px) {
   .ioviewer-viewcube {
     zoom: 0.6;
     top: calc((12px + var(--language-space, 0px)) / 0.6);
@@ -1123,6 +1124,22 @@ select:focus-visible {
   #ioviewer-properties {
     top: calc(120px + var(--language-space, 0px));
     max-height: calc(100% - 120px - var(--toolbar-space) - var(--language-space, 0px));
+  }
+}
+
+/* Short and narrow frames: the toolbar wraps and leaves no room under the cube, so Properties stands beside it, clear of
+   the rail. In the smallest frames it goes over the toolbar, keeping Close in reach; side panels stay above it. */
+@media (max-height: 420px) and (max-width: 640px), (max-height: 480px) and (max-width: 335px) {
+  .ioviewer-side-panel {
+    z-index: 2;
+  }
+
+  #ioviewer-properties {
+    top: 12px;
+    right: 121px; /* the cube's margin and width, and a gap */
+    z-index: 1;
+    max-width: calc(100% - 183px);
+    max-height: max(64px, calc(100% - 12px - var(--toolbar-space)));
   }
 }
 

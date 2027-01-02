@@ -614,17 +614,39 @@ test.describe('links', () => {
   });
 });
 
-test('a short frame: with an element selected the Properties panel keeps its Close button in reach under the view cube', async ({ page }) => {
-  await page.setViewportSize({ width: 640, height: 250 });
-  const errors = await open(page);
-  await page.evaluate(() => window.__ioviewer.selection.set([0]));
-  const close = page.locator('#ioviewer-properties .ioviewer-properties-close');
-  await expect(close).toBeVisible();
-  const reach = await close.evaluate((button) => {
-    const r = button.getBoundingClientRect();
-    const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-    return { inFrame: r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth, isTopmost: button.contains(top) };
+// Short frames: the toolbar is on one line from about 580 px up and wraps on narrower ones, below 336 px to three lines.
+for (const [width, height] of [[640, 250], [600, 220], [390, 240], [320, 240], [320, 450]]) {
+  test(`a ${width} x ${height} frame: with an element selected the Properties panel keeps its Close button in reach`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    const errors = await open(page);
+    await page.evaluate(() => window.__ioviewer.selection.set([0]));
+    const close = page.locator('#ioviewer-properties .ioviewer-properties-close');
+    await expect(close).toBeVisible();
+    const topmost = (button) => {
+      const r = button.getBoundingClientRect();
+      const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return { inFrame: r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth, isTopmost: button.contains(top) };
+    };
+    expect(await close.evaluate(topmost)).toEqual({ inFrame: true, isTopmost: true });
+    // A side panel opened over it keeps its own Close button. (In the smallest frame the toolbar already covers the rail.)
+    await rail(page, 'model').dispatchEvent('click');
+    expect(await sidePanel(page, 'model').locator('.ioviewer-panel-close').evaluate(topmost)).toEqual({ inFrame: true, isTopmost: true });
+    await rail(page, 'model').dispatchEvent('click');
+    await close.click();
+    await expect(page.locator('#ioviewer-properties')).toBeHidden();
+    expect(errors).toEqual([]);
   });
-  expect(reach).toEqual({ inFrame: true, isTopmost: true });
-  expect(errors).toEqual([]);
+}
+
+test('a short, narrow frame: Properties stands beside the view cube and above the wrapped toolbar', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 240 });
+  await open(page);
+  await page.evaluate(() => window.__ioviewer.selection.set([0]));
+  const box = (selector) => page.locator(selector).boundingBox();
+  const [panel, cube, toolbar, rails] = [await box('#ioviewer-properties'), await box('.ioviewer-viewcube'),
+    await box('.ioviewer-toolbar'), await box('.ioviewer-rail')];
+  expect(panel.height).toBeGreaterThan(60);
+  expect(panel.x).toBeGreaterThanOrEqual(rails.x + rails.width);
+  expect(panel.x + panel.width).toBeLessThanOrEqual(cube.x);
+  expect(panel.y + panel.height).toBeLessThanOrEqual(toolbar.y);
 });
