@@ -453,6 +453,14 @@ export class NavigationControls extends EventTarget {
     this.resize();
   }
 
+  // A pan or a zoom: moves the eye and the target together, or along the view axis, and leaves the picture turned as it is.
+  _shift(position, target) {
+    this._unsizedFit = null; // a later camera position replaces the fit
+    this.camera.position.copy(position);
+    this.target.copy(target);
+    this.resize();
+  }
+
   // Turns the picture about the view axis by `angle` radians, counterclockwise seen from the camera, over `ms`: eye,
   // target and zoom stay, so what is seen keeps its place in depth. Ends the running animation first.
   animateRoll(angle, ms = 400) {
@@ -470,7 +478,7 @@ export class NavigationControls extends EventTarget {
       this._set(eye, target, up.clone().applyAxisAngle(axis, angle * eased));
       this._animation = k < 1 ? requestAnimationFrame(step) : 0;
     };
-    this._land = null;
+    this._land = () => step(Infinity); // what comes next keeps the turn, so it must not stop part way
     this._animation = requestAnimationFrame(step);
   }
 
@@ -497,7 +505,9 @@ export class NavigationControls extends EventTarget {
   beginOrbit(at = null) {
     this._stopAnimation();
     this.level();
-    return this._pivot(at);
+    const pivot = this._pivot(at); // picked on the picture that was pressed
+    this._set(this.camera.position.clone(), this.target.clone()); // a turned picture is upright before the pivot is marked
+    return pivot;
   }
 
   // Turns the view about `pivot` by a drag of (dx, dy) pixels; also used by the view cube.
@@ -596,7 +606,7 @@ export class NavigationControls extends EventTarget {
     const across = new THREE.Vector3(-dx * worldPerPixel, 0, 0).applyQuaternion(cam.quaternion);
     const along = new THREE.Vector3(0, dy * worldPerPixel, 0).applyQuaternion(cam.quaternion);
     const shift = [across.clone().add(along), across, along].find((s) => s.lengthSq() > 0 && !this._losesModel(s));
-    if (shift) this._set(cam.position.clone().add(shift), this.target.clone().add(shift));
+    if (shift) this._shift(cam.position.clone().add(shift), this.target.clone().add(shift));
   }
 
   // True when moving the camera by `shift` takes the model out of the view, or out of the view without a margin of a tenth
@@ -741,10 +751,10 @@ export class NavigationControls extends EventTarget {
       const step = hit ? hit.distanceTo(cam.position) + 2 * cam.near : Infinity;
       if (step > ahead) break;
       ahead -= step;
-      this._set(cam.position.clone().addScaledVector(way, step), this.target.clone().addScaledVector(way, step));
+      this._shift(cam.position.clone().addScaledVector(way, step), this.target.clone().addScaledVector(way, step));
       something = this.near(x, y, MIN_SHARE);
     }
-    if (!cam.position.equals(eye)) this._set(eye, target);
+    if (!cam.position.equals(eye)) this._shift(eye, target);
     return something && seen;
   }
 
@@ -783,7 +793,7 @@ export class NavigationControls extends EventTarget {
         0,
       ).multiplyScalar(1 / cam.zoom - 1 / zoom).applyQuaternion(cam.quaternion);
       cam.zoom = zoom;
-      this._set(cam.position.clone().add(shift), this.target.clone().add(shift));
+      this._shift(cam.position.clone().add(shift), this.target.clone().add(shift));
       if (!anchor) this._zoom = { ...burst, time: now, eye: cam.position.clone() };
       return;
     }
@@ -820,17 +830,17 @@ export class NavigationControls extends EventTarget {
     // The target follows to the depth of the anchor, straight ahead: what the view is about is what was zoomed to.
     const forward = cam.getWorldDirection(new THREE.Vector3());
     const depth = Math.max(burst.anchor.clone().sub(position).dot(forward), this._scaled(MIN_DEPTH, 1 / 20));
-    this._set(position, position.clone().addScaledVector(forward, depth));
+    this._shift(position, position.clone().addScaledVector(forward, depth));
     if (this._viewDepth(burst.anchor) <= cam.near) { // passed, or so close that it is cut away
       const next = this.near ? this._beyond(x, y, way) : this._seenNear(x, y);
       // Behind the last surface the view would be all but empty: stay in front of it. Only `near` can tell, picks miss things.
       if (this.near && !next && factor < 1) {
-        this._set(start.position, start.target);
+        this._shift(start.position, start.target);
         this._zoom = { ...burst, last: true, time: now, eye: start.position };
         return;
       }
       burst.anchor = null; // passed it: the view is about what comes next
-      if (next) this._set(position, position.clone().addScaledVector(forward, Math.max(this._viewDepth(next), this._scaled(MIN_DEPTH, 1 / 20))));
+      if (next) this._shift(position, position.clone().addScaledVector(forward, Math.max(this._viewDepth(next), this._scaled(MIN_DEPTH, 1 / 20))));
     }
     this._zoom = { ...burst, last: false, limit: burst.limit * Math.max(factor, 1 / factor), time: now, eye: position };
   }

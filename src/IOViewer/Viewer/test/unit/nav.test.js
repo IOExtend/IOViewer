@@ -757,6 +757,94 @@ test('a pinch over empty space in the orthographic view keeps something it found
   assert.ok([landingA, landingB].some((b) => onCanvas(b.getCenter(v(0, 0, 0)))), 'a landing is still in view');
 });
 
+// What the picture is turned by: its up against the screen.
+const turnedBy = (s, up) => s.screenUp().angleTo(up);
+const overTheRoof = [[30, 20 - Math.sin(0.01) * 100, 10 + Math.cos(0.01) * 100], [30, 20, 10]]; // the cube's top view
+
+test('a turned view stays turned through a zoom and a pan, and an orbit levels it', (t) => {
+  for (const projection of ['perspective', 'orthographic']) {
+    const s = scene(t, [building], ...overTheRoof);
+    s.controls.setProjection(projection);
+    const upright = s.screenUp();
+    s.controls.animateRoll(Math.PI / 2);
+    s.play(500);
+    const turned = s.screenUp();
+    near(turnedBy(s, upright), Math.PI / 2, 1e-6);
+    const finger = (type, id, x) => s.send(type, x, 450, { pointerId: id, pointerType: 'touch', isPrimary: id === 1, buttons: type === 'pointerup' ? 0 : 1 });
+    const inputs = {
+      'wheel in': () => s.wheel(800, 450, -1),
+      'wheel out beside the model': () => s.wheel(100, 100, 2),
+      'right drag': () => s.drag([800, 450], [840, 450], { button: 2 }),
+      'middle drag': () => s.drag([800, 450], [820, 490], { button: 1 }),
+      pinch: () => {
+        finger('pointerdown', 1, 750);
+        finger('pointerdown', 2, 850);
+        finger('pointermove', 1, 700);
+        finger('pointermove', 2, 900);
+        finger('pointerup', 2, 900);
+        finger('pointerup', 1, 700);
+      },
+    };
+    for (const [name, input] of Object.entries(inputs)) {
+      const before = s.eye();
+      input();
+      assert.ok(s.eye().distanceTo(before) > 1e-6 || projection === 'orthographic', `${projection} ${name} moves`);
+      assert.ok(turnedBy(s, turned) < 1e-6, `${projection} ${name}: ${turnedBy(s, turned)}`);
+    }
+
+    // An orbit levels the picture; the dot still sits on its pivot, here well off the centre the picture turns about.
+    s.send('pointerdown', 1000, 450);
+    s.send('pointermove', 1010, 450);
+    const right = v(1, 0, 0).applyQuaternion(s.controls.camera.quaternion);
+    near(right.z, 0);
+    const pivot = s.screen(s.controls._drag.pivot);
+    near(parseFloat(s.controls._overlay.style.left), pivot[0], 1e-6);
+    near(parseFloat(s.controls._overlay.style.top), pivot[1], 1e-6);
+  }
+});
+
+test('input during a turn ends it instead of leaving the picture part way', (t) => {
+  for (const input of [(s) => s.wheel(800, 450, -1), (s) => s.drag([800, 450], [840, 450], { button: 2 })]) {
+    const s = scene(t, [building], ...overTheRoof);
+    const upright = s.screenUp();
+    s.controls.animateRoll(Math.PI / 2);
+    s.play(150);
+    input(s);
+    near(turnedBy(s, upright), Math.PI / 2, 1e-6);
+  }
+  const s = scene(t, [building], ...overTheRoof);
+  const upright = s.screenUp();
+  s.controls.animateRoll(Math.PI / 2);
+  s.play(150);
+  s.controls.animateRoll(Math.PI / 2); // a second click adds up
+  s.play(500);
+  near(turnedBy(s, upright), Math.PI, 1e-6);
+});
+
+test('a turned view stays turned as the wheel reaches the last surface and stops there', (t) => {
+  const far = box3(0, 0, -30, 60, 40, -29);
+  for (const slabs of [
+    [box3(0, 0, 0, 60, 40, 1)],
+    [box3(0, 0, 0, 60, 40, 1), far],
+    [box3(0, 0, 0.9, 60, 40, 1), box3(0, 0, 0.5, 60, 40, 0.6), far], // layers under a metre apart are passed as one wall
+  ]) {
+    const s = scene(t, slabs, ...overTheRoof);
+    const pick = s.controls.pick;
+    s.controls.near = (x, y) => { // everything in view counts
+      for (let i = 0; i < 400; i++) { const hit = pick(40 + 80 * (i % 20), 22 + 45 * Math.floor(i / 20)); if (hit) return hit; }
+      return null;
+    };
+    s.controls.animateRoll(Math.PI / 2);
+    s.play(500);
+    const turned = s.screenUp();
+    for (let i = 0; i < 60; i++) {
+      s.wheel(800, 450, -1);
+      assert.ok(turnedBy(s, turned) < 1e-6, `${slabs.length} slabs, notch ${i}: ${turnedBy(s, turned)}`);
+    }
+    assert.ok(slabs.length > 1 ? s.eye().z < 0 : s.eye().z > 1, `${slabs.length} slabs: ${s.eye().z}`);
+  }
+});
+
 test('the orthographic wheel over empty space keeps something in view, and a hit keeps the cursor point', (t) => {
   const panels = [box3(-20, 0, 0, 0, 1, 20), box3(60, 0, 0, 80, 1, 20)]; // wide enough for the search by picks
   const s = scene(t, panels, [30, -150, 10], [30, 20, 10]);

@@ -662,6 +662,40 @@ test('view cube turn buttons keep the zoom, and turn a saved view from above by 
   }
 });
 
+for (const projection of ['perspective', 'orthographic']) {
+  test(`a turned ${projection} top view stays turned through a wheel notch and a right drag`, async ({ page }) => {
+    const errors = await open(page);
+    await page.evaluate((kind) => {
+      const { controls } = window.__ioviewer;
+      controls.setProjection(kind);
+      controls.restoreViewCamera({ position: [4, 3, 25], target: [4, 3, 5], up: [0, 1, 0] });
+    }, projection);
+    await frame(page);
+    await page.locator('.ioviewer-viewcube-roll[data-roll="cw"]').press('Enter');
+    await settle(page);
+    const screenUp = () => page.evaluate(() => {
+      const { camera } = window.__ioviewer;
+      return camera.up.clone().set(0, 1, 0).applyQuaternion(camera.quaternion).toArray();
+    });
+    const turned = await screenUp();
+    expect(Math.abs(turned[0])).toBeCloseTo(1, 6);
+    const pose = () => page.evaluate(() => [...window.__ioviewer.camera.position.toArray(), window.__ioviewer.camera.zoom]);
+    const kept = async (input, act) => {
+      const before = await pose();
+      await act();
+      await frame(page);
+      expect(await pose(), input).not.toEqual(before);
+      (await screenUp()).forEach((value, i) => expect(value, input).toBeCloseTo(turned[i], 6));
+    };
+    await kept('wheel', async () => {
+      await page.mouse.move(640, 400);
+      await page.mouse.wheel(0, -100);
+    });
+    await kept('right drag', () => drag(page, 'right', [640, 400], [680, 400]));
+    expect(errors).toEqual([]);
+  });
+}
+
 test('view cube does nothing in 2D', async ({ page }) => {
   await open(page);
   await page.locator('[data-tool="mode2d"]').click();
