@@ -614,21 +614,39 @@ test.describe('links', () => {
   });
 });
 
-// Short frames: the toolbar is on one line from about 580 px up and wraps on narrower ones, below 336 px to three lines.
+// Short frames with both single-row and wrapped toolbars.
 for (const [width, height] of [[640, 250], [600, 220], [390, 240], [320, 240], [320, 450]]) {
-  test(`a ${width} x ${height} frame: with an element selected the Properties panel keeps its Close button in reach`, async ({ page }) => {
+  test(`a ${width} x ${height} frame: Properties Close and navigation are reachable with a selection`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     const errors = await open(page);
     await page.evaluate(() => window.__ioviewer.selection.set([0]));
     const close = page.locator('#ioviewer-properties .ioviewer-properties-close');
     await expect(close).toBeVisible();
+    await frame(page);
     const topmost = (button) => {
       const r = button.getBoundingClientRect();
       const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
       return { inFrame: r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth, isTopmost: button.contains(top) };
     };
     expect(await close.evaluate(topmost)).toEqual({ inFrame: true, isTopmost: true });
-    // A side panel opened over it keeps its own Close button. (In the smallest frame the toolbar already covers the rail.)
+    for (const id of ['orbit', 'pan', 'fit', 'projection']) {
+      expect(await page.locator(`[data-tool="${id}"]`).evaluate(topmost), id).toEqual({ inFrame: true, isTopmost: true });
+    }
+    if (width === 320 && height === 240) {
+      const properties = await page.locator('#ioviewer-properties').boundingBox();
+      const toolbar = await page.getByRole('toolbar').boundingBox();
+      expect(properties.y + properties.height).toBeLessThanOrEqual(toolbar.y);
+      const pan = page.locator('[data-tool="pan"]');
+      const orbit = page.locator('[data-tool="orbit"]');
+      await pan.click();
+      await expect(pan).toHaveAttribute('aria-pressed', 'true');
+      await page.keyboard.press('Shift+Tab');
+      await expect(orbit).toBeFocused();
+      await page.keyboard.press('Enter');
+      await expect(orbit).toHaveAttribute('aria-pressed', 'true');
+      expect(await selected(page)).toEqual([0]);
+    }
+    // A side panel opened over it keeps its own Close button.
     await rail(page, 'model').dispatchEvent('click');
     expect(await sidePanel(page, 'model').locator('.ioviewer-panel-close').evaluate(topmost)).toEqual({ inFrame: true, isTopmost: true });
     await rail(page, 'model').dispatchEvent('click');
