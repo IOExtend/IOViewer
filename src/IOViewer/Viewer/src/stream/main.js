@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { formatCount, setupLanguage, t } from '../i18n.js';
 import { NavigationControls } from '../nav/controls.js';
+import { nearestBox } from './nearestBox.js';
 import { MAX_TILE_MESH, MESH_BUDGET, MIB, validateManifest } from './manifest.js';
 
 const canvas = document.querySelector('canvas');
@@ -56,7 +57,6 @@ function start(manifest, context) {
   });
 
   const ndc = new THREE.Vector2(), ray = new THREE.Raycaster();
-  const testPoint = new THREE.Vector3(), closest = new THREE.Vector3();
   const matrix = new THREE.Matrix4(), frustum = new THREE.Frustum();
   let pointed = null;
   const controls = new NavigationControls(camera, canvas, { pick, visibleBox: () => bounds });
@@ -66,17 +66,9 @@ function start(manifest, context) {
     ndc.set(2 * (x - rect.left) / rect.width - 1, 1 - 2 * (y - rect.top) / rect.height);
     controls.camera.updateMatrixWorld();
     ray.setFromCamera(ndc, controls.camera);
-    let distance = Infinity;
-    pointed = null;
-    for (const entry of tiles) {
-      if (!ray.ray.intersectBox(entry.box, testPoint)) continue;
-      const squared = testPoint.distanceToSquared(ray.ray.origin);
-      if (squared >= distance) continue;
-      distance = squared;
-      closest.copy(testPoint);
-      pointed = entry;
-    }
-    return pointed ? closest.clone() : null;
+    const nearest = nearestBox(ray.ray, tiles);
+    pointed = nearest?.item ?? null;
+    return nearest?.point ?? null;
   }
 
   const resident = new Map(), failed = new Map(), visited = new Set();

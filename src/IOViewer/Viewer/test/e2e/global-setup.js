@@ -279,6 +279,21 @@ export default function globalSetup() {
   writeFileSync(path.join(results, 'family-hidden.html'), readFileSync(path.join(results, 'hidden.html'), 'utf8')
     .replace(metaBlock, (_, open, meta) => open + withTypes(JSON.parse(meta), [familyType('Only', [], [0, 1, 2, 3, 4])])));
 
+  const overhead = largeModel(4);
+  const panels = [[0, 0, 0, 0.08], [1.65, 0, 0, 0.08], [20, 0, 0, 3], [20, 0, 15, 0.065]];
+  overhead.Geometries = panels.map(([x, y, z, half], i) => ({
+    Id: i + 1,
+    Vertices: [v(x - half, y - half, z), v(x + half, y - half, z), v(x + half, y + half, z), v(x - half, y + half, z)],
+    Indices: [0, 1, 2, 0, 2, 3],
+  }));
+  overhead.Meshes.forEach((mesh, i) => {
+    mesh.GeometryId = i + 1;
+    mesh.Transform.Translation = v(0, 0, 0);
+  });
+  const overheadPath = path.join(results, 'overhead.json');
+  writeFileSync(overheadPath, JSON.stringify(overhead));
+  exportHtml(overheadPath, 'overhead');
+
   const building = JSON.parse(readFileSync(path.join(fixturesDir, 'building.json'), 'utf8'));
   const bcfModel = structuredClone(building);
   const bcfElement = (name) => bcfModel.Scene.Elements.find((element) => element.Name === name);

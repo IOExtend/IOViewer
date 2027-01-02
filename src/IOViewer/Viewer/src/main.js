@@ -239,6 +239,7 @@ function start(data, context) {
   });
   const controls = new NavigationControls(camera, canvas, {
     pick: (x, y) => picker.pick(x, y)?.point ?? null,
+    near: (x, y, share) => picker.near(x, y, share),
     visibleBox,
   });
   controls.addEventListener('change', () => {
@@ -246,6 +247,8 @@ function start(data, context) {
     refreshMeasurePreview();
     requestRender();
   });
+  // A zoom burst's anchor may be cut away by a new section plane: the next notch picks afresh.
+  sections.addEventListener('change', () => controls.endZoomBurst());
   scene.root.addEventListener('change', (e) => {
     if (e.detail.kind === 'appearance') {
       points.syncAppearance(scene);
@@ -264,7 +267,7 @@ function start(data, context) {
   let viewCube;
   const selection = new Selection();
   selection.addEventListener('change', () => scene.setHighlighted([...selection.values()]));
-  const ui = mountUI({ root: uiRoot, data, scene, controls, picker, selection, measure });
+  const ui = mountUI({ root: uiRoot, data, scene, controls, picker, selection, sections, measure });
   controls.addEventListener('mode2d', () => {
     ui.sync2DState();
     viewCube?.set2D(controls.is2D);
@@ -355,6 +358,11 @@ function start(data, context) {
       if (element >= 0) selection.toggle(element);
     } else if (element >= 0) selection.set([element]);
     else if (!shift) selection.clear();
+  });
+  // Two completed clicks in place make a double click (NavigationControls); a drag between them does not.
+  controls.addEventListener('dblclick', (e) => {
+    const element = measure.active ? -1 : picker.pick(e.detail.x, e.detail.y)?.element ?? -1;
+    if (element >= 0) controls.zoomToBox(scene.elementBox(element));
   });
   // Box select replaces the selection, Ctrl+box adds to it; a sliver (< 4 px either way) counts as a click on nothing.
   // Elements the section cuts away entirely are not selected. With the distance tool on, the selection stays.

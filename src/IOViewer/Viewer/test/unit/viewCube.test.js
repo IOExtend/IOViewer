@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import { viewDirection, regionAt, alignedFace, arrowView, headingSide, poleView } from '../../src/nav/viewCube.js';
+import { viewDirection, regionAt, alignedFace, arrowView, headingSide, poleView, rollView } from '../../src/nav/viewCube.js';
 import { interpolateView, poleCrossing } from '../../src/nav/math.js';
 
 const v = (x, y, z) => new THREE.Vector3(x, y, z);
@@ -53,21 +53,64 @@ test('arrow right from front gives right; left gives left; up and down go to top
   close(arrowView(v(1, 0, 0), 'down'), v(Math.sin(0.01), 0, -Math.cos(0.01)));
 });
 
-test('arrows from the top view: down goes to the heading side, up to the opposite side, left and right turn it', () => {
+test('arrows from the top and bottom lead to the side face on that side of the screen', () => {
   // Top view reached from the front: the camera sits 0.01 rad towards -Y and the back is at the top of the screen.
   const offset = v(0, -Math.sin(0.01), Math.cos(0.01));
   close(arrowView(offset, 'up'), viewDirection('back'));
   close(arrowView(offset, 'down'), viewDirection('front'));
-  const turned = arrowView(offset, 'right');
-  assert.equal(alignedFace(turned), 'top');
-  close(turned, v(Math.sin(0.01), 0, Math.cos(0.01)));
+  close(arrowView(offset, 'right'), viewDirection('right'));
+  close(arrowView(offset, 'left'), viewDirection('left'));
   // Bottom view seen from the front: the front is at the top of the screen.
   close(arrowView(v(0, -Math.sin(0.01), -Math.cos(0.01)), 'up'), viewDirection('front'));
   close(arrowView(v(0, -Math.sin(0.01), -Math.cos(0.01)), 'down'), viewDirection('back'));
 });
 
-test('arrowView is null when the view is not aligned with a face', () => {
-  assert.equal(arrowView(v(1, -1, 0.8).normalize(), 'right'), null);
+test('every arrow leads to the face next to that side of the screen, from every face and heading', () => {
+  const faces = ['front', 'right', 'back', 'left', 'top', 'bottom'];
+  const views = [...faces.slice(0, 4).map(viewDirection)];
+  for (const pole of ['top', 'bottom']) for (const side of faces.slice(0, 4)) views.push(poleView(pole, viewDirection(side)));
+  for (const offset of views) {
+    const view = new THREE.Matrix4().lookAt(offset, v(0, 0, 0), v(0, 0, 1));
+    const [x, y] = [v(0, 0, 0).setFromMatrixColumn(view, 0), v(0, 0, 0).setFromMatrixColumn(view, 1)];
+    for (const [arrow, side] of [['right', x], ['left', x.clone().negate()], ['up', y], ['down', y.clone().negate()]]) {
+      assert.ok(arrowView(offset, arrow).angleTo(side) < 0.03, `${offset.toArray()} ${arrow}`);
+    }
+  }
+});
+
+test('arrows from a view between faces stop at multiples of 45 degrees', () => {
+  const load = v(1, -1, 0.8).normalize();
+  const degrees = (d) => [Math.atan2(d.y, d.x), Math.asin(d.z)].map((a) => Math.round(a * 180 / Math.PI * 1000) / 1000);
+  const elevation = degrees(load)[1];
+  assert.deepEqual(degrees(arrowView(load, 'right')), [0, elevation]);
+  assert.deepEqual(degrees(arrowView(load, 'left')), [-90, elevation]);
+  assert.deepEqual(degrees(arrowView(load, 'up')), [-45, 45]);
+  assert.deepEqual(degrees(arrowView(load, 'down')), [-45, 0]);
+  assert.equal(alignedFace(arrowView(arrowView(load, 'up'), 'up')), 'top');
+  // Eight steps make a full turn, and each one moves.
+  let view = load;
+  for (let i = 0; i < 8; i++) {
+    const next = arrowView(view, 'right');
+    assert.ok(next.angleTo(view) > 0.5);
+    view = next;
+  }
+  close(view, load);
+  assert.throws(() => arrowView(load, 'sideways'), RangeError);
+});
+
+test('rollView turns the picture of a top or bottom view clockwise or back, and no other view', () => {
+  const upOf = (offset) => v(0, 0, 0).setFromMatrixColumn(new THREE.Matrix4().lookAt(offset, v(0, 0, 0), v(0, 0, 1)), 1);
+  for (const pole of ['top', 'bottom']) {
+    const offset = poleView(pole, viewDirection('front'));
+    const turned = rollView(offset, true);
+    assert.equal(alignedFace(turned), pole);
+    // The picture turns clockwise when what was up on the screen is now to the right.
+    const right = v(0, 0, 0).setFromMatrixColumn(new THREE.Matrix4().lookAt(turned, v(0, 0, 0), v(0, 0, 1)), 0);
+    assert.ok(right.angleTo(upOf(offset)) < 0.03, pole);
+    close(rollView(turned, false), offset);
+  }
+  assert.equal(rollView(viewDirection('front'), true), null);
+  assert.equal(rollView(v(1, -1, 0.8), true), null);
 });
 
 test('headingSide snaps to the nearest side; a 45 degree or vertical heading goes to front, then right, back, left', () => {
@@ -104,7 +147,7 @@ test('load view -> top -> up lands on the same face for any target and distance'
 test('a diagonal top view (reached by orbiting) still gives whole faces for every arrow', () => {
   const diagonal = v(Math.sin(0.01) * Math.SQRT1_2, -Math.sin(0.01) * Math.SQRT1_2, Math.cos(0.01));
   close(arrowView(diagonal, 'up'), viewDirection('back'));
-  close(arrowView(diagonal, 'right'), v(Math.sin(0.01), 0, Math.cos(0.01))); // the front heading turned to right
+  close(arrowView(diagonal, 'right'), viewDirection('right'));
 });
 
 test('far-edge cube arrows cross the pole without swinging sideways or flipping camera up', () => {

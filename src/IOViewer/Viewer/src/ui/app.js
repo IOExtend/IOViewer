@@ -32,21 +32,27 @@ async function copyText(text) {
  * onEscape(handler) adds a handler that Esc tries, in order, after closing the context menu and before clearing the
  * selection: it returns true when it used the key.
  */
-export function mountUI({ root, data, scene, controls, picker, selection, measure }) {
+export function mountUI({ root, data, scene, controls, picker, selection, sections, measure }) {
   const { meta } = data;
   const fitAll = () => controls.fitBox(scene.visibleBox());
+  const boxOf = (elements) => {
+    if (!elements.length) return null;
+    const [first, ...rest] = elements;
+    const box = scene.elementBox(first);
+    for (const i of rest) box.union(scene.elementBox(i));
+    return box;
+  };
+  // Elements hidden or cut away stay selected, but the view cube and an orbit must not lead to what cannot be seen.
+  controls.selectionBox = () => {
+    const clip = sections.clipping();
+    return boxOf([...selection.values()].filter((i) => scene.isVisible(i) && !sections.isCut(scene.elementBox(i), clip)));
+  };
   const actions = {
     hide: scene.setVisible && (() => selection.size && scene.setVisible([...selection.values()], false)),
     isolate: scene.isolate && (() => selection.size && scene.isolate([...selection.values()])),
     showAll: scene.showAll && (() => scene.showAll()),
-    // Selection's combined box; nothing selected fits everything shown.
-    zoomTo: () => {
-      if (!selection.size) return fitAll();
-      const [first, ...rest] = selection.values();
-      const box = scene.elementBox(first);
-      for (const i of rest) box.union(scene.elementBox(i));
-      controls.zoomToBox(box);
-    },
+    // Nothing selected fits everything shown.
+    zoomTo: () => controls.zoomToBox(boxOf([...selection.values()]) ?? scene.visibleBox()),
     fitAll,
   };
 
@@ -101,7 +107,7 @@ export function mountUI({ root, data, scene, controls, picker, selection, measur
     toolbar.setActive('mode2d', is2D);
     toolbar.setEnabled('orbit', !is2D);
     toolbar.setEnabled('projection', !is2D);
-    toolbar.setActive('projection', is2D || controls.camera.isOrthographicCamera);
+    toolbar.setActive('projection', is2D || !!controls.camera.isOrthographicCamera);
     toolbar.setActive('orbit', !is2D && controls.leftButtonMode === 'orbit');
     toolbar.setActive('pan', is2D || controls.leftButtonMode === 'pan');
   };

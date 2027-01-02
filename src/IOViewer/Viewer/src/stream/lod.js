@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { formatCount, setupLanguage, t } from '../i18n.js';
 import { NavigationControls } from '../nav/controls.js';
+import { nearestBox } from './nearestBox.js';
 import { MESH_BUDGET, MIB } from './manifest.js';
 import { detailInputBytes, detailMeshBytes, FACES, INSTANCE_FLOATS, STEP, VERTICES, validateClusters } from './clusters.js';
 import { chooseLevel, clusterMaterial, makeTemplates } from './lodShapes.js';
@@ -88,7 +89,6 @@ function start(manifest, instances, context) {
   }
 
   const ndc = new THREE.Vector2(), ray = new THREE.Raycaster();
-  const point = new THREE.Vector3(), closest = new THREE.Vector3();
   const frustum = new THREE.Frustum(), matrix = new THREE.Matrix4();
   let pointed = null;
   const controls = new NavigationControls(camera, canvas, { pick, visibleBox: () => bounds });
@@ -97,14 +97,9 @@ function start(manifest, instances, context) {
     ndc.set(2 * (x - rect.left) / rect.width - 1, 1 - 2 * (y - rect.top) / rect.height);
     camera.updateMatrixWorld();
     ray.setFromCamera(ndc, camera);
-    let best = Infinity;
-    pointed = null;
-    for (const root of roots) {
-      if (!ray.ray.intersectBox(root.box, point)) continue;
-      const distance = point.distanceToSquared(ray.ray.origin);
-      if (distance < best) { best = distance; closest.copy(point); pointed = root; }
-    }
-    return pointed ? closest.clone() : null;
+    const nearest = nearestBox(ray.ray, roots);
+    pointed = nearest?.item ?? null;
+    return nearest?.point ?? null;
   }
 
   const resident = new Map(), pending = new Map(), failed = new Map(), transferred = [];

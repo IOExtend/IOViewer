@@ -171,8 +171,8 @@ is capped per frame. Each upload submits one triangle to initialize the page buf
 eligible for display. Slow frames during movement or refinement can reduce framebuffer scale to 60% per axis.
 The usual draw threshold returns when motion ends, and native resolution returns once the uploads finish.
 Wheel zoom limits the apparent camera distance by the visible model radius in either projection. Perspective pan
-and zoom use the depth of the picked point when it lies beyond the virtual camera target. A miss checks the viewport
-centre to keep gestures responsive after the target has drifted close to the eye.
+and zoom use the depth of the picked point. A miss tries a grid of points over the viewport, nearest to the cursor first,
+to keep gestures responsive after the target has drifted close to the eye.
 The benchmark holds detail responses to verify that the viewer continues to draw the selected region, then orbits the
 model and follows a closer path through it.
 

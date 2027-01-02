@@ -6,12 +6,35 @@ API between minor releases.
 
 ## [Unreleased]
 
+### Added
+
+- Viewer navigation: Shift+middle drag orbits, as in Revit and Navisworks; a double click zooms to an object and a double
+  middle click fits the model; two fingers pan and zoom on a touch screen; a dot marks the point an orbit turns about.
+- The view cube can be dragged to orbit, and two buttons turn a top or bottom view by 90°.
+- An orbit turns about the selected objects while their centre is in view, as in Revit, wherever the drag starts.
+
 ### Changed
 
+- The view cube is larger and its arrows always show. From a view between faces they stop at multiples of 45°; on the top
+  and bottom, left and right lead to the side faces. Faces, edges, corners and arrows now fit the selection, or the whole
+  visible model when nothing is selected, instead of turning about wherever the camera target was left.
 - Update the CLI to RvtIO.Scene 0.11.0 for schema-based Revit project decoding, display parameter values, and corrected group-template and family geometry handling.
 
 ### Fixed
 
+- Viewer navigation no longer depends on a stale camera target. A pan keeps the grabbed point under the cursor instead of
+  moving the model by a millimetre or out of sight, and keeps the bounding box of the model in view. The wheel zooms at a
+  steady pace up to a surface and through it, unless hardly anything would be in view behind it, and zooming over empty
+  space heads for the visible geometry nearest to the cursor.
+  An orbit over empty space beside a detail no longer sweeps the camera across the site, and inside a model it turns about
+  what is seen near the cursor instead of a point just in front of the camera.
+- A trackpad pinch zooms as far as the fingers move, and a wheel notch in Firefox zooms as far as in Chromium.
+- Saved views from straight above, or with a tilted horizon, can be orbited and turned with the view cube.
+- A second click on a view cube arrow during its turn adds up instead of reaching the model, and the cube no longer acts
+  in 2D mode. The projection button is lit only in the orthographic view.
+- Switching from orthographic to perspective after zooming no longer puts the camera inside the model.
+- Zooming to a low element in 2D no longer hides what is above it.
+- The streaming viewer no longer takes the far side of a box around the camera for the surface under the cursor.
 - Refresh picks and measurement snaps on overlapping lines when global opacity crosses between 100% and a lower value.
   The offline viewer applies line material opacity as well as global opacity and ignores fully transparent lines when picking.
 

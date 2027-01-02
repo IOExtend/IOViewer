@@ -949,56 +949,64 @@ select:focus-visible {
   opacity: 0.45;
 }
 
-/* View cube, top right: a 96 px cube with an arrow on each side and "home" in the corner. Only the cube canvas
+/* View cube, top right: a 120 px cube with an arrow on each side, "home" and the turn buttons in the corners. Only the cube canvas
    and the buttons take pointer events. */
 .ioviewer-viewcube {
   position: absolute;
   top: calc(12px + var(--language-space, 0px));
   right: 12px;
-  width: 132px;
-  height: 132px;
+  width: 168px;
+  height: 168px;
   pointer-events: none;
 }
 
 .ioviewer-viewcube-canvas {
   position: absolute;
-  left: 18px;
-  top: 18px;
+  left: 24px;
+  top: 24px;
   pointer-events: auto;
   cursor: pointer;
+  touch-action: none;
 }
 
 .ioviewer-viewcube-arrow,
+.ioviewer-viewcube-roll,
 .ioviewer-viewcube-home {
   position: absolute;
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 18px;
-  height: 18px;
+  width: 24px;
+  height: 24px;
   padding: 0;
   border: 1px solid var(--border);
   border-radius: 4px;
   background: var(--panel);
-  color: var(--text-dim);
+  color: var(--text);
   pointer-events: auto;
   cursor: pointer;
 }
 
+.ioviewer-viewcube-roll[hidden] {
+  display: none;
+}
+
 .ioviewer-viewcube-arrow:hover,
+.ioviewer-viewcube-roll:hover,
 .ioviewer-viewcube-home:hover {
   background: var(--button-hover);
   color: #fff;
 }
 
 .ioviewer-viewcube-arrow svg,
+.ioviewer-viewcube-roll svg,
 .ioviewer-viewcube-home svg {
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
 }
 
 .ioviewer-viewcube-arrow[data-arrow="up"] {
-  left: 57px;
+  left: 72px;
   top: 0;
 }
 
@@ -1007,7 +1015,7 @@ select:focus-visible {
 }
 
 .ioviewer-viewcube-arrow[data-arrow="down"] {
-  left: 57px;
+  left: 72px;
   bottom: 0;
 }
 
@@ -1017,7 +1025,7 @@ select:focus-visible {
 
 .ioviewer-viewcube-arrow[data-arrow="left"] {
   left: 0;
-  top: 57px;
+  top: 72px;
 }
 
 .ioviewer-viewcube-arrow[data-arrow="left"] svg {
@@ -1026,7 +1034,21 @@ select:focus-visible {
 
 .ioviewer-viewcube-arrow[data-arrow="right"] {
   right: 0;
-  top: 57px;
+  top: 72px;
+}
+
+.ioviewer-viewcube-roll {
+  bottom: 0;
+  right: 0;
+}
+
+.ioviewer-viewcube-roll[data-roll="ccw"] {
+  right: auto;
+  left: 0;
+}
+
+.ioviewer-viewcube-roll[data-roll="ccw"] svg {
+  transform: scaleX(-1);
 }
 
 .ioviewer-viewcube-home {
@@ -1066,6 +1088,12 @@ select:focus-visible {
     display: none;
   }
 
+  .ioviewer-viewcube {
+    zoom: 0.75; /* its own offsets too */
+    top: calc((12px + var(--language-space, 0px)) / 0.75);
+    right: 16px;
+  }
+
   .ioviewer-viewcube-home {
     z-index: 2;
     left: auto;
@@ -1076,12 +1104,41 @@ select:focus-visible {
 /* Properties of the selection, right, below the view cube. */
 #ioviewer-properties {
   right: 12px;
-  top: calc(152px + var(--language-space, 0px));
+  top: calc(188px + var(--language-space, 0px));
   width: 300px;
   max-width: calc(100% - 24px);
-  max-height: calc(100% - 152px - var(--toolbar-space) - var(--language-space, 0px));
+  max-height: calc(100% - 188px - var(--toolbar-space) - var(--language-space, 0px));
   overflow: auto;
   padding: 8px 12px 12px;
+}
+
+/* Short frames (an embedded or landscape viewer, or one so narrow that the toolbar takes three lines): the cube shrinks to
+   leave the Properties panel room. */
+@media (max-height: 420px), (max-height: 480px) and (max-width: 335px) {
+  .ioviewer-viewcube {
+    zoom: 0.6;
+    top: calc((12px + var(--language-space, 0px)) / 0.6);
+    right: calc(12px / 0.6);
+  }
+
+  #ioviewer-properties {
+    top: calc(120px + var(--language-space, 0px));
+    max-height: calc(100% - 120px - var(--toolbar-space) - var(--language-space, 0px));
+  }
+}
+
+/* Short and narrow frames: keep Properties beside the cube and above the wrapped toolbar, clear of the rail. */
+@media (max-height: 420px) and (max-width: 640px), (max-height: 480px) and (max-width: 335px) {
+  .ioviewer-side-panel {
+    z-index: 2;
+  }
+
+  #ioviewer-properties {
+    top: 12px;
+    right: 121px; /* the cube's margin and width, and a gap */
+    max-width: calc(100% - 183px);
+    max-height: calc(100% - 12px - var(--toolbar-space));
+  }
 }
 
 #ioviewer-properties header {
@@ -1213,6 +1270,13 @@ select:focus-visible {
   text-transform: uppercase;
   color: var(--muted);
   white-space: nowrap;
+}
+
+/* Leave room above the toolbar for Properties without shrinking button targets or removing group labels. */
+@media (max-height: 420px) and (max-width: 335px) {
+  .ioviewer-toolbar-group {
+    padding-inline: 4px;
+  }
 }
 
 /* Context menu */

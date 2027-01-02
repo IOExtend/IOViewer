@@ -4,11 +4,11 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { viewerDir } from './global-setup.js';
 
-async function open(page) {
+async function open(page, name = 'building') {
   const errors = [];
   page.on('console', (message) => message.type() === 'error' && errors.push(message.text()));
   page.on('pageerror', (error) => errors.push(error.message));
-  await page.goto(pathToFileURL(path.join(viewerDir, 'test-results', 'building.html')).href);
+  await page.goto(pathToFileURL(path.join(viewerDir, 'test-results', `${name}.html`)).href);
   await page.evaluate(() => window.__ioviewer.ready);
   await page.evaluate(() => {
     window.__events = [];
@@ -25,6 +25,13 @@ const distance = (page) =>
   page.evaluate(() => {
     const { camera, controls } = window.__ioviewer;
     return camera.position.distanceTo(controls.target);
+  });
+// Distance to what the wheel zooms to: the point that was under the client point (640, 400) when first asked.
+const anchorDistance = (page) =>
+  page.evaluate(() => {
+    const { camera, picker } = window.__ioviewer;
+    window.__anchor ??= picker.pick(640, 400).point;
+    return camera.position.distanceTo(window.__anchor);
   });
 const shot = (page) => page.screenshot({ clip: { x: 340, y: 200, width: 600, height: 400 } });
 const overlayCount = (page) =>
@@ -81,15 +88,15 @@ test('short right click emits contextmenu, right drag pans without it', async ({
 
 test('wheel zooms by 0.85 per notch and the model stays inside near/far', async ({ page }) => {
   await open(page);
-  const d0 = await distance(page);
+  const d0 = await anchorDistance(page);
   await page.mouse.move(640, 400);
   await page.mouse.wheel(0, -100);
   await frame(page);
-  const d1 = await distance(page);
+  const d1 = await anchorDistance(page);
   expect(d1 / d0).toBeCloseTo(0.85, 3);
   await page.mouse.wheel(0, 100);
   await frame(page);
-  expect((await distance(page)) / d1).toBeCloseTo(1 / 0.85, 3);
+  expect((await anchorDistance(page)) / d1).toBeCloseTo(1 / 0.85, 3);
 
   const covered = await page.evaluate(() => {
     const { camera, scene } = window.__ioviewer;
@@ -139,12 +146,90 @@ for (const projection of ['perspective', 'orthographic']) {
   });
 }
 
+test('zooming on beside the model, by wheel or by pinch, never leaves an empty view', async ({ page }) => {
+  test.setTimeout(120_000);
+  await open(page);
+  // Share of a grid of points of the canvas that show the model.
+  const shown = () => page.evaluate(() => {
+    const { left, top, width, height } = window.__ioviewer.controls.dom.getBoundingClientRect();
+    let hits = 0;
+    for (let i = 0; i < 24; i++) for (let j = 0; j < 16; j++) {
+      if (window.__ioviewer.picker.pick(left + ((i + 0.5) * width) / 24, top + ((j + 0.5) * height) / 16)) hits++;
+    }
+    return hits / (24 * 16);
+  });
+  // Orthographic zoom keeps the distance: what shows the zoom is the distance over the camera zoom.
+  const scale = () => page.evaluate(() => {
+    const { camera, controls } = window.__ioviewer;
+    return camera.position.distanceTo(controls.target) / camera.zoom;
+  });
+  for (const projection of ['perspective', 'orthographic']) {
+    await page.evaluate((kind) => window.__ioviewer.controls.setProjection(kind), projection);
+    for (const at of [[100, 100], [1150, 650], [200, 640], [800, 230]]) {
+      const [x, y] = at;
+      for (const pinch of [false, true]) {
+        const label = `${projection} ${at} ${pinch ? 'pinch' : 'wheel'}`;
+        await page.evaluate(() => window.__ioviewer.controls.fitBox(window.__ioviewer.controls.visibleBox(), false));
+        const before = await scale();
+        if (pinch) {
+          // Real touch input: synthetic pointer events carry no active pointer, so the capture would throw and nothing would move.
+          const cdp = await page.context().newCDPSession(page);
+          const fingers = (spread) => [{ x: x - spread, y, id: 1 }, { x: x + spread, y, id: 2 }];
+          await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: fingers(20) });
+          for (let i = 1; i <= 12; i++) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: fingers(20 + 6 * i) });
+          await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+          await cdp.detach();
+        } else {
+          await page.evaluate(({ x, y }) => {
+            const { dom } = window.__ioviewer.controls;
+            for (let i = 0; i < 60; i++) dom.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, clientX: x, clientY: y, bubbles: true, cancelable: true }));
+          }, { x, y });
+        }
+        await page.waitForFunction(() => !window.__ioviewer.controls.animating);
+        expect(await scale(), `${label} zooms`).toBeLessThan(before);
+        expect(await shown(), label).toBeGreaterThan(0.01);
+      }
+    }
+  }
+});
+
+for (const pickFloat of [true, false]) {
+  for (const file of ['building.html', 'cad-indexed.html', 'mixed-point-tools.html']) {
+    test(`the nearest visible point is where a pick finds it (${file}, pickFloat: ${pickFloat})`, async ({ page }) => {
+      await page.addInitScript((value) => { window.IOVIEWER_TEST = { pickFloat: value }; }, pickFloat);
+      await page.goto(pathToFileURL(path.join(viewerDir, 'test-results', file)).href);
+      await page.evaluate(() => window.__ioviewer.ready);
+      const result = await page.evaluate(() => {
+        const { picker, controls } = window.__ioviewer;
+        const { left, top, width, height } = controls.dom.getBoundingClientRect();
+        let worst = 0;
+        for (const [u, v] of [[0.05, 0.1], [0.5, 0.5], [0.9, 0.2], [0.3, 0.8]]) {
+          const point = picker.near(left + u * width, top + v * height);
+          if (!point) return 'nothing found';
+          const ndc = point.clone().project(controls.camera);
+          const [x, y] = [left + ((ndc.x + 1) / 2) * width, top + ((1 - ndc.y) / 2) * height];
+          let error = Infinity; // a search pixel covers four of the canvas
+          for (let i = -3; i <= 3; i++) for (let j = -3; j <= 3; j++) {
+            const hit = picker.pick(x + i, y + j);
+            if (hit) error = Math.min(error, hit.point.distanceTo(point) / point.distanceTo(controls.camera.position));
+          }
+          worst = Math.max(worst, error);
+        }
+        return { worst, all: picker.near(left, top, 1) };
+      });
+      expect(result.worst).toBeLessThan(0.01);
+      expect(result.all).toBeNull(); // the view is not filled
+    });
+  }
+}
+
 test('pan and wheel recover when the target is a centimetre away but the geometry is farther', async ({ page }) => {
   await open(page);
   const depth = 1;
   await page.evaluate((depth) => {
     const { controls, camera } = window.__ioviewer;
     controls.restoreViewCamera({ position: [0, -5, 1], target: [0, -4.99, 1], up: [0, 0, 1] });
+    controls.near = null; // look for geometry with the picks below
     controls.pick = (x) => x === 640 ? camera.position.clone().set(0, -5 + depth, 1) : null;
   }, depth);
   await drag(page, 'right', [640, 400], [740, 400]);
@@ -458,9 +543,11 @@ test('view cube suppresses the browser menu and refreshes hover while the pointe
   expect(await hover()).not.toBe(before);
 });
 
-test('view cube arrows show only when aligned with a face and step between views', async ({ page }) => {
+test('view cube arrows always show and step between views', async ({ page }) => {
   await open(page);
-  for (const name of ['up', 'down', 'left', 'right']) await expect(arrow(page, name)).toBeHidden();
+  for (const name of ['up', 'down', 'left', 'right']) await expect(arrow(page, name)).toBeVisible();
+  const roll = (name) => page.locator(`.ioviewer-viewcube-roll[data-roll="${name}"]`);
+  await expect(roll('cw')).toBeHidden();
   await page.mouse.click(...(await cubePoint(page, [0, -1, 0])));
   await expectView(page, [0, -1, 0]);
   await expect(arrow(page, 'right')).toBeVisible();
@@ -470,12 +557,307 @@ test('view cube arrows show only when aligned with a face and step between views
   await arrow(page, 'up').click();
   await expectView(page, [tilt, 0, lift]); // top, still facing right
   await expect(arrow(page, 'up')).toBeVisible();
-  await arrow(page, 'right').click(); // turns the top view: the heading goes from +X to +Y
-  await expectView(page, [0, tilt, lift]);
-  await arrow(page, 'down').click(); // the side at the bottom of the screen
+  const up = () => page.evaluate(() => { const e = window.__ioviewer.camera.matrixWorld.elements; return [e[4], e[5], e[6]]; });
+  const dot = (a, b) => a.reduce((sum, c, i) => sum + c * b[i], 0);
+  const upBefore = await up();
+  await roll('cw').click(); // turns the picture about the view: the eye and the heading stay, the picture turns 90 degrees
+  await expectView(page, [tilt, 0, lift]);
+  expect(Math.abs(dot(upBefore, await up()))).toBeLessThan(1e-6);
+  await roll('ccw').click();
+  await expectView(page, [tilt, 0, lift]);
+  expect(dot(upBefore, await up())).toBeGreaterThan(1 - 1e-6);
+  await arrow(page, 'right').click(); // the side at the right of the screen
   await expectView(page, [0, 1, 0]);
-  await drag(page, 'left', [500, 400], [560, 380]);
-  await expect(arrow(page, 'left')).toBeHidden();
+  await expect(roll('cw')).toBeHidden();
+});
+
+test('view cube arrows: a second click during the turn adds up, the focus stays, and the model gets no click', async ({ page }) => {
+  await open(page);
+  await page.mouse.click(...(await cubePoint(page, [0, -1, 0])));
+  await expectView(page, [0, -1, 0]);
+  await arrow(page, 'right').dblclick();
+  await expectView(page, [0, 1, 0]);
+  await arrow(page, 'left').focus();
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Enter');
+  await expectView(page, [0, -1, 0]);
+  await expect(arrow(page, 'left')).toBeFocused();
+  expect(await events(page)).toEqual([]);
+});
+
+test('view cube: a drag orbits without also choosing a view, and the wheel over the cube zooms', async ({ page }) => {
+  await open(page);
+  const { x, y, width, height } = await page.locator('.ioviewer-viewcube-canvas').boundingBox();
+  const [cx, cy] = [x + width / 2, y + height / 2];
+  const before = await viewDirection(page);
+  await drag(page, 'left', [cx, cy], [cx + 25, cy]); // 0.5 radians about +Z
+  await settle(page);
+  const after = await viewDirection(page);
+  expect(after[2]).toBeCloseTo(before[2], 6);
+  expect(Math.atan2(before[1], before[0]) - Math.atan2(after[1], after[0])).toBeCloseTo(0.5, 4);
+  const eye = () => page.evaluate(() => window.__ioviewer.camera.position.toArray());
+  const still = await eye();
+  await page.mouse.wheel(0, -100);
+  await frame(page);
+  expect(await eye()).not.toEqual(still);
+  expect(await events(page)).toEqual([]);
+});
+
+test('view cube shows the selection, or else the whole model, wherever the camera was left', async ({ page }) => {
+  await open(page);
+  const lost = () => page.evaluate(() => {
+    const { controls, camera } = window.__ioviewer;
+    controls.restoreViewCamera({ position: [500, 500, 1], target: [500, 500.01, 1], up: [1, 0, 1] });
+    return camera.up.toArray();
+  });
+  const centred = (element) => page.evaluate((element) => {
+    const { scene, controls } = window.__ioviewer;
+    const box = element === null ? scene.visibleBox() : scene.elementBox(element);
+    return box.getCenter(box.min.clone()).distanceTo(controls.target);
+  }, element);
+  await lost();
+  await arrow(page, 'right').click();
+  await settle(page);
+  expect(await centred(null)).toBeLessThan(1e-6);
+  expect(await page.evaluate(() => window.__ioviewer.camera.up.toArray())).toEqual([0, 0, 1]);
+  await page.evaluate(() => window.__ioviewer.selection.set([3]));
+  await lost();
+  await arrow(page, 'right').click();
+  await settle(page);
+  expect(await centred(3)).toBeLessThan(1e-6);
+});
+
+test('view cube does not lead to a hidden selection', async ({ page }) => {
+  await open(page);
+  await page.evaluate(() => {
+    const { selection, scene } = window.__ioviewer;
+    selection.set([3]);
+    scene.setVisible([3], false);
+  });
+  await arrow(page, 'right').click();
+  await settle(page);
+  expect(await page.evaluate(() => {
+    const { scene, controls } = window.__ioviewer;
+    const box = scene.visibleBox();
+    return box.getCenter(box.min.clone()).distanceTo(controls.target);
+  })).toBeLessThan(1e-6);
+});
+
+test('view cube turn buttons keep the zoom, and turn a saved view from above by 90 degrees', async ({ page }) => {
+  await open(page);
+  const view = () => page.evaluate(() => {
+    const { camera, controls } = window.__ioviewer;
+    return { up: camera.up.clone().set(0, 1, 0).applyQuaternion(camera.quaternion).toArray(), target: controls.target.toArray(),
+      distance: camera.position.distanceTo(controls.target) };
+  });
+  for (const [name, up] of [['cw', [0, 1, 0]], ['ccw', [0, -1, 0]]]) {
+    await page.evaluate(() => window.__ioviewer.controls.restoreViewCamera({ position: [4, 3, 25], target: [4, 3, 5], up: [1, 0, 0] }));
+    await frame(page);
+    await page.locator(`.ioviewer-viewcube-roll[data-roll="${name}"]`).click();
+    await settle(page);
+    const after = await view();
+    expect(Math.hypot(...after.up.map((c, i) => c - up[i]))).toBeLessThan(0.02);
+    expect(after.target).toEqual([4, 3, 5]);
+    expect(after.distance).toBeCloseTo(20, 6);
+  }
+});
+
+for (const projection of ['perspective', 'orthographic']) {
+  test(`a ${projection} wheel burst picks afresh when it straddles a cube turn`, async ({ page }) => {
+    await page.setViewportSize({ width: 1000, height: 500 });
+    await open(page, 'overhead');
+    await page.evaluate((projection) => {
+      const { scene, controls, camera } = window.__ioviewer;
+      scene.setVisible([2, 3], false);
+      const centre = scene.elementBox(0).getCenter(camera.position.clone());
+      const eye = centre.clone();
+      eye.z += 1 / Math.tan(camera.fov * Math.PI / 360);
+      controls.setProjection(projection);
+      controls.restoreViewCamera({ position: eye.toArray(), target: centre.toArray(), up: [0, 1, 0], orthographicHeight: 2 });
+    }, projection);
+    await frame(page);
+    const result = await page.evaluate(() => {
+      const { scene, controls, picker } = window.__ioviewer;
+      const canvas = document.querySelector('#ioviewer-canvas');
+      const turn = document.querySelector('.ioviewer-viewcube-roll[data-roll="cw"]');
+      const wheel = () => canvas.dispatchEvent(new WheelEvent('wheel', { clientX: 960, clientY: 250, deltaY: -100 }));
+      const pickPanel = (index) => {
+        const camera = controls.camera;
+        camera.updateMatrixWorld();
+        const point = scene.elementBox(index).getCenter(camera.position.clone()).project(camera);
+        if (Math.abs(point.x) >= 1 || Math.abs(point.y) >= 1 || Math.abs(point.z) >= 1) return null;
+        return picker.pick(500 * (1 + point.x), 250 * (1 - point.y))?.element ?? null;
+      };
+      const before = [pickPanel(0), pickPanel(1)];
+      const overEmptySpace = !picker.pick(960, 250);
+      wheel(); // What is nearest here is the right-hand panel.
+      turn.click();
+      wheel(); // Land the turn and continue at the same pixel in the same burst window.
+      const rightAfterTurn = pickPanel(1);
+      for (let i = 0; i < 8; i++) wheel();
+      return { before, overEmptySpace, rightAfterTurn, centreAfterZoom: pickPanel(0) };
+    });
+    expect(result).toEqual({ before: [0, 1], overEmptySpace: true, rightAfterTurn: null, centreAfterZoom: 0 });
+  });
+
+  test(`a turned ${projection} top view stays turned through a wheel notch and a right drag`, async ({ page }) => {
+    const errors = await open(page);
+    await page.evaluate((kind) => {
+      const { controls } = window.__ioviewer;
+      controls.setProjection(kind);
+      controls.restoreViewCamera({ position: [4, 3, 25], target: [4, 3, 5], up: [0, 1, 0] });
+    }, projection);
+    await frame(page);
+    await page.locator('.ioviewer-viewcube-roll[data-roll="cw"]').press('Enter');
+    await settle(page);
+    const screenUp = () => page.evaluate(() => {
+      const { camera } = window.__ioviewer;
+      return camera.up.clone().set(0, 1, 0).applyQuaternion(camera.quaternion).toArray();
+    });
+    const turned = await screenUp();
+    expect(Math.abs(turned[0])).toBeCloseTo(1, 6);
+    const pose = () => page.evaluate(() => [...window.__ioviewer.camera.position.toArray(), window.__ioviewer.camera.zoom]);
+    const kept = async (input, act) => {
+      const before = await pose();
+      await act();
+      await frame(page);
+      expect(await pose(), input).not.toEqual(before);
+      (await screenUp()).forEach((value, i) => expect(value, input).toBeCloseTo(turned[i], 6));
+    };
+    await kept('wheel', async () => {
+      await page.mouse.move(640, 400);
+      await page.mouse.wheel(0, -100);
+    });
+    await kept('right drag', () => drag(page, 'right', [640, 400], [680, 400]));
+    expect(errors).toEqual([]);
+  });
+}
+
+test('view cube does nothing in 2D', async ({ page }) => {
+  await open(page);
+  await page.locator('[data-tool="mode2d"]').click();
+  await frame(page);
+  const before = await viewDirection(page);
+  const { x, y, width, height } = await page.locator('.ioviewer-viewcube-canvas').boundingBox();
+  await page.mouse.click(x + width / 2, y + height * 0.2);
+  await page.mouse.click(x + width / 2, y - 12); // the up arrow
+  await settle(page);
+  expect(await viewDirection(page)).toEqual(before);
+});
+
+test('the projection button is lit only in the orthographic view', async ({ page }) => {
+  await open(page);
+  const button = page.locator('[data-tool="projection"]');
+  await expect(button).toHaveAttribute('aria-pressed', 'false');
+  await button.click();
+  await expect(button).toHaveAttribute('aria-pressed', 'true');
+});
+
+test('an orbit marks its pivot; a double click zooms to an element and a double middle click fits the model', async ({ page }) => {
+  await open(page);
+  await page.mouse.move(640, 400);
+  await page.mouse.down();
+  await page.mouse.move(700, 400);
+  expect(await overlayCount(page)).toBe(1);
+  await page.mouse.up();
+  expect(await overlayCount(page)).toBe(0);
+  const fitted = (element) => page.evaluate((element) => {
+    const { scene, controls } = window.__ioviewer;
+    const box = element === null ? scene.visibleBox() : scene.elementBox(element);
+    return box.getCenter(box.min.clone()).distanceTo(controls.target) < 1e-6;
+  }, element);
+  const element = await page.evaluate(() => window.__ioviewer.picker.pick(640, 400).element);
+  await page.mouse.dblclick(640, 400);
+  await settle(page);
+  expect(await fitted(element)).toBe(true);
+  await page.mouse.dblclick(640, 400, { button: 'middle' });
+  await settle(page);
+  expect(await fitted(null)).toBe(true);
+});
+
+test('an overhead orbit uses the landing under the press instead of the floor below it', async ({ page }) => {
+  await open(page, 'overhead');
+  await page.evaluate(() => {
+    const { scene, controls, camera } = window.__ioviewer;
+    scene.setVisible([0, 1], false);
+    const floor = scene.elementBox(2).getCenter(camera.position.clone());
+    const eye = floor.clone();
+    eye.z += 30;
+    controls.setProjection('orthographic');
+    controls.restoreViewCamera({ position: eye.toArray(), target: floor.toArray(), up: [0, 1, 0], orthographicHeight: 0.5 });
+  });
+  await frame(page);
+  expect(await page.evaluate(() => window.__ioviewer.picker.pick(640, 400)?.element)).toBe(3);
+  await page.mouse.move(640, 400);
+  await page.mouse.down();
+  await page.mouse.move(660, 380);
+  const pivotElement = await page.evaluate(() => {
+    const mark = [...document.querySelectorAll('div[style]')].find((el) => el.style.position === 'fixed' && el.style.borderRadius === '50%');
+    return mark && window.__ioviewer.picker.pick(parseFloat(mark.style.left), parseFloat(mark.style.top))?.element;
+  });
+  await page.mouse.up();
+  expect(pivotElement).toBe(3);
+});
+
+test('a click, a wheel notch and a click on a framed element keep the zoom', async ({ page }) => {
+  await open(page);
+  await page.mouse.dblclick(640, 400); // frames the element
+  await settle(page);
+  await page.waitForTimeout(450); // the next click starts on its own
+  await page.mouse.click(640, 400);
+  await page.mouse.wheel(0, -100);
+  await frame(page);
+  const eye = () => page.evaluate(() => window.__ioviewer.camera.position.toArray());
+  const zoomed = await eye();
+  await page.mouse.click(640, 400);
+  await frame(page);
+  expect(await page.evaluate(() => window.__ioviewer.controls.animating)).toBe(false);
+  expect(await eye()).toEqual(zoomed);
+});
+
+test('a drag from another element turns the view about the selected one', async ({ page }) => {
+  await open(page);
+  await page.mouse.click(640, 400);
+  const centre = () => page.evaluate(() => {
+    const { scene, selection, camera } = window.__ioviewer;
+    const box = scene.elementBox([...selection.values()][0]);
+    return camera.position.distanceTo(box.getCenter(box.min.clone()));
+  });
+  const before = await centre();
+  const eye = () => page.evaluate(() => window.__ioviewer.camera.position.toArray());
+  const from = await eye();
+  const other = await page.evaluate(() => {
+    const { picker, selection } = window.__ioviewer;
+    const selected = [...selection.values()][0];
+    const seen = picker.pick(640, 400).point;
+    let best = null;
+    for (let x = 300; x < 1000; x += 20) for (let y = 150; y < 680; y += 20) {
+      const hit = picker.pick(x, y);
+      const distance = hit && hit.element !== selected ? hit.point.distanceTo(seen) : 0;
+      if (distance > (best?.distance ?? 1)) best = { at: [x, y], distance };
+    }
+    return best.at;
+  });
+  await drag(page, 'left', other, [other[0] + 120, other[1]]);
+  expect(await eye()).not.toEqual(from);
+  expect(await centre()).toBeCloseTo(before, 6);
+});
+
+test('a selection cut away by a section no longer leads an orbit', async ({ page }) => {
+  await open(page);
+  await page.mouse.click(640, 400);
+  const box = () => page.evaluate(() => window.__ioviewer.controls.selectionBox()?.min.toArray() ?? null);
+  expect(await box()).not.toBeNull();
+  await page.evaluate(() => {
+    const { scene, selection, sections } = window.__ioviewer;
+    const cut = scene.visibleBox();
+    cut.max.z = scene.elementBox([...selection.values()][0]).min.z - 0.05;
+    sections.setMode('box');
+    sections.setBox(cut);
+  });
+  expect(await box()).toBeNull();
+  await page.evaluate(() => window.__ioviewer.sections.setMode('off'));
+  expect(await box()).not.toBeNull();
 });
 
 test('view cube home button restores the load view', async ({ page }) => {
@@ -561,20 +943,22 @@ const countPicks = (page) =>
     controls.pick = (x, y) => (window.__picks.asked++, pick(x, y));
   });
 
-test('ten wheel notches within one animation frame pick once and zoom by 0.85 each towards that point', async ({ page }) => {
+test('wheel notches in quick succession pick once and zoom by 0.85 each towards that point', async ({ page }) => {
   await open(page);
+  const d0 = await anchorDistance(page);
   await countPicks(page);
-  const d0 = await distance(page);
+  await page.evaluate(() => (window.__ioviewer.picker._last = null)); // the test's own pick
   const zoomed = await page.evaluate(() => {
     const canvas = document.getElementById('ioviewer-canvas');
     for (let k = 0; k < 10; k++) canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, clientX: 640, clientY: 400, bubbles: true, cancelable: true }));
     return window.__picks;
   });
   expect(zoomed).toEqual({ renders: 1, asked: 1 });
-  expect((await distance(page)) / d0).toBeCloseTo(0.85 ** 10, 3);
+  expect((await anchorDistance(page)) / d0).toBeCloseTo(0.85 ** 10, 3);
   await frame(page);
+  await page.waitForTimeout(600);
   await page.mouse.move(640, 400);
-  await page.mouse.wheel(0, -100); // a later frame picks again
+  await page.mouse.wheel(0, -100); // a later turn of the wheel picks again
   await frame(page);
   expect(await page.evaluate(() => window.__picks)).toEqual({ renders: 2, asked: 2 });
 });
@@ -586,9 +970,9 @@ test('small wheel deltas (a trackpad) zoom by as much less than notches; 3 lines
       const canvas = document.getElementById('ioviewer-canvas');
       for (let k = 0; k < 10; k++) canvas.dispatchEvent(new WheelEvent('wheel', { clientX: 640, clientY: 400, bubbles: true, cancelable: true, ...init }));
     }, init);
-  let d = await distance(page);
+  let d = await anchorDistance(page);
   const ratio = async () => {
-    const next = await distance(page);
+    const next = await anchorDistance(page);
     const r = next / d;
     d = next;
     await frame(page);
@@ -617,6 +1001,7 @@ test('pressing again at the same spot with the camera unchanged draws no new pic
     await page.mouse.down(); // the orbit pivot
     await page.mouse.up(); // a click: selects through the same pick
     await frame(page);
+    await page.waitForTimeout(450); // past the double-click time, or a second click zooms to the element
   }
   expect(await page.evaluate(() => window.__picks.renders)).toBe(1);
   const hit = await page.evaluate(() => window.__ioviewer.picker.pick(640, 400).element);

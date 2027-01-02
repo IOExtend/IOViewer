@@ -280,8 +280,8 @@ test('stream overlapping sheets show and select the nearer one, or the later one
     for (const [i, name] of ['Red A', 'Red B', 'Blue C', 'Red D'].entries()) {
       await page.mouse.click(...points[i]);
       await expect(page.locator('#ioviewer-properties')).toContainText(name);
+      await page.evaluate(() => window.__ioviewerMeshLod.selection.clear()); // the panel would cover the next place
     }
-    await page.evaluate(() => window.__ioviewerMeshLod.selection.clear());
     const opaque = await colors();
     await tool(page, 'opacity').click();
     const slider = page.locator('.ioviewer-opacity-slider');
