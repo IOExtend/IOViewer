@@ -775,6 +775,30 @@ test('an orbit marks its pivot; a double click zooms to an element and a double 
   expect(await fitted(null)).toBe(true);
 });
 
+test('an overhead orbit uses the landing under the press instead of the floor below it', async ({ page }) => {
+  await open(page, 'overhead');
+  await page.evaluate(() => {
+    const { scene, controls, camera } = window.__ioviewer;
+    scene.setVisible([0, 1], false);
+    const floor = scene.elementBox(2).getCenter(camera.position.clone());
+    const eye = floor.clone();
+    eye.z += 30;
+    controls.setProjection('orthographic');
+    controls.restoreViewCamera({ position: eye.toArray(), target: floor.toArray(), up: [0, 1, 0], orthographicHeight: 0.5 });
+  });
+  await frame(page);
+  expect(await page.evaluate(() => window.__ioviewer.picker.pick(640, 400)?.element)).toBe(3);
+  await page.mouse.move(640, 400);
+  await page.mouse.down();
+  await page.mouse.move(660, 380);
+  const pivotElement = await page.evaluate(() => {
+    const mark = [...document.querySelectorAll('div[style]')].find((el) => el.style.position === 'fixed' && el.style.borderRadius === '50%');
+    return mark && window.__ioviewer.picker.pick(parseFloat(mark.style.left), parseFloat(mark.style.top))?.element;
+  });
+  await page.mouse.up();
+  expect(pivotElement).toBe(3);
+});
+
 test('a click, a wheel notch and a click on a framed element keep the zoom', async ({ page }) => {
   await open(page);
   await page.mouse.dblclick(640, 400); // frames the element

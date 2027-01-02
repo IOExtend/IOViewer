@@ -505,8 +505,8 @@ export class NavigationControls extends EventTarget {
   // Gets ready for an orbit by orbitBy and returns its pivot, for a press at the client point `at` when it is given.
   beginOrbit(at = null) {
     this._stopAnimation();
-    this.level();
     const pivot = this._pivot(at); // picked on the picture that was pressed
+    this.level();
     this._set(this.camera.position.clone(), this.target.clone()); // a turned picture is upright before the pivot is marked
     return pivot;
   }
