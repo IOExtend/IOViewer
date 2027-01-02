@@ -239,6 +239,7 @@ function start(data, context) {
   });
   const controls = new NavigationControls(camera, canvas, {
     pick: (x, y) => picker.pick(x, y)?.point ?? null,
+    near: (x, y, share) => picker.near(x, y, share),
     visibleBox,
   });
   controls.addEventListener('change', () => {
@@ -264,7 +265,7 @@ function start(data, context) {
   let viewCube;
   const selection = new Selection();
   selection.addEventListener('change', () => scene.setHighlighted([...selection.values()]));
-  const ui = mountUI({ root: uiRoot, data, scene, controls, picker, selection, measure });
+  const ui = mountUI({ root: uiRoot, data, scene, controls, picker, selection, sections, measure });
   controls.addEventListener('mode2d', () => {
     ui.sync2DState();
     viewCube?.set2D(controls.is2D);

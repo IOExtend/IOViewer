@@ -536,3 +536,129 @@ test('a turn over a pole never jumps upright: another turn carries the roll on, 
   near(wheeled.eye().x, 30, 1e-6);
   assert.ok(wheeled.eye().y >= 120 - 1e-6);
 });
+
+test('with a selection in view an orbit turns about it, wherever it is pressed, unless the camera is inside it', (t) => {
+  const selected = box3(50, 30, 15, 52, 32, 17);
+  const s = scene(t, [building], [30, -150, 10], [30, 20, 10]);
+  const pivot = () => { s.send('pointerdown', 800, 450); s.send('pointermove', 820, 450); const p = s.controls._drag.pivot; s.send('pointerup', 820, 450, { buttons: 0 }); return p; };
+  near(pivot().y, 0, 1e-9); // nothing selected: the wall under the cursor
+  s.controls.selectionBox = () => selected;
+  near(pivot().distanceTo(selected.getCenter(v(0, 0, 0))), 0);
+  s.controls.selectionBox = () => box3(-500, -500, -500, 500, 500, 500);
+  assert.ok(pivot().y > -1 && pivot().y < 1, 'the wall again');
+});
+
+test('inside a model an orbit, a pan and a zoom over empty space work at the depth of what is seen beside it', (t) => {
+  const around = box3(0, 0, 0, 60, 40, 20);
+  const column = box3(29.8, 16, 0, 30.2, 16.4, 20); // 6 m ahead, 100 px and more from the point used below
+  const at = [950, 450];
+  const make = () => scene(t, [around, column], [30, 10, 10], [30, 10.8, 10]); // the target is under a metre ahead
+  const orbited = make();
+  orbited.send('pointerdown', ...at);
+  orbited.send('pointermove', at[0] + 20, at[1]);
+  near(orbited.controls._drag.pivot.y, 16, 0.5);
+  const panned = make();
+  const before = panned.eye();
+  panned.drag(at, [at[0] + 100, at[1]], { button: 1 });
+  near(panned.eye().distanceTo(before), 100 * 2 * 6 * Math.tan(Math.PI / 8) / 900, 0.05);
+  const zoomed = make();
+  zoomed.wheel(...at, -1);
+  near(zoomed.eye().y - 10, 0.9, 0.1);
+});
+
+test('where nothing is in view the working depth suits the size of the model', (t) => {
+  const s = scene(t, [box3(0, 0, 0, 2000, 2000, 20)], [1000, 1000, 10], [1000, 1001, 10]); // inside, a metre from the target
+  s.wheel(800, 450, -1);
+  assert.ok(s.eye().y - 1000 > 1.5 && s.eye().y - 1000 < 5, `${s.eye().y}`);
+});
+
+// Share of a grid of points of the canvas that show something.
+const shown = (s) => {
+  let hits = 0;
+  for (let x = 40; x < 1600; x += 80) for (let y = 30; y < 900; y += 60) if (s.controls.pick(x, y)) hits++;
+  return hits / (20 * 15);
+};
+
+test('zooming in over an empty corner of the model never ends with an empty view, by wheel or by pinch', (t) => {
+  const parts = [box3(0, 0, 0, 20, 20, 10), box3(70, 70, 0, 72, 72, 1), box3(-20, 60, 0, -19, 61, 1)]; // its box is mostly air
+  for (const at of [[200, 700], [1400, 200], [300, 150], [1300, 800]]) {
+    for (const pinch of [false, true]) {
+      const s = scene(t, parts, [90, -60, 60], [20, 30, 5]);
+      const first = shown(s);
+      const finger = (type, id, x) => s.send(type, x, at[1], { pointerId: id, pointerType: 'touch', isPrimary: id === 1, buttons: type === 'pointerup' ? 0 : 1 });
+      for (let round = 0; round < 3; round++) {
+        if (pinch) {
+          finger('pointerdown', 1, at[0] - 25);
+          finger('pointerdown', 2, at[0] + 25);
+          for (let i = 1; i <= 20; i++) { finger('pointermove', 1, at[0] - 25 - 5 * i); finger('pointermove', 2, at[0] + 25 + 5 * i); }
+          finger('pointerup', 2, at[0] + 125);
+          finger('pointerup', 1, at[0] - 125);
+        } else s.wheel(...at, -8);
+        assert.ok(shown(s) >= first, `${at} ${pinch ? 'pinch' : 'wheel'} ${round}: ${shown(s)} of ${first}`);
+      }
+    }
+  }
+});
+
+test('an orbit from empty space keeps a model that was mostly panned away', (t) => {
+  const s = scene(t, [building], [30, -150, 10], [30, 20, 10]);
+  while (s.screen(v(30, 20, 10))[0] < 1650) s.drag([800, 100], [850, 100], { button: 2 }); // its centre is off the screen
+  const visible = shown(s);
+  assert.ok(visible > 0);
+  s.drag([200, 450], [100, 450]);
+  assert.ok(shown(s) > visible / 2, `${shown(s)} of ${visible}`);
+});
+
+test('the wheel goes through a surface with something behind it, but not through the last one', (t) => {
+  const s = scene(t, [box3(0, 0, 0, 60, 1, 20), box3(0, 30, 0, 60, 31, 20)], [30, -20, 10], [30, 0, 10]);
+  let searches = 0;
+  const pick = s.controls.pick;
+  s.controls.near = (x, y) => { // as the viewer's own: everything in view counts
+    searches++;
+    for (let i = 0; i < 400; i++) { const hit = pick(40 + 80 * (i % 20), 22 + 45 * Math.floor(i / 20)); if (hit) return hit; }
+    return null;
+  };
+  s.wheel(800, 450, -150);
+  assert.ok(s.eye().y > 29.9 && s.eye().y < 30, `${s.eye().y}`);
+  assert.ok(searches <= 3, `${searches}`);
+  s.wheel(800, 450, 5);
+  const out = s.eye().y;
+  assert.ok(out < 29.9, 'and back out');
+  s.wheel(800, 450, -3); // without a pause
+  assert.ok(s.eye().y > out + 0.1, `in again: ${out} -> ${s.eye().y}`);
+});
+
+test('the wheel stops in front of the last slab, not inside it, but goes through a wall with a room behind it', (t) => {
+  for (const room of [false, true]) {
+    const wall = box3(0, 0, 0, 60, 0.3, 20);
+    const s = scene(t, [wall, ...(room ? [box3(0, 9, 0, 60, 9.3, 20)] : [])], [30, -20, 10], [30, 0, 10]);
+    // From inside a box its far side is seen, as in the viewer.
+    const pick = s.controls.pick;
+    s.controls.pick = (x, y) => {
+      if (!wall.containsPoint(s.eye())) return pick(x, y);
+      const ray = new THREE.Raycaster();
+      ray.setFromCamera(new THREE.Vector2(2 * x / 1600 - 1, 1 - 2 * y / 900), s.controls.camera);
+      const back = new THREE.Ray(ray.ray.at(1000, v(0, 0, 0)), ray.ray.direction.clone().negate());
+      return back.intersectBox(wall, v(0, 0, 0));
+    };
+    s.controls.near = (x, y) => { // everything in view counts
+      for (let i = 0; i < 400; i++) { const hit = s.controls.pick(40 + 80 * (i % 20), 22 + 45 * Math.floor(i / 20)); if (hit) return hit; }
+      return null;
+    };
+    s.wheel(800, 450, -120);
+    if (room) assert.ok(s.eye().y > 8.5 && s.eye().y < 9, `room: ${s.eye().y}`);
+    else assert.ok(s.eye().y > -0.2 && s.eye().y < 0, `slab: ${s.eye().y}`);
+  }
+});
+
+test('after a stop at the last surface the wheel listens to a cursor moved elsewhere', (t) => {
+  const s = scene(t, [building], [30, -20, 10], [30, 0, 10]);
+  s.controls.near = () => null;
+  s.wheel(500, 450, -60);
+  const stopped = s.eye();
+  s.wheel(500, 450, -5);
+  near(s.eye().distanceTo(stopped), 0);
+  s.controls.pick = () => v(40, 30, 10); // something far away under the new place
+  s.wheel(1100, 450, -1);
+  assert.ok(s.eye().distanceTo(stopped) > 1, `${s.eye().distanceTo(stopped)}`);
+});

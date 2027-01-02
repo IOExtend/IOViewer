@@ -146,12 +146,79 @@ for (const projection of ['perspective', 'orthographic']) {
   });
 }
 
+test('zooming on beside the model, by wheel or by pinch, never leaves an empty view', async ({ page }) => {
+  test.setTimeout(120_000);
+  await open(page);
+  // Share of a grid of points of the canvas that show the model.
+  const shown = () => page.evaluate(() => {
+    const { left, top, width, height } = window.__ioviewer.controls.dom.getBoundingClientRect();
+    let hits = 0;
+    for (let i = 0; i < 24; i++) for (let j = 0; j < 16; j++) {
+      if (window.__ioviewer.picker.pick(left + ((i + 0.5) * width) / 24, top + ((j + 0.5) * height) / 16)) hits++;
+    }
+    return hits / (24 * 16);
+  });
+  for (const at of [[100, 100], [1150, 650], [200, 640], [800, 230]]) {
+    for (const pinch of [false, true]) {
+      await page.evaluate(() => window.__ioviewer.controls.fitBox(window.__ioviewer.controls.visibleBox(), false));
+      await page.evaluate(({ at: [x, y], pinch }) => {
+        const { dom } = window.__ioviewer.controls;
+        const finger = (type, pointerId, clientX) => dom.dispatchEvent(new PointerEvent(type, { pointerId, clientX, clientY: y,
+          pointerType: 'touch', isPrimary: pointerId === 51, buttons: type === 'pointerup' ? 0 : 1, bubbles: true, cancelable: true }));
+        if (!pinch) {
+          for (let i = 0; i < 60; i++) dom.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, clientX: x, clientY: y, bubbles: true, cancelable: true }));
+          return;
+        }
+        for (let round = 0; round < 5; round++) {
+          finger('pointerdown', 51, x - 20);
+          finger('pointerdown', 52, x + 20);
+          for (let i = 1; i <= 12; i++) { finger('pointermove', 51, x - 20 - 6 * i); finger('pointermove', 52, x + 20 + 6 * i); }
+          finger('pointerup', 52, x + 92);
+          finger('pointerup', 51, x - 92);
+        }
+      }, { at, pinch });
+      expect(await shown(), `${at} ${pinch ? 'pinch' : 'wheel'}`).toBeGreaterThan(0.01);
+    }
+  }
+});
+
+for (const pickFloat of [true, false]) {
+  for (const file of ['building.html', 'cad-indexed.html', 'mixed-point-tools.html']) {
+    test(`the nearest visible point is where a pick finds it (${file}, pickFloat: ${pickFloat})`, async ({ page }) => {
+      await page.addInitScript((value) => { window.IOVIEWER_TEST = { pickFloat: value }; }, pickFloat);
+      await page.goto(pathToFileURL(path.join(viewerDir, 'test-results', file)).href);
+      await page.evaluate(() => window.__ioviewer.ready);
+      const result = await page.evaluate(() => {
+        const { picker, controls } = window.__ioviewer;
+        const { left, top, width, height } = controls.dom.getBoundingClientRect();
+        let worst = 0;
+        for (const [u, v] of [[0.05, 0.1], [0.5, 0.5], [0.9, 0.2], [0.3, 0.8]]) {
+          const point = picker.near(left + u * width, top + v * height);
+          if (!point) return 'nothing found';
+          const ndc = point.clone().project(controls.camera);
+          const [x, y] = [left + ((ndc.x + 1) / 2) * width, top + ((1 - ndc.y) / 2) * height];
+          let error = Infinity; // a search pixel covers four of the canvas
+          for (let i = -3; i <= 3; i++) for (let j = -3; j <= 3; j++) {
+            const hit = picker.pick(x + i, y + j);
+            if (hit) error = Math.min(error, hit.point.distanceTo(point) / point.distanceTo(controls.camera.position));
+          }
+          worst = Math.max(worst, error);
+        }
+        return { worst, all: picker.near(left, top, 1) };
+      });
+      expect(result.worst).toBeLessThan(0.01);
+      expect(result.all).toBeNull(); // the view is not filled
+    });
+  }
+}
+
 test('pan and wheel recover when the target is a centimetre away but the geometry is farther', async ({ page }) => {
   await open(page);
   const depth = 1;
   await page.evaluate((depth) => {
     const { controls, camera } = window.__ioviewer;
     controls.restoreViewCamera({ position: [0, -5, 1], target: [0, -4.99, 1], up: [0, 0, 1] });
+    controls.near = null; // look for geometry with the picks below
     controls.pick = (x) => x === 640 ? camera.position.clone().set(0, -5 + depth, 1) : null;
   }, depth);
   await drag(page, 'right', [640, 400], [740, 400]);
@@ -619,6 +686,51 @@ test('an orbit marks its pivot; a double click zooms to an element and a double 
   await page.mouse.dblclick(640, 400, { button: 'middle' });
   await settle(page);
   expect(await fitted(null)).toBe(true);
+});
+
+test('a drag from another element turns the view about the selected one', async ({ page }) => {
+  await open(page);
+  await page.mouse.click(640, 400);
+  const centre = () => page.evaluate(() => {
+    const { scene, selection, camera } = window.__ioviewer;
+    const box = scene.elementBox([...selection.values()][0]);
+    return camera.position.distanceTo(box.getCenter(box.min.clone()));
+  });
+  const before = await centre();
+  const eye = () => page.evaluate(() => window.__ioviewer.camera.position.toArray());
+  const from = await eye();
+  const other = await page.evaluate(() => {
+    const { picker, selection } = window.__ioviewer;
+    const selected = [...selection.values()][0];
+    const seen = picker.pick(640, 400).point;
+    let best = null;
+    for (let x = 300; x < 1000; x += 20) for (let y = 150; y < 680; y += 20) {
+      const hit = picker.pick(x, y);
+      const distance = hit && hit.element !== selected ? hit.point.distanceTo(seen) : 0;
+      if (distance > (best?.distance ?? 1)) best = { at: [x, y], distance };
+    }
+    return best.at;
+  });
+  await drag(page, 'left', other, [other[0] + 120, other[1]]);
+  expect(await eye()).not.toEqual(from);
+  expect(await centre()).toBeCloseTo(before, 6);
+});
+
+test('a selection cut away by a section no longer leads an orbit', async ({ page }) => {
+  await open(page);
+  await page.mouse.click(640, 400);
+  const box = () => page.evaluate(() => window.__ioviewer.controls.selectionBox()?.min.toArray() ?? null);
+  expect(await box()).not.toBeNull();
+  await page.evaluate(() => {
+    const { scene, selection, sections } = window.__ioviewer;
+    const cut = scene.visibleBox();
+    cut.max.z = scene.elementBox([...selection.values()][0]).min.z - 0.05;
+    sections.setMode('box');
+    sections.setBox(cut);
+  });
+  expect(await box()).toBeNull();
+  await page.evaluate(() => window.__ioviewer.sections.setMode('off'));
+  expect(await box()).not.toBeNull();
 });
 
 test('view cube home button restores the load view', async ({ page }) => {

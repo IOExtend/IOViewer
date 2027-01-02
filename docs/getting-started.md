@@ -175,13 +175,16 @@ sampled scan point at that location. Selecting a level filters the map points an
 separated vertically by more than 2 m can create levels automatically. Use **All heights** to return to the full plan. Level ranges
 are saved in the browser for that HTML file when local storage is available.
 
-Click a point to select its scan. Orbit and zoom anchor to the point under the cursor. The distance tool snaps to nearby visible
+Click a point to select its scan. Zoom anchors to the point under the cursor, and so does an orbit when
+nothing is selected. The distance tool snaps to nearby visible
 scan points. The **White** display mode and the opacity slider also apply to clouds. Section planes and both
 section box modes clip points and meshes together. Wireframe and surface textures apply to meshes.
 
 - Left click selects, Ctrl+click adds or removes, a click on empty space clears the selection.
-- Left drag or Shift+middle drag orbits around the point under the cursor; middle or right drag pans; the wheel or a
-  trackpad pinch zooms towards the cursor and, notch by notch, through a surface.
+- To turn an object, select it and drag with the left button (or Shift+middle): the view orbits around the selection while
+  its centre is in view, and around the point under the cursor when nothing is selected.
+- Middle or right drag pans; the wheel or a trackpad pinch zooms towards the cursor and, notch by notch, through a
+  surface.
 - A double click zooms to an object, a double middle click fits the whole model. On a touch screen one finger orbits, two
   pan and zoom.
 - Drag the view cube to orbit. Its faces, edges, corners and arrows show the selection, or the whole model when nothing

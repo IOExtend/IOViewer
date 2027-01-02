@@ -32,7 +32,7 @@ async function copyText(text) {
  * onEscape(handler) adds a handler that Esc tries, in order, after closing the context menu and before clearing the
  * selection: it returns true when it used the key.
  */
-export function mountUI({ root, data, scene, controls, picker, selection, measure }) {
+export function mountUI({ root, data, scene, controls, picker, selection, sections, measure }) {
   const { meta } = data;
   const fitAll = () => controls.fitBox(scene.visibleBox());
   const boxOf = (elements) => {
@@ -42,8 +42,11 @@ export function mountUI({ root, data, scene, controls, picker, selection, measur
     for (const i of rest) box.union(scene.elementBox(i));
     return box;
   };
-  // Hidden elements stay selected, but the view cube and an orbit must not lead to what cannot be seen.
-  controls.selectionBox = () => boxOf([...selection.values()].filter((i) => scene.isVisible(i)));
+  // Elements hidden or cut away stay selected, but the view cube and an orbit must not lead to what cannot be seen.
+  controls.selectionBox = () => {
+    const clip = sections.clipping();
+    return boxOf([...selection.values()].filter((i) => scene.isVisible(i) && !sections.isCut(scene.elementBox(i), clip)));
+  };
   const actions = {
     hide: scene.setVisible && (() => selection.size && scene.setVisible([...selection.values()], false)),
     isolate: scene.isolate && (() => selection.size && scene.isolate([...selection.values()])),

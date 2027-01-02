@@ -114,6 +114,8 @@ void main() {
   #endif
 }`;
 
+const TILE_RADIUS = 64; // px around a point where `near` looks at full size
+
 const copy = (hit) => hit && { element: hit.element, point: hit.point.clone() };
 
 function pickMaterial(uniforms, define, mode = null) {
@@ -196,6 +198,54 @@ export class Picker {
     const hit = this._pick(x, y, rect);
     this._last = { camera, key: key.slice(), hit };
     return copy(hit);
+  }
+
+  // The point in view nearest to a client point, or null when no more than `share` of the view shows something. Thin things
+  // beside the point are found in a tile at full size; farther away, the whole view is drawn once at a quarter of its size.
+  near(clientX, clientY, share = 0) {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    if (this._lost || !(rect.width > 0 && rect.height > 0)) return null;
+    const [x, y] = [clientX - rect.left, clientY - rect.top];
+    if (!share) {
+      const seen = this._nearest('_tile', rect, Math.floor(x) - TILE_RADIUS, Math.floor(y) - TILE_RADIUS, 2 * TILE_RADIUS + 1, 2 * TILE_RADIUS + 1, x, y, TILE_RADIUS);
+      if (seen) return seen;
+    }
+    const size = { width: Math.ceil(rect.width / 4), height: Math.ceil(rect.height / 4) };
+    return this._nearest('_view', size, 0, 0, size.width, size.height, (x / rect.width) * size.width, (y / rect.height) * size.height, Infinity, share);
+  }
+
+  // The point nearest to (x, y), at most `radius` away, in a part of the view drawn at `size`: the `width` x `height` pixels from
+  // (left, top), in the buffers kept in `field`. Null when it shows none, or things on no more than `share` of its pixels.
+  _nearest(field, size, left, top, width, height, x, y, radius, share = 0) {
+    const count = width * height;
+    if (this[field]?.target.width !== width || this[field].target.height !== height) {
+      this[field]?.target.dispose();
+      this[field] = {
+        target: new THREE.WebGLRenderTarget(width, height, this._float ? { type: THREE.FloatType } : {}),
+        ids: this._float ? new Float32Array(count * 4) : new Uint8Array(count * 4),
+        depths: this._float ? null : new Uint8Array(count * 4),
+      };
+    }
+    const { target, ids, depths } = this[field];
+    this._render(this._material, left, top, size, target, ids);
+    const slotIds = this._float ? ids : new Uint32Array(ids.buffer);
+    let best = -1;
+    let nearest = radius ** 2;
+    let filled = 0;
+    for (let i = 0; i < count; i++) {
+      if (this._slotAt(slotIds, i) < 0) continue;
+      const px = left + (i % width);
+      const py = top + height - 1 - Math.floor(i / width);
+      if (px < 0 || py < 0 || px >= size.width || py >= size.height) continue;
+      filled++;
+      const distance = (px + 0.5 - x) ** 2 + (py + 0.5 - y) ** 2;
+      if (distance < nearest) [nearest, best] = [distance, i];
+    }
+    if (best < 0 || filled <= share * count) return null;
+    if (depths) this._render(this._depthMaterial, left, top, size, target, depths);
+    const encoded = depths && new DataView(depths.buffer);
+    return this._vertexAt(this._slotAt(slotIds, best), ids, encoded, best)
+      ?? this._depthPoint(left + (best % width), top + height - 1 - Math.floor(best / width), size, encoded.getFloat32(best * 4, true));
   }
 
   _sampleKey(x, y, rect) {

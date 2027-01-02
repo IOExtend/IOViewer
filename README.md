@@ -48,10 +48,10 @@ Built clean-room under the [IOExtend](https://github.com/IOExtend) organization.
 | --- | --- |
 | Left click | Select the object under the cursor; click on empty space clears the selection |
 | Ctrl + left click | Add or remove an object from the selection |
-| Left drag, Shift + middle drag | Orbit around the point under the cursor, marked by a dot. Over empty space: around the selection or the model while its centre is in view, otherwise around what the view centre shows |
+| Left drag, Shift + middle drag | Orbit around the selected objects while their centre is in view, as in Revit; with nothing selected, around the point under the cursor. Over empty space: around the model seen from outside, otherwise around what is seen near the cursor. A dot marks the point |
 | Shift + left drag | Box select: left to right selects objects fully inside, right to left selects objects the box touches |
 | Middle or right drag | Pan: the point under the cursor follows it |
-| Wheel, trackpad pinch | Zoom towards the cursor; further notches go through a surface. Over empty space: towards the model |
+| Wheel, trackpad pinch | Zoom towards the cursor; further notches go through a surface while there is something to see behind it. Over empty space: towards what is seen nearest to the cursor |
 | Double click | Zoom to the object under the cursor |
 | Double middle click | Fit the whole model |
 | One finger, two fingers | Orbit; pan and zoom |

@@ -10,6 +10,8 @@ const MAX_VIEW_RADII = 20; // farthest zoom out: the model is still a visible pa
 const MIN_DEPTH = 1;
 const MIN_ZOOM_STEP = 0.05;
 const MIN_FIT_RADIUS = 0.25;
+const SEARCH = [17, 9]; // columns and rows of the picks that look for what is in view without a `near`; odd, to try its centre
+const MIN_SHARE = 0.02; // of the view that must still show something behind a surface for a zoom to go through it
 const ZOOM_BURST = 500; // ms: notches closer together than this zoom towards one point
 const DOUBLE_CLICK = 400; // ms
 const FAR_MARGIN = 1.05;
@@ -36,14 +38,17 @@ export function needsLogarithmicDepth({ bbox, grids }) {
 // Navisworks-style camera: left drag orbits (or pans), middle/right drag pans, Shift+middle drag orbits, a double middle
 // click fits the model, wheel zooms to the cursor. On a touch screen one finger acts as the left button, two pan and zoom.
 // Pointer coordinates in events and in `pick(x, y)` are client pixels; `pick` returns a Vector3 or null.
+// `near(x, y, share)` gives the point in view nearest to a client point, or null when nothing, or less than that share of the
+// view, shows something; without it, picks look for one.
 // `visibleBox()` gives the box of what is shown; it drives the orbit pivot fallback and near/far.
 // `selectionBox()`, set by the owner of the selection, gives the box of what is selected, or null.
 // setExtraBounds(key, box) adds overlay boxes (grids, a measurement) that near/far must also cover.
 export class NavigationControls extends EventTarget {
-  constructor(camera, dom, { pick = () => null, visibleBox = () => new THREE.Box3() } = {}) {
+  constructor(camera, dom, { pick = () => null, near = null, visibleBox = () => new THREE.Box3() } = {}) {
     super();
     this.dom = dom;
     this.pick = pick;
+    this.near = near;
     this.visibleBox = visibleBox;
     this.selectionBox = () => null;
     this.target = new THREE.Vector3();
@@ -194,36 +199,66 @@ export class NavigationControls extends EventTarget {
     return Math.min(metres, Math.max((this._visibleBounds()?.sphere.radius ?? Infinity) * share, 1e-6));
   }
 
-  // The point the view is about: what its centre shows, otherwise the point on its axis at the distance of the target,
-  // kept between the shortest working distance and the far side of the model.
-  _viewPoint() {
-    const cam = this.camera;
-    const rect = this.dom.getBoundingClientRect();
-    const forward = cam.getWorldDirection(new THREE.Vector3());
-    const hit = this.pick(rect.left + rect.width / 2, rect.top + rect.height / 2);
-    let depth = hit ? hit.sub(cam.position).dot(forward) : 0;
-    if (depth <= 0) {
-      const sphere = this._visibleBounds()?.sphere;
-      const farthest = sphere ? sphere.center.distanceTo(cam.position) + sphere.radius : Infinity;
-      depth = Math.max(Math.min(cam.position.distanceTo(this.target), farthest), this._scaled(MIN_DEPTH, 1 / 20));
-    }
-    return cam.position.clone().addScaledVector(forward, depth);
+  _viewDepth(point) {
+    return point.clone().sub(this.camera.position).dot(this.camera.getWorldDirection(new THREE.Vector3()));
   }
 
-  // What an orbit over empty space turns about: the selection or the model while its centre is in view, else the view point.
-  // Inside the model its centre is no help: turning about it would sweep the camera away.
-  _freePivot() {
-    const bounds = this._visibleBounds();
-    const selected = this.selectionBox();
-    const centres = [];
-    if (selected && !selected.isEmpty()) centres.push(selected.getCenter(new THREE.Vector3()));
-    if (bounds && !bounds.sphere.containsPoint(this.camera.position)) centres.push(bounds.sphere.center.clone());
+  // The point seen at a client point or, over empty space, the one in view nearest to it; null when nothing is in view.
+  // `hit` is what a pick there gave, when it is already known.
+  _seenNear(x, y, hit = this.pick(x, y)) {
+    if (hit || this.near) return hit ?? this.near(x, y);
+    const { left, top, width, height } = this.dom.getBoundingClientRect();
+    const [columns, rows] = SEARCH;
+    const points = Array.from({ length: columns * rows }, (_, i) =>
+      [left + (((i % columns) + 0.5) * width) / columns, top + ((Math.floor(i / columns) + 0.5) * height) / rows]);
+    points.sort((a, b) => Math.hypot(a[0] - x, a[1] - y) - Math.hypot(b[0] - x, b[1] - y));
+    for (const point of points) {
+      const seen = this.pick(...point);
+      if (seen) return seen;
+    }
+    return null;
+  }
+
+  // The view depth to work at where nothing is seen: that of the target, kept between a length that still gets one somewhere
+  // in a model of this size and the far side of the model.
+  _emptyDepth() {
+    const sphere = this._visibleBounds()?.sphere;
+    const farthest = sphere ? sphere.center.distanceTo(this.camera.position) + sphere.radius : Infinity;
+    return Math.max(Math.min(this.camera.position.distanceTo(this.target), farthest),
+      this._scaled(MIN_DEPTH, 1 / 20), (sphere?.radius ?? 0) / 100);
+  }
+
+  // The point on the axis of the view at the depth of what its centre shows; without `look`, where nothing is seen.
+  _viewPoint(look = true) {
+    const cam = this.camera;
+    const rect = this.dom.getBoundingClientRect();
+    const seen = look ? this._seenNear(rect.left + rect.width / 2, rect.top + rect.height / 2) : null;
+    const depth = seen ? this._viewDepth(seen) : 0;
+    return cam.position.clone().addScaledVector(cam.getWorldDirection(new THREE.Vector3()), depth > 0 ? depth : this._emptyDepth());
+  }
+
+  // What an orbit turns about, the first that applies: the centre of the selection, the point under the client point `at`,
+  // the centre of the model in view, what is seen near `at`, the centre of the model ahead, the view point. A centre counts
+  // while the camera is outside it, and the model's while it is seen from some distance: turning about it from inside would
+  // turn the camera, not the object, and from the edge of a large site it would sweep the camera away.
+  _pivot(at) {
+    const eye = this.camera.position;
     this.camera.updateMatrixWorld();
     const inView = (p) => {
       const ndc = p.clone().project(this.camera);
       return Math.abs(ndc.x) <= 1 && Math.abs(ndc.y) <= 1 && Math.abs(ndc.z) <= 1;
     };
-    return centres.find(inView) ?? this._viewPoint();
+    const selected = this.selectionBox();
+    if (selected && !selected.isEmpty() && !selected.containsPoint(eye)) {
+      const centre = selected.getCenter(new THREE.Vector3());
+      if (inView(centre)) return centre;
+    }
+    const hit = at && this.pick(at.x, at.y);
+    if (hit) return hit;
+    const sphere = this._visibleBounds()?.sphere;
+    const centre = sphere && eye.distanceTo(sphere.center) > 1.5 * sphere.radius && this._viewDepth(sphere.center) > 0 ? sphere.center.clone() : null;
+    if (centre && inView(centre)) return centre;
+    return (at && this._seenNear(at.x, at.y, null)) ?? centre ?? this._viewPoint(!at);
   }
 
   // Where the perspective camera stands to show the whole box, on the side of its centre that `direction` points to.
@@ -428,12 +463,11 @@ export class NavigationControls extends EventTarget {
     this._set(position, this.target.clone());
   }
 
-  // Gets ready for an orbit by orbitBy and returns its pivot: the point under a client point when it is given, otherwise
-  // what an orbit over empty space turns about.
+  // Gets ready for an orbit by orbitBy and returns its pivot, for a press at the client point `at` when it is given.
   beginOrbit(at = null) {
     this._stopAnimation();
     this.level();
-    return (at && this.pick(at.x, at.y)) ?? this._freePivot();
+    return this._pivot(at);
   }
 
   // Turns the view about `pivot` by a drag of (dx, dy) pixels; also used by the view cube.
@@ -483,12 +517,11 @@ export class NavigationControls extends EventTarget {
     }
   }
 
-  // View depth of what is under a client point, or of the view point over empty space.
+  // View depth of what is seen at a client point or near it.
   _depthAt(x, y) {
     if (this.camera.isOrthographicCamera) return 0; // its scale does not depend on depth
-    const forward = this.camera.getWorldDirection(new THREE.Vector3());
-    const point = this.pick(x, y) ?? this._viewPoint();
-    return Math.max(point.sub(this.camera.position).dot(forward), this._scaled(MIN_ZOOM_STEP, 1 / 200));
+    const seen = this._seenNear(x, y);
+    return Math.max(seen ? this._viewDepth(seen) : this._emptyDepth(), this._scaled(MIN_ZOOM_STEP, 1 / 200));
   }
 
   // Ends what was going on (a release can be lost to a focus change or a stolen capture: never stay stuck) and, while two or
@@ -505,17 +538,13 @@ export class NavigationControls extends EventTarget {
     return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, spread: Math.max(Math.hypot(a.x - b.x, a.y - b.y), 1) };
   }
 
-  // Two fingers: the model follows their midpoint and scales with their spread.
+  // Two fingers: the model follows their midpoint and scales with their spread about what the wheel would zoom to.
   _movePinch(d) {
     const { x, y, spread } = this._pinch();
-    d.depth ??= this._depthAt(d.x, d.y);
-    this._pan(x - d.x, y - d.y, d.depth);
-    const before = this.camera.position.clone();
-    const forward = this.camera.getWorldDirection(new THREE.Vector3());
-    // The point panned to the new midpoint stays the anchor: no new pick while the fingers move.
-    const anchor = this.camera.isOrthographicCamera ? null : this._cursorPoint(x, y, d.depth);
-    this._zoomAt(x, y, d.spread / spread, anchor);
-    d.depth = Math.max(d.depth - this.camera.position.clone().sub(before).dot(forward), this._scaled(MIN_ZOOM_STEP, 1 / 200));
+    const floor = this._scaled(MIN_ZOOM_STEP, 1 / 200);
+    if (this.camera.isPerspectiveCamera && !(d.anchor && this._viewDepth(d.anchor) > floor)) d.anchor = this._zoomAnchor(d.x, d.y);
+    this._pan(x - d.x, y - d.y, d.anchor ? Math.max(this._viewDepth(d.anchor), floor) : 0);
+    this._zoomAt(x, y, d.spread / spread, d.anchor);
     Object.assign(d, { x, y, spread });
   }
 
@@ -639,19 +668,37 @@ export class NavigationControls extends EventTarget {
       .multiplyScalar(depth).applyQuaternion(cam.quaternion).add(cam.position);
   }
 
-  // What a zoom at a client point moves towards: the point there or, over empty space, the nearest part of the model's box,
-  // so that zooming beside the model does not fly past it.
+  // What a zoom at a client point moves towards: the point there or, over empty space, the point in view nearest to it. It
+  // keeps its place on the screen, so the zoom cannot end with nothing in view. With nothing in view it is the model's centre.
   _zoomAnchor(x, y) {
+    const seen = this._seenNear(x, y);
+    if (seen && this._viewDepth(seen) > 0) return seen;
+    const sphere = this._visibleBounds()?.sphere;
+    const depth = this._emptyDepth();
+    const nearest = sphere?.containsPoint(this.camera.position) ? depth : 0; // around the camera the centre may be at its feet
+    return sphere && this._viewDepth(sphere.center) > nearest ? sphere.center.clone() : this._cursorPoint(x, y, depth);
+  }
+
+  // What is seen near a client point just behind a surface passed in the direction `way`, or null when there is hardly
+  // anything to see there or behind the next metre of surfaces: the far side of a slab is no reason to go into the slab.
+  _beyond(x, y, way) {
+    const seen = this.near(x, y, MIN_SHARE);
     const cam = this.camera;
-    const forward = cam.getWorldDirection(new THREE.Vector3());
-    const ahead = (p) => p.clone().sub(cam.position).dot(forward) > 0;
-    const hit = this.pick(x, y);
-    if (hit && ahead(hit)) return hit;
-    const point = this._cursorPoint(x, y, this._depthAt(x, y));
-    const box = this._visibleBounds()?.box;
-    if (!box || new THREE.Ray(cam.position, point.clone().sub(cam.position).normalize()).intersectsBox(box)) return point;
-    const nearest = box.clampPoint(point, new THREE.Vector3());
-    return ahead(nearest) ? nearest : point;
+    const [eye, target] = [cam.position.clone(), this.target.clone()];
+    const { left, top, width, height } = this.dom.getBoundingClientRect();
+    let something = seen;
+    for (let ahead = this._scaled(MIN_DEPTH, 1 / 20), i = 0; something && i < 8; i++) {
+      cam.updateMatrixWorld();
+      const ndc = cam.position.clone().add(way).project(cam);
+      const hit = this.pick(left + ((ndc.x + 1) / 2) * width, top + ((1 - ndc.y) / 2) * height);
+      const step = hit ? hit.distanceTo(cam.position) + 2 * cam.near : Infinity;
+      if (step > ahead) break;
+      ahead -= step;
+      this._set(cam.position.clone().addScaledVector(way, step), this.target.clone().addScaledVector(way, step));
+      something = this.near(x, y, MIN_SHARE);
+    }
+    if (!cam.position.equals(eye)) this._set(eye, target);
+    return something && seen;
   }
 
   // Scales the view by 1 / `factor` at a client point. In perspective the camera moves towards `anchor`, by default what is
@@ -680,7 +727,11 @@ export class NavigationControls extends EventTarget {
     if (factor === 1) return;
     const now = performance.now();
     let burst = this._zoom;
-    const running = burst && now - burst.time < ZOOM_BURST && isClick(burst, { x, y }) && burst.eye.equals(cam.position);
+    if (burst?.last && factor < 1 && now - burst.time < ZOOM_BURST && isClick(burst, { x, y }) && burst.eye.equals(cam.position)) {
+      burst.time = now;
+      return;
+    }
+    const running = burst && !burst.last && now - burst.time < ZOOM_BURST && isClick(burst, { x, y }) && burst.eye.equals(cam.position);
     if (anchor) burst = { x, y, anchor, limit: Infinity };
     else if (!running) burst = { x, y, anchor: this._zoomAnchor(x, y), limit: Infinity };
     else if (!burst.anchor) {
@@ -692,6 +743,7 @@ export class NavigationControls extends EventTarget {
     if (!(distance > 0) || !Number.isFinite(distance)) return;
     let travel = zoomTravel(Math.min(distance, burst.limit), factor, this._scaled(MIN_ZOOM_STEP, 1 / 200));
     way.divideScalar(distance);
+    const start = { position: cam.position.clone(), target: this.target.clone() };
     const position = cam.position.clone().addScaledVector(way, travel);
     if (sphere) {
       const from = cam.position.distanceTo(sphere.center);
@@ -706,10 +758,17 @@ export class NavigationControls extends EventTarget {
     const forward = cam.getWorldDirection(new THREE.Vector3());
     const depth = Math.max(burst.anchor.clone().sub(position).dot(forward), this._scaled(MIN_DEPTH, 1 / 20));
     this._set(position, position.clone().addScaledVector(forward, depth));
-    if (travel >= distance) { // passed it: the view is about what comes next
-      burst.anchor = null;
-      this._set(position, this._viewPoint());
+    if (this._viewDepth(burst.anchor) <= cam.near) { // passed, or so close that it is cut away
+      const next = this.near ? this._beyond(x, y, way) : this._seenNear(x, y);
+      // Behind the last surface the view would be all but empty: stay in front of it. Only `near` can tell, picks miss things.
+      if (this.near && !next && factor < 1) {
+        this._set(start.position, start.target);
+        this._zoom = { ...burst, last: true, time: now, eye: start.position };
+        return;
+      }
+      burst.anchor = null; // passed it: the view is about what comes next
+      if (next) this._set(position, position.clone().addScaledVector(forward, Math.max(this._viewDepth(next), this._scaled(MIN_DEPTH, 1 / 20))));
     }
-    this._zoom = { ...burst, limit: burst.limit * Math.max(factor, 1 / factor), time: now, eye: position };
+    this._zoom = { ...burst, last: false, limit: burst.limit * Math.max(factor, 1 / factor), time: now, eye: position };
   }
 }

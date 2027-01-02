@@ -13,7 +13,7 @@ The generated HTML is a single file with no external dependencies that works off
 - **Compact geometry**: shared geometry stored once and placed by transforms; 16-bit quantized positions (error at most 0.49 mm), octahedral normals and 16- or 32-bit indices in one base64 block.
 - **Relative-To-Center (RTC) coordinates**: no precision jitter on georeferenced models.
 - **Large models**: geometry merged into spatial chunks per material with few draw calls; hiding, selection and colouring are per-object data, not geometry rebuilds.
-- **Navigation**: orbit around the point under the cursor, pan with the middle or right button, zoom to the cursor, touch gestures, perspective or orthographic camera, and a view cube to drag or click.
+- **Navigation**: orbit around the selection or the point under the cursor, pan with the middle or right button, zoom to the cursor, touch gestures, perspective or orthographic camera, and a view cube to drag or click.
 - **Selection**: click, Ctrl+click, window and crossing box selection, context menu, hotkeys (H, I, Shift+H, F, Esc), model tree by category with search and a properties panel.
 - **Sections**: up to six section planes or a section box that rotates around Z and keeps or cuts its inside. Fill cut faces of closed meshes on demand.
 - **Tools**: point-to-point distance, display modes (materials, textures, white, wireframe), grid lines and global opacity.

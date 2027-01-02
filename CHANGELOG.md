@@ -11,6 +11,7 @@ API between minor releases.
 - Viewer navigation: Shift+middle drag orbits, as in Revit and Navisworks; a double click zooms to an object and a double
   middle click fits the model; two fingers pan and zoom on a touch screen; a dot marks the point an orbit turns about.
 - The view cube can be dragged to orbit, and two buttons turn a top or bottom view by 90°.
+- An orbit turns about the selected objects while their centre is in view, as in Revit, wherever the drag starts.
 
 ### Changed
 
@@ -22,9 +23,11 @@ API between minor releases.
 ### Fixed
 
 - Viewer navigation no longer depends on a stale camera target. A pan keeps the grabbed point under the cursor instead of
-  moving the model by a millimetre or out of sight, and cannot push the model out of view. The wheel zooms at a steady pace
-  up to a surface and through it instead of stopping in front of it, and zooming over empty space heads for the model.
-  An orbit over empty space beside a detail no longer sweeps the camera across the site.
+  moving the model by a millimetre or out of sight, and keeps the bounding box of the model in view. The wheel zooms at a
+  steady pace up to a surface and through it, unless hardly anything would be in view behind it, and zooming over empty
+  space heads for the visible geometry nearest to the cursor.
+  An orbit over empty space beside a detail no longer sweeps the camera across the site, and inside a model it turns about
+  what is seen near the cursor instead of a point just in front of the camera.
 - A trackpad pinch zooms as far as the fingers move, and a wheel notch in Firefox zooms as far as in Chromium.
 - Saved views from straight above, or with a tilted horizon, can be orbited and turned with the view cube.
 - A second click on a view cube arrow during its turn adds up instead of reaching the model, and the cube no longer acts

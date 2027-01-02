@@ -210,7 +210,7 @@ export function mountMeshTools({ manifest, roots, nodes, bounds, world, controls
       }
     }
   }
-  const ui = mountUI({ root, data, scene, controls, picker: { pick }, selection, measure });
+  const ui = mountUI({ root, data, scene, controls, picker: { pick }, selection, sections, measure });
   mountSections({ root, ...ui, sections, selection, canFill });
   const restoreLinkedModels = mountLinks({ ...ui, files: meta.linkedFiles ?? [], elements, scene });
   mountViews({ ...ui, controls, scene, sections, selection, restoreLinkedModels,
