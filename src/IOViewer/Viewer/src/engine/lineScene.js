@@ -222,16 +222,36 @@ export class LineScene {
     }
   }
 
+  // Draws the batches with pick materials that three.js sorts as the colour pass does: the source-opaque batch is
+  // in the transparent list only while the global opacity is below 100 %, and blended batches are always sorted
+  // there, so equal-depth hits resolve in the same order as on screen.
   withPickMaterial(material, draw) {
-    material.clippingPlanes = this.clippingPlanes;
-    material.clipIntersection = this.clipIntersection;
-    if (material.uniforms?.lineState) material.uniforms.lineState.value = this._state;
+    const blended = this._blendedPickMaterial(material);
+    for (const m of [material, blended]) {
+      m.clippingPlanes = this.clippingPlanes;
+      m.clipIntersection = this.clipIntersection;
+      m.blending = THREE.NoBlending;
+      if (m.uniforms?.lineState) m.uniforms.lineState.value = this._state;
+    }
+    material.transparent = this._material.transparent;
+    blended.transparent = true;
+    const pickMaterials = new Map([[this._material, material], [this._blended, blended]]);
     const original = this.root.children.map(object => object.material);
-    for (const object of this.root.children) object.material = material;
+    this.root.children.forEach((object, i) => { object.material = pickMaterials.get(original[i]) ?? material; });
     try {
       draw();
     } finally {
       this.root.children.forEach((object, i) => { object.material = original[i]; });
     }
+  }
+
+  _blendedPickMaterial(material) {
+    this._blendedPick ??= new WeakMap();
+    let blended = this._blendedPick.get(material);
+    if (!blended) {
+      blended = material.clone();
+      this._blendedPick.set(material, blended);
+    }
+    return blended;
   }
 }

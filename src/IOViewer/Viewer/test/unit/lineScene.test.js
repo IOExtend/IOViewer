@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { NoBlending } from 'three';
 import { LineScene } from '../../src/engine/lineScene.js';
 
 test('line slots retain source opacity through filtering, appearance changes and picking', () => {
@@ -31,8 +32,17 @@ test('line slots retain source opacity through filtering, appearance changes and
   lines.syncAppearance({ ...scene, _opacity: 1 });
   const planes = [{}];
   lines.setClipping(planes, true);
-  const pick = { uniforms: { lineState: {} } };
-  lines.withPickMaterial(pick, () => assert.ok(lines.root.children.every(o => o.material === pick)));
+  const pick = { uniforms: { lineState: {} }, clone: () => ({ uniforms: { lineState: {} } }) };
+  const drawn = [];
+  lines.withPickMaterial(pick, () => lines.root.children.forEach(o => drawn.push(o.material)));
+  // Opaque batches keep the pick material; blended batches get a transparent, non-blending clone, so three.js sorts
+  // them after the opaque batches as the colour pass does.
+  assert.equal(drawn[0], pick);
+  assert.notEqual(drawn[1], pick);
+  assert.equal(drawn[1].transparent, true);
+  assert.equal(drawn[1].blending, NoBlending);
+  assert.equal(drawn[1].clippingPlanes, planes);
+  assert.equal(pick.transparent, false);
   lines.root.children.forEach((o, i) => {
     assert.equal(o.material, materials[i]);
     assert.equal(o.material.clippingPlanes, planes);
@@ -40,4 +50,10 @@ test('line slots retain source opacity through filtering, appearance changes and
     assert.equal(o.material.depthWrite, opaque);
     assert.deepEqual([...o.geometry.attributes.lineSlot.array], opaque ? [0, 0] : [1, 1, 2, 2, 3, 3]);
   });
+  // Below 100 % global opacity the source-opaque batch is sorted with the blended ones, so its pick is transparent too.
+  lines.syncAppearance({ ...scene, _opacity: 0.5 });
+  lines.withPickMaterial(pick, () => {});
+  assert.equal(pick.transparent, true);
+  assert.equal(pick.blending, NoBlending);
 });
+

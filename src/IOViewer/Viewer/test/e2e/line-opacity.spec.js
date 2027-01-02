@@ -5,6 +5,7 @@ import { viewerDir } from './global-setup.js';
 
 // Element indices of the synthetic line scene exported by global setup.
 const OPAQUE_RED = 0, PARTIAL_RED = 1, CLEAR_RED = 2, NEAR_GREEN = 3, FAR_BLUE = 4, FAR_GREEN = 5, NEAR_BLUE = 6;
+const MIXED_GREEN = 7, MIXED_BLUE = 8;
 const BACKGROUND = [31, 34, 40];
 
 const tool = (page, id) => page.locator(`[data-tool="${id}"]`);
@@ -75,7 +76,9 @@ async function ink(page, [x, y]) {
 const sum = (v) => v[0] + v[1] + v[2];
 const dominant = (v) => ['red', 'green', 'blue'][v.indexOf(Math.max(...v))];
 
-test('line source alpha shows in the exported page and in picking', async ({ page }) => {
+for (const pickFloat of [true, false]) {
+test(`line source alpha shows in the exported page and in picking (pickFloat: ${pickFloat})`, async ({ page }) => {
+  await page.addInitScript((value) => { window.IOVIEWER_TEST = { pickFloat: value }; }, pickFloat);
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
@@ -100,10 +103,12 @@ test('line source alpha shows in the exported page and in picking', async ({ pag
   expect(await pick(page, at[PARTIAL_RED])).toBe(PARTIAL_RED);
   expect(await pick(page, at[CLEAR_RED])).toBeNull();
 
-  // Overlap: the nearer opaque line wins in drawing and in picking, at 100 % and at 99 % global opacity.
+  // Overlap: the nearer opaque line wins in drawing and in picking, at 100 % and at 99 % global opacity. An opaque
+  // line and a translucent one at the same depth and place resolve as drawn: the translucent blue covers the green.
   const pairs = [
     { point: at[NEAR_GREEN], colour: 'green', element: NEAR_GREEN },
     { point: at[FAR_GREEN], colour: 'blue', element: NEAR_BLUE },
+    { point: at[MIXED_GREEN], colour: 'blue', element: MIXED_BLUE },
   ];
   for (const percent of [100, 99]) {
     if (percent < 100) {
@@ -119,3 +124,4 @@ test('line source alpha shows in the exported page and in picking', async ({ pag
   }
   expect(errors).toEqual([]);
 });
+}
