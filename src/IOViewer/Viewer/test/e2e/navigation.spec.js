@@ -159,24 +159,27 @@ test('zooming on beside the model, by wheel or by pinch, never leaves an empty v
     return hits / (24 * 16);
   });
   for (const at of [[100, 100], [1150, 650], [200, 640], [800, 230]]) {
+    const [x, y] = at;
     for (const pinch of [false, true]) {
       await page.evaluate(() => window.__ioviewer.controls.fitBox(window.__ioviewer.controls.visibleBox(), false));
-      await page.evaluate(({ at: [x, y], pinch }) => {
-        const { dom } = window.__ioviewer.controls;
-        const finger = (type, pointerId, clientX) => dom.dispatchEvent(new PointerEvent(type, { pointerId, clientX, clientY: y,
-          pointerType: 'touch', isPrimary: pointerId === 51, buttons: type === 'pointerup' ? 0 : 1, bubbles: true, cancelable: true }));
-        if (!pinch) {
+      const before = await page.evaluate(() => window.__ioviewer.camera.position.distanceTo(window.__ioviewer.controls.target));
+      if (pinch) {
+        // Real touch input: synthetic pointer events carry no active pointer, so the capture would throw and nothing would move.
+        const cdp = await page.context().newCDPSession(page);
+        const fingers = (spread) => [{ x: x - spread, y, id: 1 }, { x: x + spread, y, id: 2 }];
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: fingers(20) });
+        for (let i = 1; i <= 12; i++) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: fingers(20 + 6 * i) });
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        await cdp.detach();
+      } else {
+        await page.evaluate(({ x, y }) => {
+          const { dom } = window.__ioviewer.controls;
           for (let i = 0; i < 60; i++) dom.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, clientX: x, clientY: y, bubbles: true, cancelable: true }));
-          return;
-        }
-        for (let round = 0; round < 5; round++) {
-          finger('pointerdown', 51, x - 20);
-          finger('pointerdown', 52, x + 20);
-          for (let i = 1; i <= 12; i++) { finger('pointermove', 51, x - 20 - 6 * i); finger('pointermove', 52, x + 20 + 6 * i); }
-          finger('pointerup', 52, x + 92);
-          finger('pointerup', 51, x - 92);
-        }
-      }, { at, pinch });
+        }, { x, y });
+      }
+      await page.waitForFunction(() => !window.__ioviewer.controls.animating);
+      expect(await page.evaluate(() => window.__ioviewer.camera.position.distanceTo(window.__ioviewer.controls.target)),
+        `${at} ${pinch ? 'pinch' : 'wheel'} zooms`).toBeLessThan(before);
       expect(await shown(), `${at} ${pinch ? 'pinch' : 'wheel'}`).toBeGreaterThan(0.01);
     }
   }
@@ -546,10 +549,15 @@ test('view cube arrows always show and step between views', async ({ page }) => 
   await arrow(page, 'up').click();
   await expectView(page, [tilt, 0, lift]); // top, still facing right
   await expect(arrow(page, 'up')).toBeVisible();
-  await roll('cw').click(); // turns the top view: the heading goes from +X to +Y
-  await expectView(page, [0, tilt, lift]);
+  const up = () => page.evaluate(() => { const e = window.__ioviewer.camera.matrixWorld.elements; return [e[4], e[5], e[6]]; });
+  const dot = (a, b) => a.reduce((sum, c, i) => sum + c * b[i], 0);
+  const upBefore = await up();
+  await roll('cw').click(); // turns the picture about the view: the eye and the heading stay, the picture turns 90 degrees
+  await expectView(page, [tilt, 0, lift]);
+  expect(Math.abs(dot(upBefore, await up()))).toBeLessThan(1e-6);
   await roll('ccw').click();
   await expectView(page, [tilt, 0, lift]);
+  expect(dot(upBefore, await up())).toBeGreaterThan(1 - 1e-6);
   await arrow(page, 'right').click(); // the side at the right of the screen
   await expectView(page, [0, 1, 0]);
   await expect(roll('cw')).toBeHidden();
@@ -874,6 +882,7 @@ test('pressing again at the same spot with the camera unchanged draws no new pic
     await page.mouse.down(); // the orbit pivot
     await page.mouse.up(); // a click: selects through the same pick
     await frame(page);
+    await page.waitForTimeout(450); // past the double-click time, or a second click zooms to the element
   }
   expect(await page.evaluate(() => window.__picks.renders)).toBe(1);
   const hit = await page.evaluate(() => window.__ioviewer.picker.pick(640, 400).element);

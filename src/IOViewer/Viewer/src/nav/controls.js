@@ -63,6 +63,7 @@ export class NavigationControls extends EventTarget {
     this._touches = new Map(); // pointerId -> client point of the fingers down
     this._zoom = null; // the running zoom burst: { x, y, time, eye, anchor, limit }
     this._middleClick = null; // { point, time } of the last middle click
+    this._leftClick = null; // { point, time } of the last left click: a second one in place is a double click
     this._destination = null; // where the running animation ends: { position, target }
     this._animation = 0;
     this._overlay = null;
@@ -73,9 +74,9 @@ export class NavigationControls extends EventTarget {
     dom.addEventListener('pointerdown', (e) => this._down(e));
     dom.addEventListener('pointermove', (e) => this._move(e));
     dom.addEventListener('pointerup', (e) => this._up(e));
-    dom.addEventListener('pointercancel', (e) => (this._touches.delete(e.pointerId), this._startPinch()));
+    dom.addEventListener('pointercancel', (e) => (this._touches.delete(e.pointerId), this._forgetClicks(), this._startPinch()));
     dom.addEventListener('lostpointercapture', (e) => this._lostCapture(e));
-    window.addEventListener('blur', () => (this._touches.clear(), this._end()));
+    window.addEventListener('blur', () => (this._touches.clear(), this._forgetClicks(), this._end()));
     dom.addEventListener('wheel', (e) => this._wheel(e), { passive: false });
     dom.addEventListener('contextmenu', (e) => e.preventDefault());
   }
@@ -181,9 +182,16 @@ export class NavigationControls extends EventTarget {
     return box.getBoundingSphere(new THREE.Sphere());
   }
 
-  // Call when the visible set changes: the box is cached because computing it walks every instance.
+  // Call when the visible set changes: the box is cached because computing it walks every instance. A zoom burst ends
+  // with it: its anchor may be hidden now.
   invalidateBounds() {
     this._bounds = null;
+    this.endZoomBurst();
+  }
+
+  // Call when the section planes change: a burst's anchor may be cut away now, so the next notch picks afresh.
+  endZoomBurst() {
+    this._zoom = null;
   }
 
   _visibleBounds() {
@@ -444,6 +452,27 @@ export class NavigationControls extends EventTarget {
     this.resize();
   }
 
+  // Turns the picture about the view axis by `angle` radians, counterclockwise seen from the camera, over `ms`: eye,
+  // target and zoom stay, so what is seen keeps its place in depth. Ends the running animation first.
+  animateRoll(angle, ms = 400) {
+    this._stopAnimation();
+    const cam = this.camera;
+    const eye = cam.position.clone();
+    const target = this.target.clone();
+    const axis = eye.clone().sub(target).normalize(); // towards the camera
+    const up = new THREE.Vector3(0, 1, 0).applyQuaternion(cam.quaternion); // the picture's up
+    this._destination = { position: eye, target, zoom: cam.zoom };
+    const start = performance.now();
+    const step = (now) => {
+      const k = Math.min((now - start) / ms, 1);
+      const eased = k * k * (3 - 2 * k);
+      this._set(eye, target, up.clone().applyAxisAngle(axis, angle * eased));
+      this._animation = k < 1 ? requestAnimationFrame(step) : 0;
+    };
+    this._land = null;
+    this._animation = requestAnimationFrame(step);
+  }
+
   // Puts the camera back upright (+Z up) before an orbit: a saved view may be rolled or look straight down, where turning
   // about +Z has no pitch axis. The heading on the screen stays.
   level() {
@@ -499,6 +528,7 @@ export class NavigationControls extends EventTarget {
     if (!d || e.pointerId !== d.id) return;
     if (e.buttons === 0) return this._end();
     if (!d.moved && isClick(d.down, point)) return;
+    if (!d.moved) this._forgetClicks(); // a drag is no click: it cancels a pending pair (double click, middle fit)
     d.moved = true;
     const dx = point.x - d.last.x;
     const dy = point.y - d.last.y;
@@ -521,7 +551,10 @@ export class NavigationControls extends EventTarget {
   _depthAt(x, y) {
     if (this.camera.isOrthographicCamera) return 0; // its scale does not depend on depth
     const seen = this._seenNear(x, y);
-    return Math.max(seen ? this._viewDepth(seen) : this._emptyDepth(), this._scaled(MIN_ZOOM_STEP, 1 / 200));
+    const depth = seen ? this._viewDepth(seen) : NaN;
+    // A picked point's depth is used as it is, however close: the floor only stands in for a missing or unusable one.
+    if (depth > 0 && Number.isFinite(depth)) return depth;
+    return Math.max(this._emptyDepth(), this._scaled(MIN_ZOOM_STEP, 1 / 200));
   }
 
   // Ends what was going on (a release can be lost to a focus change or a stolen capture: never stay stuck) and, while two or
@@ -541,9 +574,12 @@ export class NavigationControls extends EventTarget {
   // Two fingers: the model follows their midpoint and scales with their spread about what the wheel would zoom to.
   _movePinch(d) {
     const { x, y, spread } = this._pinch();
+    this._forgetClicks();
     const floor = this._scaled(MIN_ZOOM_STEP, 1 / 200);
     if (this.camera.isPerspectiveCamera && !(d.anchor && this._viewDepth(d.anchor) > floor)) d.anchor = this._zoomAnchor(d.x, d.y);
-    this._pan(x - d.x, y - d.y, d.anchor ? Math.max(this._viewDepth(d.anchor), floor) : 0);
+    // Orthographic: zoom about what is nearest the previous midpoint; the pan then brings it under the new one.
+    else if (this.camera.isOrthographicCamera) d.anchor = this._seenNear(d.x, d.y); // see _zoomAt
+    this._pan(x - d.x, y - d.y, d.anchor && this.camera.isPerspectiveCamera ? Math.max(this._viewDepth(d.anchor), floor) : 0);
     this._zoomAt(x, y, d.spread / spread, d.anchor);
     Object.assign(d, { x, y, spread });
   }
@@ -609,6 +645,10 @@ export class NavigationControls extends EventTarget {
       this.dispatchEvent(detail('boxselect', { rect, mode, ctrl: e.ctrlKey, shift: e.shiftKey }));
     } else if (!d.moved && d.button === 0) {
       this.dispatchEvent(detail('click', { x: point.x, y: point.y, button: 0, ctrl: e.ctrlKey, shift: e.shiftKey }));
+      const last = this._leftClick;
+      const again = last && isClick(last.point, point) && e.timeStamp - last.time < DOUBLE_CLICK;
+      this._leftClick = again ? null : { point, time: e.timeStamp };
+      if (again) this.dispatchEvent(detail('dblclick', { x: point.x, y: point.y }));
     } else if (!d.moved && d.button === 2) {
       this.dispatchEvent(detail('contextmenu', { x: point.x, y: point.y }));
     } else if (!d.moved && d.button === 1) {
@@ -630,6 +670,12 @@ export class NavigationControls extends EventTarget {
     this._drag = null;
     this._overlay?.remove();
     this._overlay = null;
+  }
+
+  // A drag or an interrupted gesture is no click: a pending double click or middle fit starts over.
+  _forgetClicks() {
+    this._leftClick = null;
+    this._middleClick = null;
   }
 
   _drawRect(a, b) {
@@ -714,10 +760,18 @@ export class NavigationControls extends EventTarget {
       const distance = cam.position.distanceTo(this.target);
       const zoom = THREE.MathUtils.clamp(cam.zoom / factor, Math.max(1e-6, Math.min(cam.zoom, distance / maxDistance)), 1e6);
       if (zoom === cam.zoom) return;
+      // An anchor (from a pinch) keeps its place on the screen, so the zoom cannot leave the view empty; the wheel keeps
+      // the cursor's own place.
+      let at = { x, y };
+      if (anchor) {
+        cam.updateMatrixWorld();
+        const ndc = anchor.clone().project(cam);
+        at = { x: left + ((ndc.x + 1) / 2) * width, y: top + ((1 - ndc.y) / 2) * height };
+      }
       // Translate in the view plane by the change in the cursor offset. Depth and the pivot distance stay fixed.
       const shift = new THREE.Vector3(
-        (2 * (x - left) / width - 1) * cam.right,
-        (1 - 2 * (y - top) / height) * cam.top,
+        (2 * (at.x - left) / width - 1) * cam.right,
+        (1 - 2 * (at.y - top) / height) * cam.top,
         0,
       ).multiplyScalar(1 / cam.zoom - 1 / zoom).applyQuaternion(cam.quaternion);
       cam.zoom = zoom;

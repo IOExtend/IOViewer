@@ -244,11 +244,9 @@ export class ViewCube {
     });
     this.rolls = [false, true].map((clockwise) => {
       const b = button('ioviewer-viewcube-roll', icons.orbit, clockwise ? 'cube.clockwise' : 'cube.counterclockwise', () => {
-        const offset = this._uprightOffset();
-        const direction = rollView(offset, clockwise);
-        if (!direction) return;
-        const { target, zoom } = controls.destination; // turns what is shown: no fit
-        controls.animateTo({ position: direction.multiplyScalar(offset.length()).add(target), target: target.clone(), zoom });
+        // Only a top or bottom view has a picture to turn; its eye stays where it is (no level, no fit).
+        if (!rollView(this._offset(), clockwise)) return;
+        controls.animateRoll(clockwise ? Math.PI / 2 : -Math.PI / 2);
       });
       b.dataset.roll = clockwise ? 'cw' : 'ccw';
       return b;

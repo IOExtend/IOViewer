@@ -247,6 +247,8 @@ function start(data, context) {
     refreshMeasurePreview();
     requestRender();
   });
+  // A zoom burst's anchor may be cut away by a new section plane: the next notch picks afresh.
+  sections.addEventListener('change', () => controls.endZoomBurst());
   scene.root.addEventListener('change', (e) => {
     if (e.detail.kind === 'appearance') {
       points.syncAppearance(scene);
@@ -357,8 +359,9 @@ function start(data, context) {
     } else if (element >= 0) selection.set([element]);
     else if (!shift) selection.clear();
   });
-  canvas.addEventListener('dblclick', (e) => {
-    const element = measure.active ? -1 : picker.pick(e.clientX, e.clientY)?.element ?? -1;
+  // Two completed clicks in place make a double click (NavigationControls); a drag between them does not.
+  controls.addEventListener('dblclick', (e) => {
+    const element = measure.active ? -1 : picker.pick(e.detail.x, e.detail.y)?.element ?? -1;
     if (element >= 0) controls.zoomToBox(scene.elementBox(element));
   });
   // Box select replaces the selection, Ctrl+box adds to it; a sliver (< 4 px either way) counts as a click on nothing.

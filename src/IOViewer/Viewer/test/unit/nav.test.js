@@ -662,3 +662,95 @@ test('after a stop at the last surface the wheel listens to a cursor moved elsew
   s.wheel(1100, 450, -1);
   assert.ok(s.eye().distanceTo(stopped) > 1, `${s.eye().distanceTo(stopped)}`);
 });
+
+test('a wheel burst ends when the visible set changes: the next notch goes to what is seen now', (t) => {
+  const front = box3(-20, -12, -20, 20, -11, 20);
+  const back = box3(-20, -4, -20, 20, -3, 20);
+  const boxes = [front, back];
+  const s = scene(t, boxes, [0, -30, 10], [0, 0, 10]);
+  s.wheel(800, 450, -1); // onto the front panel
+  boxes.splice(0, 1); // hide it
+  s.controls.invalidateBounds();
+  const eyeBefore = s.eye().toArray();
+  s.wheel(800, 450, -1); // the same pixel, within the burst time
+  const fresh = scene(t, [back], eyeBefore, s.controls.target.toArray());
+  fresh.wheel(800, 450, -1); // what a first notch at that pixel does
+  near(s.eye().distanceTo(fresh.eye()), 0, 1e-6);
+});
+
+test('a pan moves the grabbed point by the pixels dragged, however close the surface grabbed', (t) => {
+  const wall = box3(-25, 0, 0, 25, 0.5, 20);
+  const s = scene(t, [wall], [0, -0.02, 10], [0, 10, 10]); // 2 cm from the face, the near plane at 1 cm
+  s.drag([800, 450], [840, 450], { button: 2 });
+  const grabbed = s.screen(v(0, 0, 10));
+  assert.ok(Math.abs(grabbed[0] - 840) < 1 && Math.abs(grabbed[1] - 450) < 1, `${grabbed}`);
+});
+
+test('a double click is two completed clicks in place: a drag between them is no double click', (t) => {
+  const s = scene(t, [building], [30, -150, 10], [30, 20, 10]);
+  const doubles = [];
+  s.controls.addEventListener('dblclick', (e) => doubles.push(e.detail));
+  const c = [800, 450];
+  s.drag(c, c); // click
+  s.drag(c, [c[0], c[1] + 25]); // the second press orbits: no double click
+  s.drag(c, c); // a click again
+  assert.equal(doubles.length, 0, 'after a drag the next click starts afresh');
+  s.drag(c, c); // the second click in place
+  assert.equal(doubles.length, 1);
+  assert.deepEqual([doubles[0].x, doubles[0].y], c);
+});
+
+test('a middle click, a pan and a middle click at the same pixel fit nothing', (t) => {
+  const s = scene(t, [building], [30, -150, 10], [30, 20, 10]);
+  let fits = 0;
+  s.controls.fitBox = () => fits++;
+  const c = [800, 450];
+  s.drag(c, c, { button: 1 });
+  s.drag(c, [c[0] + 100, c[1]], { button: 1 }); // a pan from the same pixel
+  s.drag(c, c, { button: 1 });
+  assert.equal(fits, 0);
+});
+
+test('a roll turns the picture about the view axis: the eye, the target and the zoom stay', (t) => {
+  const s = scene(t, [building], [30, 20, 25], [30, 20, 10]);
+  s.controls.setProjection('orthographic');
+  s.controls.restoreViewCamera({ position: [30, 20, 25], target: [30, 20, 10], up: [0, 1, 0], orthographicHeight: 0.2 });
+  const landmarks = [v(31, 20, 10), v(30, 21, 20)]; // at the target's depth and 5 m nearer the camera
+  const eye = s.eye(), zoom = s.controls.camera.zoom;
+  const before = landmarks.map((p) => s.screen(p));
+  const centre = s.screen(v(30, 20, 10));
+  near(centre[0], 800, 0.5);
+  near(centre[1], 450, 0.5);
+  s.controls.animateRoll(Math.PI / 2);
+  s.play(500);
+  assert.deepEqual(s.eye().toArray(), eye.toArray());
+  assert.equal(s.controls.camera.zoom, zoom);
+  const after = s.screen(v(30, 20, 10));
+  near(after[0], 800, 0.5);
+  near(after[1], 450, 0.5);
+  landmarks.forEach((p, i) => {
+    const [a, b] = [before[i], s.screen(p)];
+    near(Math.hypot(b[0] - 800, b[1] - 450), Math.hypot(a[0] - 800, a[1] - 450), 0.5);
+    assert.ok(Math.hypot(b[0] - a[0], b[1] - a[1]) > 1, 'it moved on the screen');
+  });
+});
+
+test('a pinch over empty space in the orthographic view keeps something it found in view', (t) => {
+  const landingA = box3(-10, 0, 0, 0, 1, 20);
+  const landingB = box3(60, 0, 0, 70, 1, 20);
+  const s = scene(t, [landingA, landingB], [30, -150, 10], [30, 20, 10]);
+  s.controls.setProjection('orthographic');
+  const zoom = s.controls.camera.zoom;
+  const finger = (type, id, x) => s.send(type, x, 450, { pointerId: id, pointerType: 'touch', isPrimary: id === 1, buttons: type === 'pointerup' ? 0 : 1 });
+  finger('pointerdown', 1, 780);
+  finger('pointerdown', 2, 820); // spread 40 px over empty space
+  for (let i = 1; i <= 14; i++) { finger('pointermove', 1, 780 - 5 * i); finger('pointermove', 2, 820 + 5 * i); } // to 180 px
+  finger('pointerup', 2, 890);
+  finger('pointerup', 1, 710);
+  assert.ok(s.controls.camera.zoom > 2 * zoom, `${s.controls.camera.zoom}`);
+  const onCanvas = (p) => {
+    const [x, y] = s.screen(p);
+    return x >= 0 && x <= 1600 && y >= 0 && y <= 900 && !!s.controls.pick(x, y);
+  };
+  assert.ok([landingA, landingB].some((b) => onCanvas(b.getCenter(v(0, 0, 0)))), 'a landing is still in view');
+});
