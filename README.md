@@ -29,7 +29,7 @@ Built clean-room under the [IOExtend](https://github.com/IOExtend) organization.
   - model tree with search and filters by source model, level and category, a properties panel and a selected/total counter;
   - toolbar with labelled groups: navigation, sections, measure, display and view;
   - context menu: properties, hide, isolate, show all, zoom to object, section box around the object, copy Id;
-  - view cube that follows the camera exactly, with face clicks, 90° arrows and a home button;
+  - view cube that follows the camera exactly: drag it to orbit, click a face, edge, corner or arrow to see the selection or the whole model from there, turn a top or bottom view by 90°, and go back with the home button;
   - section planes (up to six) or a section box with face handles, a centre handle and rotation around Z, with optional fill on cut faces of closed meshes;
   - point-to-point distance measurement previews the point under the cursor and snaps to visible vertices, edge midpoints and edges within eight screen pixels;
   - display modes (materials, textures, white, wireframe), viewport background color, grid lines and a global opacity slider;
@@ -48,10 +48,13 @@ Built clean-room under the [IOExtend](https://github.com/IOExtend) organization.
 | --- | --- |
 | Left click | Select the object under the cursor; click on empty space clears the selection |
 | Ctrl + left click | Add or remove an object from the selection |
-| Left drag | Orbit around the point under the cursor (the centre of the visible model over empty space) |
+| Left drag, Shift + middle drag | Orbit around the point under the cursor, marked by a dot. Over empty space: around the selection or the model while its centre is in view, otherwise around what the view centre shows |
 | Shift + left drag | Box select: left to right selects objects fully inside, right to left selects objects the box touches |
-| Middle or right drag | Pan |
-| Wheel | Zoom towards the cursor |
+| Middle or right drag | Pan: the point under the cursor follows it |
+| Wheel, trackpad pinch | Zoom towards the cursor; further notches go through a surface. Over empty space: towards the model |
+| Double click | Zoom to the object under the cursor |
+| Double middle click | Fit the whole model |
+| One finger, two fingers | Orbit; pan and zoom |
 | Right click | Context menu |
 | Ctrl / Cmd + click or Space in the model tree | Toggle an element or all elements in a category |
 | Shift + click or Shift+Space in the model tree | Select a range of expanded or filtered rows from the last individually selected or toggled row |

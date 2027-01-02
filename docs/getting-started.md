@@ -180,7 +180,12 @@ scan points. The **White** display mode and the opacity slider also apply to clo
 section box modes clip points and meshes together. Wireframe and surface textures apply to meshes.
 
 - Left click selects, Ctrl+click adds or removes, a click on empty space clears the selection.
-- Left drag orbits around the point under the cursor; middle or right drag pans; the wheel zooms towards the cursor.
+- Left drag or Shift+middle drag orbits around the point under the cursor; middle or right drag pans; the wheel or a
+  trackpad pinch zooms towards the cursor and, notch by notch, through a surface.
+- A double click zooms to an object, a double middle click fits the whole model. On a touch screen one finger orbits, two
+  pan and zoom.
+- Drag the view cube to orbit. Its faces, edges, corners and arrows show the selection, or the whole model when nothing
+  is selected, from that side.
 - Shift+left drag selects with a box: left to right selects objects fully inside, right to left selects objects it touches.
 - A right click without moving opens the context menu.
 - H hides the selection, I isolates it, Shift+H shows everything, F zooms to the selection (or fits the model), Esc

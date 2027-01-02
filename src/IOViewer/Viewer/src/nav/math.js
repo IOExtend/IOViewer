@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 
 const Z = new THREE.Vector3(0, 0, 1);
-const MAX_PITCH = Math.PI / 2 - 0.01;
+export const MAX_PITCH = Math.PI / 2 - 0.01;
 
 export function isClick(down, up, threshold = 4) {
   return Math.hypot(up.x - down.x, up.y - down.y) <= threshold;
@@ -23,20 +23,24 @@ export function orbit(position, target, pivot, dx, dy, speed) {
   return { position: offset.add(pivot), target: toTarget.add(pivot) };
 }
 
-// Homothety about the cursor point: distances to it (and camera-target) scale by `factor`.
-export function zoomTowards(position, target, cursorPoint, factor) {
-  const scale = (p) => p.clone().sub(cursorPoint).multiplyScalar(factor).add(cursorPoint);
-  return { position: scale(position), target: scale(target) };
-}
-
 const WHEEL_STEP = 0.85; // zoom factor per 100 px of wheel delta, a mouse notch in Chromium
 const LINE_PIXELS = 100 / 3; // Firefox scrolls 3 lines per notch
 
 // Zoom factor (distance multiplier) for a wheel event's deltaY in its deltaMode (0 pixels, 1 lines, 2 pages of
 // `pageHeight` px): a notch zooms by WHEEL_STEP, a trackpad's small deltas proportionally less; at most 2x per event.
-export function wheelZoomFactor(deltaY, deltaMode, pageHeight) {
+// A trackpad pinch arrives with ctrlKey and a deltaY of -100 ln(scale): the zoom then follows the fingers. The clamp keeps
+// Ctrl + a mouse notch, which looks the same, close to a plain notch.
+export function wheelZoomFactor(deltaY, deltaMode, pageHeight, pinch = false) {
   const pixels = deltaY * (deltaMode === 1 ? LINE_PIXELS : deltaMode === 2 ? pageHeight : 1);
+  if (pinch) return THREE.MathUtils.clamp(Math.exp(pixels / 100), 0.8, 1.25);
   return THREE.MathUtils.clamp(WHEEL_STEP ** (-pixels / 100), 0.5, 2);
+}
+
+// How far to move towards (negative: away from) a point at `distance` for a zoom factor: the share of the distance, but at
+// least `floor` per notch, so that the camera passes a surface instead of slowing down in front of it for ever.
+export function zoomTravel(distance, factor, floor) {
+  const notches = Math.abs(Math.log(factor) / Math.log(WHEEL_STEP));
+  return Math.sign(1 - factor) * Math.max(distance * Math.abs(1 - factor), floor * notches);
 }
 
 export const boxSelectMode = (startX, endX) => (endX >= startX ? 'window' : 'crossing');

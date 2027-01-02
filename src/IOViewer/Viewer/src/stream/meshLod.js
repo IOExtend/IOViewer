@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { formatCount, setupLanguage, t } from '../i18n.js';
 import { NavigationControls } from '../nav/controls.js';
+import { nearestBox } from './nearestBox.js';
 import { ViewCube } from '../nav/viewCube.js';
 import { el } from '../ui/dom.js';
 import { MESH_BUDGET, MIB } from './manifest.js';
@@ -115,7 +116,7 @@ async function start(manifest, context) {
   world.add(sun, new THREE.HemisphereLight(0xffffff, 0x8897a8, 1.35));
 
   const ndc = new THREE.Vector2(), ray = new THREE.Raycaster();
-  const point = new THREE.Vector3(), closest = new THREE.Vector3(), forward = new THREE.Vector3();
+  const forward = new THREE.Vector3();
   const frustum = new THREE.Frustum(), guard = new THREE.Frustum(), matrix = new THREE.Matrix4();
   const guardScale = new THREE.Matrix4().makeScale(0.8, 0.8, 1);
   let pointed = null;
@@ -128,16 +129,13 @@ async function start(manifest, context) {
     ray.setFromCamera(ndc, camera);
     camera.getWorldDirection(forward);
     const eyeDepth = forward.dot(camera.position);
-    let best = Infinity;
-    pointed = null;
-    for (const node of drawn) {
-      if (!ray.ray.intersectBox(node.box, point)) continue;
+    // shortcut: the depth is that of a page's box, not of its surface; read the surface when a synchronous pick exists.
+    const nearest = nearestBox(ray.ray, drawn, (point) => {
       const depth = forward.dot(point) - eyeDepth;
-      if (depth < camera.near || depth > camera.far) continue;
-      const distance = point.distanceToSquared(ray.ray.origin);
-      if (distance < best) { best = distance; closest.copy(point); pointed = node; }
-    }
-    return pointed ? closest.clone() : null;
+      return depth >= camera.near && depth <= camera.far;
+    });
+    pointed = nearest?.item ?? null;
+    return nearest?.point ?? null;
   }
 
   function configureMaterial(material) {

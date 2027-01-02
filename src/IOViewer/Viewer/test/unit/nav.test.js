@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import { isClick, orbit, zoomTowards, boxSelectMode } from '../../src/nav/math.js';
+import { isClick, orbit, zoomTravel, boxSelectMode } from '../../src/nav/math.js';
 import { NavigationControls, needsLogarithmicDepth } from '../../src/nav/controls.js';
 
 const v = (x, y, z) => new THREE.Vector3(x, y, z);
@@ -50,12 +50,12 @@ test('orbit with dy > 0 raises the camera and never passes the pole', () => {
   assert.ok(pole.position.z < 10 && pole.position.z > 9.99);
 });
 
-test('zoomTowards halves the distance to the cursor point and shifts the target to it', () => {
-  const cursor = v(4, 0, 0);
-  const r = zoomTowards(v(0, -10, 0), v(0, 0, 0), cursor, 0.5);
-  near(r.position.distanceTo(cursor), v(0, -10, 0).distanceTo(cursor) / 2);
-  near(r.target.distanceTo(cursor), 2);
-  near(r.position.distanceTo(r.target), 5);
+test('zoomTravel is the share of the distance, but at least the floor for every notch', () => {
+  near(zoomTravel(10, 0.85, 0.05), 1.5);
+  near(zoomTravel(10, 1 / 0.85, 0.05), -10 * (1 / 0.85 - 1));
+  near(zoomTravel(0.1, 0.85, 0.05), 0.05);
+  near(zoomTravel(0.1, 0.85 ** 0.1, 0.05), 0.005); // a tenth of a notch from a trackpad
+  near(zoomTravel(0, 1 / 0.85, 0.05), -0.05);
 });
 
 import { wheelZoomFactor } from '../../src/nav/math.js';
@@ -70,6 +70,14 @@ test('wheelZoomFactor: a 100 px notch zooms by 0.85, small trackpad deltas by as
   assert.equal(wheelZoomFactor(0, 0, 800), 1); // horizontal swipe, Shift+wheel
   assert.equal(wheelZoomFactor(-5000, 0, 800), 0.5);
   assert.equal(wheelZoomFactor(5000, 0, 800), 2);
+});
+
+test('wheelZoomFactor: a pinch follows the fingers, and Ctrl + a mouse notch stays close to a notch', () => {
+  let scale = 1;
+  for (let i = 0; i < 20; i++) scale /= wheelZoomFactor(-100 * Math.log(2) / 20, 0, 800, true);
+  near(scale, 2); // Chromium reports a pinch of scale s as -100 ln(s)
+  assert.equal(wheelZoomFactor(-100, 0, 800, true), 0.8);
+  assert.equal(wheelZoomFactor(100, 0, 800, true), 1.25);
 });
 
 import { interpolateView } from '../../src/nav/math.js';
@@ -200,4 +208,331 @@ test('the first sized fit announces itself, so a view captured before the size c
   assert.equal(sized, 1);
   delete globalThis.window;
   delete globalThis.cancelAnimationFrame;
+});
+
+// The real controls over boxes picked by a ray, in a 1600 x 900 canvas. `position` and `target` set the first view.
+function scene(t, boxes, position, target) {
+  t.after(() => { for (const name of ['window', 'document', 'requestAnimationFrame', 'cancelAnimationFrame']) delete globalThis[name]; });
+  globalThis.window = new EventTarget();
+  globalThis.document = { createElement: () => ({ style: {}, remove() {} }), body: { appendChild() {} } };
+  let next = null;
+  globalThis.requestAnimationFrame = (step) => (next = step, 1);
+  globalThis.cancelAnimationFrame = () => {};
+  const [width, height] = [1600, 900];
+  const dom = Object.assign(new EventTarget(), { style: {}, clientWidth: width, clientHeight: height, setPointerCapture() {},
+    getBoundingClientRect: () => ({ left: 0, top: 0, width, height }) });
+  const camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 1000);
+  camera.up.set(0, 0, 1);
+  const all = boxes.reduce((box, b) => box.union(b), new THREE.Box3());
+  const ray = new THREE.Raycaster();
+  let picks = 0;
+  const controls = new NavigationControls(camera, dom, { visibleBox: () => all, pick: (x, y) => {
+    picks++;
+    controls.camera.updateMatrixWorld();
+    ray.setFromCamera(new THREE.Vector2(2 * x / width - 1, 1 - 2 * y / height), controls.camera);
+    const hits = boxes.filter((b) => !b.containsPoint(ray.ray.origin)).map((b) => ray.ray.intersectBox(b, new THREE.Vector3())).filter(Boolean);
+    return hits.sort((a, b) => a.distanceTo(ray.ray.origin) - b.distanceTo(ray.ray.origin))[0] ?? null;
+  } });
+  controls._set(v(...position), v(...target));
+  const send = (type, x, y, init) => dom.dispatchEvent(Object.assign(new Event(type, { cancelable: true }),
+    { clientX: x, clientY: y, pointerId: 1, pointerType: 'mouse', isPrimary: true, button: 0, buttons: 1, ctrlKey: false, shiftKey: false, ...init }));
+  return {
+    controls, send, picks: () => picks,
+    play: (ms) => next(performance.now() + ms), // one frame, `ms` from now
+    screenUp: () => v(0, 1, 0).applyQuaternion(controls.camera.quaternion),
+    eye: () => controls.camera.position.clone(),
+    wheel: (x, y, notches) => { for (let i = 0; i < Math.abs(notches); i++) send('wheel', x, y, { deltaY: 100 * Math.sign(notches), deltaMode: 0 }); },
+    drag: (from, to, init) => {
+      send('pointerdown', ...from, init);
+      for (let i = 1; i <= 10; i++) send('pointermove', from[0] + (to[0] - from[0]) * i / 10, from[1] + (to[1] - from[1]) * i / 10, init);
+      send('pointerup', ...to, { ...init, buttons: 0 });
+    },
+    screen: (p) => {
+      controls.camera.updateMatrixWorld();
+      const ndc = p.clone().project(controls.camera);
+      return [(ndc.x + 1) / 2 * width, (1 - ndc.y) / 2 * height];
+    },
+  };
+}
+const box3 = (...c) => new THREE.Box3(v(...c.slice(0, 3)), v(...c.slice(3)));
+const building = box3(0, 0, 0, 60, 40, 20);
+
+test('the wheel zooms up to a surface, through it and back out without getting stuck', (t) => {
+  const s = scene(t, [building], [30, -50, 10], [30, 20, 10]);
+  let last = s.eye().y, notches = 0;
+  for (; s.eye().y <= 0; notches++) {
+    s.wheel(800, 450, -1);
+    assert.ok(s.eye().y - last >= 0.05 - 1e-9 && s.eye().y - last <= 7.5 + 1e-9, `step ${s.eye().y - last}`);
+    last = s.eye().y;
+    assert.ok(notches < 45);
+  }
+  s.controls._set(v(30, -0.01, 10), v(30, 5, 10)); // a centimetre from the wall
+  for (notches = 0; s.eye().y > -10; notches++) {
+    s.wheel(800, 450, 1);
+    assert.ok(notches < 30);
+  }
+});
+
+test('a wheel burst keeps its anchor under the cursor and picks it once', (t) => {
+  const post = box3(29.9, -30.1, 0, 30.1, -29.9, 20);
+  const s = scene(t, [building, post], [25, -50, 10], [25, 20, 10]);
+  const at = s.screen(v(30, -30.1, 11));
+  s.wheel(...at, -12);
+  assert.equal(s.picks(), 1);
+  assert.ok(Math.hypot(...s.screen(v(30, -30.1, 11)).map((c, i) => c - at[i])) < 1);
+  assert.ok(s.eye().y < -30.1, 'the camera has not jumped past the post to the wall behind it');
+});
+
+test('zooming beside the model heads for it and never stalls', (t) => {
+  const s = scene(t, [building], [30, -150, 10], [30, 20, 10]);
+  for (let i = 0; i < 60 && s.eye().y < -1; i++) {
+    const before = s.eye();
+    s.wheel(100, 100, -1);
+    assert.ok(s.eye().distanceTo(before) >= 0.05 - 1e-9);
+  }
+  assert.ok(building.distanceToPoint(s.eye()) < 5, `${s.eye().toArray()}`);
+});
+
+test('zooming out stops while the model is still a visible part of the view', (t) => {
+  const s = scene(t, [building], [30, -50, 10], [30, 20, 10]);
+  s.wheel(800, 450, 200);
+  const radius = building.getBoundingSphere(new THREE.Sphere()).radius;
+  near(s.eye().distanceTo(building.getCenter(v(0, 0, 0))), 20 * radius, 1e-6);
+});
+
+test('a pan keeps the grabbed point under the cursor, near or far, whatever the target distance', (t) => {
+  const near1 = box3(29, -52, 9, 31, -51, 11);
+  for (const [grab, target] of [[v(30, -52, 10), v(30, 2000, 10)], [v(10, 0, 18), v(30, -54.9, 10)]]) {
+    const s = scene(t, [building, near1], [30, -55, 10], target.toArray());
+    const from = s.screen(grab);
+    const to = [from[0] + 90, from[1] + 30];
+    s.drag(from, to, { button: 1 });
+    assert.ok(Math.hypot(...s.screen(grab).map((c, i) => c - to[i])) < 0.5, `${s.screen(grab)} != ${to}`);
+  }
+});
+
+test('a pan over empty space right after zooming to a wall still moves', (t) => {
+  const s = scene(t, [building], [1, -0.05, 19], [1, 0, 19]);
+  s.controls.pick = () => null;
+  const before = s.eye();
+  s.drag([100, 100], [200, 100], { button: 1 });
+  assert.ok(s.eye().distanceTo(before) > 0.08);
+});
+
+test('the wheel during a pan does not leave it the old depth', (t) => {
+  const s = scene(t, [building], [30, -100, 10], [30, 20, 10]);
+  s.send('pointerdown', 800, 450, { button: 1 });
+  s.send('pointermove', 810, 450, { button: 1 });
+  s.wheel(810, 450, -15);
+  const before = s.eye();
+  s.send('pointermove', 910, 450, { button: 1 });
+  near(s.eye().distanceTo(before), 100 * 2 * -before.y * Math.tan(Math.PI / 8) / 900, 1e-6);
+});
+
+test('panning cannot push the model out of the view', (t) => {
+  for (const projection of ['perspective', 'orthographic']) {
+    const s = scene(t, [building], [30, -150, 10], [30, 20, 10]);
+    s.controls.setProjection(projection);
+    for (let i = 0; i < 12; i++) s.drag([200, 450], [1400, 450], { button: 2 });
+    const left = Math.min(...[0, 40].map((y) => s.screen(v(0, y, 10))[0]));
+    assert.ok(left > 1200 && left < 1600, `${left}`);
+    const before = s.eye();
+    s.drag([1400, 450], [200, 450], { button: 2 });
+    assert.ok(s.eye().distanceTo(before) > 10, 'and it can be panned back');
+  }
+});
+
+test('an orbit over empty space beside a detail of a large site does not sweep the camera away', (t) => {
+  const s = scene(t, [box3(0, 0, 0, 2000, 2000, 20)], [5, -10, 12], [5, 0, 10]);
+  s.controls.pick = () => null;
+  const before = s.eye();
+  s.drag([100, 100], [200, 100]);
+  assert.ok(s.eye().distanceTo(before) < 12);
+});
+
+test('an orbit over empty space turns about the selection, or about the model seen from outside', (t) => {
+  for (const selected of [null, box3(50, 30, 15, 52, 32, 17)]) {
+    const s = scene(t, [building], [30, -150, 10], [30, -100, 10]);
+    s.controls.selectionBox = () => selected;
+    const pivot = (selected ?? building).getCenter(v(0, 0, 0));
+    const distance = s.eye().distanceTo(pivot);
+    const before = s.eye();
+    s.drag([100, 100], [200, 130]);
+    assert.ok(s.eye().distanceTo(before) > 10);
+    near(s.eye().distanceTo(pivot), distance, 1e-6);
+  }
+});
+
+test('Shift + middle drag orbits as in Revit and Navisworks; in 2D it pans', (t) => {
+  const s = scene(t, [building], [30, -150, 10], [30, 20, 10]);
+  const direction = () => s.controls.camera.getWorldDirection(v(0, 0, 0));
+  const before = direction();
+  s.drag([800, 450], [900, 450], { button: 1, shiftKey: true });
+  near(direction().angleTo(before), 0.5, 1e-3);
+  s.controls.set2DMode(true, building);
+  s.drag([800, 450], [820, 450], { button: 1, shiftKey: true });
+  near(direction().z, -1);
+});
+
+test('a double middle click fits the model, a single one does not', (t) => {
+  const s = scene(t, [building], [30, -1, 10], [30, 0, 10]);
+  let fits = 0;
+  s.controls.fitBox = () => fits++;
+  const click = (x) => s.drag([x, 450], [x, 450], { button: 1 });
+  click(800);
+  assert.equal(fits, 0);
+  click(900); // elsewhere: a first click again
+  assert.equal(fits, 0);
+  click(900);
+  assert.equal(fits, 1);
+});
+
+test('a view from straight above orbits and tilts, keeping its heading; a rolled one becomes upright', (t) => {
+  for (const up of [[0, 1, 0], [1, 0, 0], [0, -1, 0]]) {
+    for (const z of [100, -100]) {
+      const s = scene(t, [building], [30, -150, 10], [30, 20, 10]);
+      s.controls.restoreViewCamera({ position: [30, 20, z], target: [30, 20, 10], up });
+      s.controls.level();
+      const shown = v(0, 1, 0).applyQuaternion(s.controls.camera.quaternion);
+      assert.ok(shown.angleTo(v(...up)) < 0.02, `${up} ${z}: ${shown.toArray()}`);
+      const elevation = Math.abs(s.controls.camera.getWorldDirection(v(0, 0, 0)).z);
+      s.drag([800, 450], [800, z > 0 ? 350 : 550]);
+      assert.ok(Math.abs(s.controls.camera.getWorldDirection(v(0, 0, 0)).z) < elevation - 0.05);
+    }
+  }
+  const s = scene(t, [building], [30, -150, 10], [30, 20, 10]);
+  s.controls.restoreViewCamera({ position: [30, -150, 60], target: [30, 20, 10], up: [1, 0, 1] });
+  s.drag([800, 450], [900, 450]);
+  near(v(1, 0, 0).applyQuaternion(s.controls.camera.quaternion).z, 0);
+});
+
+test('two fingers pan and zoom about their midpoint, without an orbit or a click', (t) => {
+  for (const projection of ['perspective', 'orthographic']) {
+    const s = scene(t, [building], [30, -100, 10], [30, 0, 10]);
+    s.controls.setProjection(projection);
+    let clicks = 0;
+    s.controls.addEventListener('click', () => clicks++);
+    const size = () => { const [a] = s.screen(v(30, 0, 10)); const [b] = s.screen(v(35, 0, 10)); return b - a; };
+    const finger = (type, id, x, y = 450) => s.send(type, x, y, { pointerId: id, pointerType: 'touch', isPrimary: id === 1, buttons: type === 'pointerup' ? 0 : 1 });
+    const before = size();
+    const direction = s.controls.camera.getWorldDirection(v(0, 0, 0));
+    finger('pointerdown', 1, 750);
+    finger('pointerdown', 2, 850);
+    for (let i = 1; i <= 10; i++) {
+      finger('pointermove', 1, 750 - 5 * i, 450 + 5 * i);
+      finger('pointermove', 2, 850 + 5 * i, 450 + 5 * i);
+    }
+    assert.ok(Math.abs(size() / before - 2) < 0.02, `${size() / before}`);
+    const [x, y] = s.screen(v(30, 0, 10));
+    assert.ok(Math.hypot(x - 800, y - 500) < 2, `${x} ${y}`);
+    near(s.controls.camera.getWorldDirection(v(0, 0, 0)).angleTo(direction), 0, 1e-6);
+    const eye = s.eye();
+    finger('pointerup', 2, 900, 500);
+    finger('pointermove', 1, 500, 500); // the finger left over does nothing
+    finger('pointerup', 1, 500, 500);
+    assert.deepEqual(s.eye().toArray(), eye.toArray());
+    assert.equal(clicks, 0);
+  }
+});
+
+test('leaving the orthographic view keeps the scale of what its centre shows', (t) => {
+  const s = scene(t, [building], [30, -150, 10], [30, 20, 10]);
+  s.controls.setProjection('orthographic');
+  s.wheel(800, 450, -10);
+  const width = () => s.screen(v(31, 0, 10))[0] - s.screen(v(30, 0, 10))[0];
+  const before = width();
+  s.controls.setProjection('perspective');
+  near(width() / before, 1, 1e-6);
+  assert.ok(s.eye().y < 0, 'in front of the wall');
+});
+
+test('fitting a tiny element leaves a distance one can work at', (t) => {
+  const s = scene(t, [building], [30, -150, 10], [30, 20, 10]);
+  s.controls.fitBox(box3(30, 0, 10, 30.02, 0.02, 10.02), false);
+  assert.ok(s.eye().distanceTo(s.controls.target) > 0.6);
+});
+
+test('a detail at the very edge of the model can be brought to the middle of the view', (t) => {
+  const s = scene(t, [building], [30, -150, 10], [30, 20, 10]);
+  s.controls.set2DMode(true, building);
+  s.wheel(800, 450, -20);
+  for (let i = 0; i < 300 && s.eye().x < 60; i++) s.drag([800, 450], [700, 450], { button: 2 });
+  assert.ok(s.eye().x >= 60, `${s.eye().x}`);
+  for (let i = 0; i < 20; i++) s.drag([800, 450], [700, 450], { button: 2 }); // as far as it goes
+  const { x, y } = s.eye();
+  s.drag([800, 450], [700, 500], { button: 2 });
+  near(s.eye().x, x, 0.2);
+  assert.ok(s.eye().y - y > 0.05, 'the free direction of a diagonal drag still moves');
+});
+
+test('switching the projection there and back leaves the camera where it was', (t) => {
+  for (const [position, target] of [[[30, -100, 10], [30, 20, 10]], [[30, -2, 10], [30, 78, 10]]]) {
+    const s = scene(t, [building], position, target);
+    s.controls.setProjection('orthographic');
+    s.controls.setProjection('perspective');
+    near(s.eye().distanceTo(v(...position)), 0);
+  }
+});
+
+test('past a surface the wheel gathers speed, and the view is about what comes next', (t) => {
+  const s = scene(t, [box3(0, 0, 0, 60, 1, 20), box3(0, 2000, 0, 60, 2001, 20)], [30, -1, 10], [30, 0, 10]);
+  while (s.eye().y <= 0) s.wheel(800, 450, -1);
+  near(s.controls.target.y, 2000, 1e-6);
+  const before = s.eye().y;
+  s.wheel(800, 450, -1);
+  assert.ok(s.eye().y - before < 2, 'not at once');
+  s.wheel(800, 450, -30);
+  assert.ok(s.eye().y > 500, `${s.eye().y}`);
+});
+
+test('a fit in 2D keeps the camera above everything shown', (t) => {
+  const s = scene(t, [building], [30, -150, 10], [30, 20, 10]);
+  s.controls.set2DMode(true, building);
+  s.controls.zoomToBox(box3(30, 20, 0, 30.3, 20.3, 0.1));
+  assert.ok(s.eye().z > 20);
+});
+
+test('a pinch goes on after a third finger came and went', (t) => {
+  const s = scene(t, [building], [30, -100, 10], [30, 0, 10]);
+  const finger = (type, id, x) => s.send(type, x, 450, { pointerId: id, pointerType: 'touch', isPrimary: id === 1, buttons: type === 'pointerup' ? 0 : 1 });
+  for (const [id, x] of [[1, 750], [2, 850], [3, 1200]]) finger('pointerdown', id, x);
+  finger('pointerup', 3, 1200);
+  const before = s.eye();
+  finger('pointermove', 1, 700);
+  finger('pointermove', 2, 900);
+  near(before.y / s.eye().y, 2, 0.05);
+});
+
+test('the pivot mark follows its point when the wheel turns during an orbit', (t) => {
+  const s = scene(t, [building], [30, -100, 10], [30, 20, 10]);
+  s.send('pointerdown', 800, 450);
+  s.send('pointermove', 810, 450);
+  s.wheel(1000, 300, -3);
+  const { left, top } = s.controls._overlay.style;
+  const [x, y] = s.screen(s.controls._drag.pivot);
+  near(parseFloat(left), x, 1e-6);
+  near(parseFloat(top), y, 1e-6);
+});
+
+test('a turn over a pole never jumps upright: another turn carries the roll on, the wheel lets it end', (t) => {
+  const crossing = () => {
+    const s = scene(t, [building], [30, 20 - Math.sin(0.01) * 100, 10 + Math.cos(0.01) * 100], [30, 20, 10]);
+    s.controls.animateTo({ position: v(30, 120, 10), overPole: true });
+    s.play(200);
+    return s;
+  };
+  const turned = crossing();
+  const before = turned.screenUp();
+  turned.controls.animateTo({ position: v(130, 20, 10) });
+  for (let ms = 0, last = before; ms <= 400; ms += 20) {
+    turned.play(ms);
+    assert.ok(turned.screenUp().angleTo(last) < 0.35, `${ms} ms: ${turned.screenUp().angleTo(last)}`);
+    last = turned.screenUp();
+  }
+  near(turned.screenUp().z, 1, 1e-6);
+  const wheeled = crossing();
+  wheeled.wheel(800, 450, 1);
+  near(wheeled.screenUp().z, 1, 1e-6);
+  near(wheeled.eye().x, 30, 1e-6);
+  assert.ok(wheeled.eye().y >= 120 - 1e-6);
 });

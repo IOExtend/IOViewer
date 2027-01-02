@@ -356,6 +356,10 @@ function start(data, context) {
     } else if (element >= 0) selection.set([element]);
     else if (!shift) selection.clear();
   });
+  canvas.addEventListener('dblclick', (e) => {
+    const element = measure.active ? -1 : picker.pick(e.clientX, e.clientY)?.element ?? -1;
+    if (element >= 0) controls.zoomToBox(scene.elementBox(element));
+  });
   // Box select replaces the selection, Ctrl+box adds to it; a sliver (< 4 px either way) counts as a click on nothing.
   // Elements the section cuts away entirely are not selected. With the distance tool on, the selection stays.
   controls.addEventListener('boxselect', (e) => {
