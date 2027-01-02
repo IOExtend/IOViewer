@@ -1112,6 +1112,20 @@ select:focus-visible {
   padding: 8px 12px 12px;
 }
 
+/* Short frames (an embedded or landscape viewer): the cube shrinks to leave the Properties panel room under it. */
+@media (max-height: 420px) {
+  .ioviewer-viewcube {
+    zoom: 0.6;
+    top: calc((12px + var(--language-space, 0px)) / 0.6);
+    right: calc(12px / 0.6);
+  }
+
+  #ioviewer-properties {
+    top: calc(120px + var(--language-space, 0px));
+    max-height: calc(100% - 120px - var(--toolbar-space) - var(--language-space, 0px));
+  }
+}
+
 #ioviewer-properties header {
   display: flex;
   align-items: flex-start;

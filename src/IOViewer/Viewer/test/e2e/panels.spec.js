@@ -613,3 +613,18 @@ test.describe('links', () => {
     expect(errors).toEqual([]);
   });
 });
+
+test('a short frame: with an element selected the Properties panel keeps its Close button in reach under the view cube', async ({ page }) => {
+  await page.setViewportSize({ width: 640, height: 250 });
+  const errors = await open(page);
+  await page.evaluate(() => window.__ioviewer.selection.set([0]));
+  const close = page.locator('#ioviewer-properties .ioviewer-properties-close');
+  await expect(close).toBeVisible();
+  const reach = await close.evaluate((button) => {
+    const r = button.getBoundingClientRect();
+    const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return { inFrame: r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth, isTopmost: button.contains(top) };
+  });
+  expect(reach).toEqual({ inFrame: true, isTopmost: true });
+  expect(errors).toEqual([]);
+});
