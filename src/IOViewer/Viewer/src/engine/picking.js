@@ -54,7 +54,7 @@ void main() {
   #ifdef IO_PICK_POINTS
   if ( pointSize <= 0.0 ) gl_Position = vec4( 0.0, 0.0, 2.0, 1.0 );
   #elif defined( IO_PICK_LINES )
-  if ( lState.a < 0.5 ) gl_Position = vec4( 0.0, 0.0, 2.0, 1.0 );
+  if ( lState.a == 0.0 ) gl_Position = vec4( 0.0, 0.0, 2.0, 1.0 );
   #else
   vSlot = vec2( float( slot >> 12 ), float( slot & 4095 ) );
   if ( state.a < 0.5 ) gl_Position = vec4( 0.0, 0.0, 2.0, 1.0 );
