@@ -1,0 +1,37 @@
+{
+  "Kind": "ioviewer",
+  "Format": 2,
+  "Scene": {
+    "Kind": "ioscene",
+    "Format": 1,
+    "Title": "Line opacity",
+    "Models": [{"Id": 1, "Key": "fixture", "Name": "Fixture"}],
+    "Elements": [
+      {"Id": 1, "Name": "Opaque red", "ModelId": 1},
+      {"Id": 2, "Name": "Partial red", "ModelId": 1},
+      {"Id": 3, "Name": "Clear red", "ModelId": 1},
+      {"Id": 4, "Name": "Near green", "ModelId": 1},
+      {"Id": 5, "Name": "Far blue", "ModelId": 1},
+      {"Id": 6, "Name": "Far green", "ModelId": 1},
+      {"Id": 7, "Name": "Near blue", "ModelId": 1}
+    ],
+    "Geometries": [
+      {"Id": 1, "Topology": 1, "Vertices": [-2, 0, 0, 2, 0, 0], "Indices": [0, 1]},
+      {"Id": 2, "Topology": 1, "Vertices": [-2, 1, 0, 2, 1, 0], "Indices": [0, 1]},
+      {"Id": 3, "Topology": 1, "Vertices": [-2, 2, 0, 2, 2, 0], "Indices": [0, 1]},
+      {"Id": 4, "Topology": 1, "Vertices": [-2, 3, 1, 2, 3, 1], "Indices": [0, 1]},
+      {"Id": 5, "Topology": 1, "Vertices": [-2, 3, 0, 2, 3, 0], "Indices": [0, 1]},
+      {"Id": 6, "Topology": 1, "Vertices": [-2, 4, 0, 2, 4, 0], "Indices": [0, 1]},
+      {"Id": 7, "Topology": 1, "Vertices": [-2, 4, 1, 2, 4, 1], "Indices": [0, 1]}
+    ],
+    "Instances": [
+      {"ElementId": 1, "GeometryId": 1, "Color": [230, 30, 30, 255], "Name": "Opaque red"},
+      {"ElementId": 2, "GeometryId": 2, "Color": [230, 30, 30, 64], "Name": "Partial red"},
+      {"ElementId": 3, "GeometryId": 3, "Color": [230, 30, 30, 0], "Name": "Clear red"},
+      {"ElementId": 4, "GeometryId": 4, "Color": [0, 200, 0, 255], "Name": "Near green"},
+      {"ElementId": 5, "GeometryId": 5, "Color": [0, 0, 230, 255], "Name": "Far blue"},
+      {"ElementId": 6, "GeometryId": 6, "Color": [0, 200, 0, 255], "Name": "Far green"},
+      {"ElementId": 7, "GeometryId": 7, "Color": [0, 0, 230, 255], "Name": "Near blue"}
+    ]
+  }
+}
