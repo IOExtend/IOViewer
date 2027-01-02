@@ -738,6 +738,22 @@ test('an orbit marks its pivot; a double click zooms to an element and a double 
   expect(await fitted(null)).toBe(true);
 });
 
+test('a click, a wheel notch and a click on a framed element keep the zoom', async ({ page }) => {
+  await open(page);
+  await page.mouse.dblclick(640, 400); // frames the element
+  await settle(page);
+  await page.waitForTimeout(450); // the next click starts on its own
+  await page.mouse.click(640, 400);
+  await page.mouse.wheel(0, -100);
+  await frame(page);
+  const eye = () => page.evaluate(() => window.__ioviewer.camera.position.toArray());
+  const zoomed = await eye();
+  await page.mouse.click(640, 400);
+  await frame(page);
+  expect(await page.evaluate(() => window.__ioviewer.controls.animating)).toBe(false);
+  expect(await eye()).toEqual(zoomed);
+});
+
 test('a drag from another element turns the view about the selected one', async ({ page }) => {
   await open(page);
   await page.mouse.click(640, 400);

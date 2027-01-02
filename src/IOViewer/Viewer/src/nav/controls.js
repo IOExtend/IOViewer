@@ -573,6 +573,7 @@ export class NavigationControls extends EventTarget {
   _startPinch() {
     this._end();
     if (this._touches.size < 2) return false;
+    this._forgetClicks(); // two fingers between two taps make them no double tap
     this._drag = { mode: 'pinch', ...this._pinch() };
     return true;
   }
@@ -585,7 +586,6 @@ export class NavigationControls extends EventTarget {
   // Two fingers: the model follows their midpoint and scales with their spread about what the wheel would zoom to.
   _movePinch(d) {
     const { x, y, spread } = this._pinch();
-    this._forgetClicks();
     const floor = this._scaled(MIN_ZOOM_STEP, 1 / 200);
     if (this.camera.isPerspectiveCamera && !(d.anchor && this._viewDepth(d.anchor) > floor)) d.anchor = this._zoomAnchor(d.x, d.y);
     // Orthographic: zoom about what is nearest the previous midpoint; the pan then brings it under the new one.
@@ -647,6 +647,9 @@ export class NavigationControls extends EventTarget {
     if (!d || e.pointerId !== d.id || e.button !== d.button) return;
     const point = { x: e.clientX, y: e.clientY };
     this._end();
+    // A double click and a middle fit are two clicks in a row: a click of another button starts them over.
+    if (!d.moved && d.button !== 0) this._leftClick = null;
+    if (!d.moved && d.button !== 1) this._middleClick = null;
     if (d.mode === 'box' && d.moved) {
       const rect = {
         x: Math.min(d.down.x, point.x), y: Math.min(d.down.y, point.y),
@@ -710,6 +713,7 @@ export class NavigationControls extends EventTarget {
     const { deltaMode } = e; // before deltaY: Firefox reports lines only to a page that asks for the mode first
     if (e.deltaY === 0) return; // a horizontal swipe or Shift+wheel does not zoom
     this._stopAnimation();
+    this._forgetClicks(); // the next click starts afresh, or it would undo the zoom with a double click
     this._zoomAt(e.clientX, e.clientY, wheelZoomFactor(e.deltaY, deltaMode, this.dom.clientHeight, e.ctrlKey));
     const d = this._drag;
     if (d?.mode === 'pan') d.depth = undefined; // the rest of a pan follows what is now under the cursor

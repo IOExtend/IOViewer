@@ -845,6 +845,37 @@ test('a turned view stays turned as the wheel reaches the last surface and stops
   }
 });
 
+test('a wheel gesture or another button between two clicks makes them no double click and no middle fit', (t) => {
+  const c = [800, 450];
+  const click = (s, button = 0) => s.drag(c, c, { button });
+  const finger = (s, type, id) => s.send(type, ...c, { pointerId: id, pointerType: 'touch', isPrimary: id === 1, buttons: type === 'pointerup' ? 0 : 1 });
+  const between = {
+    wheel: (s) => s.wheel(...c, -1),
+    'left click': (s) => click(s),
+    'middle click': (s) => click(s, 1),
+    'right click': (s) => click(s, 2),
+    'back button click': (s) => click(s, 3),
+    'two-finger tap': (s) => {
+      for (const [type, id] of [['pointerdown', 1], ['pointerdown', 2], ['pointerup', 2], ['pointerup', 1]]) finger(s, type, id);
+    },
+  };
+  for (const [button, same] of [[0, 'left click'], [1, 'middle click']]) {
+    for (const [name, interrupt] of Object.entries(between)) {
+      if (name === same) continue;
+      const s = scene(t, [building], [30, -150, 10], [30, 20, 10]);
+      let pairs = 0;
+      s.controls.addEventListener('dblclick', () => pairs++);
+      s.controls.fitBox = () => pairs++;
+      click(s, button);
+      interrupt(s);
+      click(s, button);
+      assert.equal(pairs, 0, `button ${button}, ${name}`);
+      click(s, button); // two in a row are still a pair
+      assert.equal(pairs, 1, `button ${button} again, ${name}`);
+    }
+  }
+});
+
 test('the orthographic wheel over empty space keeps something in view, and a hit keeps the cursor point', (t) => {
   const panels = [box3(-20, 0, 0, 0, 1, 20), box3(60, 0, 0, 80, 1, 20)]; // wide enough for the search by picks
   const s = scene(t, panels, [30, -150, 10], [30, 20, 10]);
