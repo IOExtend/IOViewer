@@ -465,6 +465,7 @@ export class NavigationControls extends EventTarget {
   // target and zoom stay, so what is seen keeps its place in depth. Ends the running animation first.
   animateRoll(angle, ms = 400) {
     this._stopAnimation();
+    this.endZoomBurst(); // the same pixel sees a different part of the model after the turn
     const cam = this.camera;
     const eye = cam.position.clone();
     const target = this.target.clone();

@@ -4,11 +4,11 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { viewerDir } from './global-setup.js';
 
-async function open(page) {
+async function open(page, name = 'building') {
   const errors = [];
   page.on('console', (message) => message.type() === 'error' && errors.push(message.text()));
   page.on('pageerror', (error) => errors.push(error.message));
-  await page.goto(pathToFileURL(path.join(viewerDir, 'test-results', 'building.html')).href);
+  await page.goto(pathToFileURL(path.join(viewerDir, 'test-results', `${name}.html`)).href);
   await page.evaluate(() => window.__ioviewer.ready);
   await page.evaluate(() => {
     window.__events = [];
@@ -663,6 +663,43 @@ test('view cube turn buttons keep the zoom, and turn a saved view from above by 
 });
 
 for (const projection of ['perspective', 'orthographic']) {
+  test(`a ${projection} wheel burst picks afresh when it straddles a cube turn`, async ({ page }) => {
+    await page.setViewportSize({ width: 1000, height: 500 });
+    await open(page, 'overhead');
+    await page.evaluate((projection) => {
+      const { scene, controls, camera } = window.__ioviewer;
+      scene.setVisible([2, 3], false);
+      const centre = scene.elementBox(0).getCenter(camera.position.clone());
+      const eye = centre.clone();
+      eye.z += 1 / Math.tan(camera.fov * Math.PI / 360);
+      controls.setProjection(projection);
+      controls.restoreViewCamera({ position: eye.toArray(), target: centre.toArray(), up: [0, 1, 0], orthographicHeight: 2 });
+    }, projection);
+    await frame(page);
+    const result = await page.evaluate(() => {
+      const { scene, controls, picker } = window.__ioviewer;
+      const canvas = document.querySelector('#ioviewer-canvas');
+      const turn = document.querySelector('.ioviewer-viewcube-roll[data-roll="cw"]');
+      const wheel = () => canvas.dispatchEvent(new WheelEvent('wheel', { clientX: 960, clientY: 250, deltaY: -100 }));
+      const pickPanel = (index) => {
+        const camera = controls.camera;
+        camera.updateMatrixWorld();
+        const point = scene.elementBox(index).getCenter(camera.position.clone()).project(camera);
+        if (Math.abs(point.x) >= 1 || Math.abs(point.y) >= 1 || Math.abs(point.z) >= 1) return null;
+        return picker.pick(500 * (1 + point.x), 250 * (1 - point.y))?.element ?? null;
+      };
+      const before = [pickPanel(0), pickPanel(1)];
+      const overEmptySpace = !picker.pick(960, 250);
+      wheel(); // What is nearest here is the right-hand panel.
+      turn.click();
+      wheel(); // Land the turn and continue at the same pixel in the same burst window.
+      const rightAfterTurn = pickPanel(1);
+      for (let i = 0; i < 8; i++) wheel();
+      return { before, overEmptySpace, rightAfterTurn, centreAfterZoom: pickPanel(0) };
+    });
+    expect(result).toEqual({ before: [0, 1], overEmptySpace: true, rightAfterTurn: null, centreAfterZoom: 0 });
+  });
+
   test(`a turned ${projection} top view stays turned through a wheel notch and a right drag`, async ({ page }) => {
     const errors = await open(page);
     await page.evaluate((kind) => {
