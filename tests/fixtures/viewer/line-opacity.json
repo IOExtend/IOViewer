@@ -1,0 +1,46 @@
+{
+  "Kind": "ioviewer",
+  "Format": 2,
+  "Scene": {
+    "Kind": "ioscene",
+    "Format": 1,
+    "Title": "Line opacity",
+    "Models": [{"Id": 1, "Key": "fixture", "Name": "Fixture"}],
+    "Elements": [
+      {"Id": 1, "Name": "Opaque red", "ModelId": 1},
+      {"Id": 2, "Name": "Partial red", "ModelId": 1},
+      {"Id": 3, "Name": "Clear red", "ModelId": 1},
+      {"Id": 4, "Name": "Near green", "ModelId": 1},
+      {"Id": 5, "Name": "Far blue", "ModelId": 1},
+      {"Id": 6, "Name": "Far green", "ModelId": 1},
+      {"Id": 7, "Name": "Near blue", "ModelId": 1},
+      {"Id": 8, "Name": "Mixed opaque green", "ModelId": 1},
+      {"Id": 9, "Name": "Mixed translucent blue", "ModelId": 1},
+      {"Id": 10, "Name": "Translucent anchor", "ModelId": 1}
+    ],
+    "Geometries": [
+      {"Id": 1, "Topology": 1, "Vertices": [-2, 0, 0, 2, 0, 0], "Indices": [0, 1]},
+      {"Id": 2, "Topology": 1, "Vertices": [-2, 1, 0, 2, 1, 0], "Indices": [0, 1]},
+      {"Id": 3, "Topology": 1, "Vertices": [-2, 2, 0, 2, 2, 0], "Indices": [0, 1]},
+      {"Id": 4, "Topology": 1, "Vertices": [-2, 3, 1, 2, 3, 1], "Indices": [0, 1]},
+      {"Id": 5, "Topology": 1, "Vertices": [-2, 3, 0, 2, 3, 0], "Indices": [0, 1]},
+      {"Id": 6, "Topology": 1, "Vertices": [-2, 4, 0, 2, 4, 0], "Indices": [0, 1]},
+      {"Id": 7, "Topology": 1, "Vertices": [-2, 4, 1, 2, 4, 1], "Indices": [0, 1]},
+      {"Id": 8, "Topology": 1, "Vertices": [-2, 5, 0, 2, 5, 0], "Indices": [0, 1]},
+      {"Id": 9, "Topology": 1, "Vertices": [-2, 5, 0, 2, 5, 0], "Indices": [0, 1]},
+      {"Id": 10, "Topology": 1, "Vertices": [-2, -5, 3, 2, -5, 3], "Indices": [0, 1]}
+    ],
+    "Instances": [
+      {"ElementId": 1, "GeometryId": 1, "Color": [230, 30, 30, 255], "Name": "Opaque red"},
+      {"ElementId": 2, "GeometryId": 2, "Color": [230, 30, 30, 64], "Name": "Partial red"},
+      {"ElementId": 3, "GeometryId": 3, "Color": [230, 30, 30, 0], "Name": "Clear red"},
+      {"ElementId": 4, "GeometryId": 4, "Color": [0, 200, 0, 255], "Name": "Near green"},
+      {"ElementId": 5, "GeometryId": 5, "Color": [0, 0, 230, 255], "Name": "Far blue"},
+      {"ElementId": 6, "GeometryId": 6, "Color": [0, 200, 0, 255], "Name": "Far green"},
+      {"ElementId": 7, "GeometryId": 7, "Color": [0, 0, 230, 255], "Name": "Near blue"},
+      {"ElementId": 8, "GeometryId": 8, "Color": [0, 200, 0, 255], "Name": "Mixed opaque green"},
+      {"ElementId": 9, "GeometryId": 9, "Color": [0, 0, 230, 254], "Name": "Mixed translucent blue"},
+      {"ElementId": 10, "GeometryId": 10, "Color": [120, 120, 120, 128], "Name": "Translucent anchor"}
+    ]
+  }
+}
